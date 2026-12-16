@@ -81,12 +81,8 @@ namespace Dd2RadminCoop.Plugin
             SoftResync = new SoftJsonResyncService(Net, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
 
-            var uiGo = new GameObject("Dd2RadminCoop_Driver");
-            DontDestroyOnLoad(uiGo);
-            uiGo.hideFlags = HideFlags.HideAndDontSave;
-            Ui = uiGo.AddComponent<CoopUiController>();
-            Ui.CorePlugin = this;
-            Ui.InitializeFromSettings(Settings);
+            EnsureUiDriver();
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += (_, __) => EnsureUiDriver();
 
             Pings = new PingOverlayManager(Net, Ui.PushToast);
 
@@ -103,6 +99,20 @@ namespace Dd2RadminCoop.Plugin
                 HarmonyInstance, Net, Ownership, Votes, SpendQueue, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
 
             Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion}. Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
+        }
+
+        public void LogInfo(string msg) => Logger.LogInfo(msg);
+        public void LogError(string msg) => Logger.LogError(msg);
+
+        public void EnsureUiDriver()
+        {
+            if (Ui != null) return;
+            var uiGo = new GameObject("Dd2RadminCoop_Driver");
+            DontDestroyOnLoad(uiGo);
+            uiGo.hideFlags = HideFlags.HideAndDontSave;
+            Ui = uiGo.AddComponent<CoopUiController>();
+            Ui.CorePlugin = this;
+            Ui.InitializeFromSettings(Settings);
         }
 
         public void StartHostingSession(int port)

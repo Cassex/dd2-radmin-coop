@@ -308,7 +308,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
 
             if (!selectActorEvent.m_IsUserInput) return true;
-            if (Input.GetMouseButton(1)) return false; // Right-click is tactical ping
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false; // Right-click is tactical ping
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             uint currentGuid = CombatBhv.Instance.GetCurrentActorGuid();

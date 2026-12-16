@@ -59,9 +59,10 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             if (!_net.IsPartnerConnected) return;
-            if (!Input.GetMouseButtonDown(1)) return; // Right Mouse Button (ПКМ)
+            if (!CoopInput.WasRightMousePressedThisFrame()) return; // Right Mouse Button (ПКМ)
 
-            Vector3 mousePos = Input.mousePosition;
+            Vector2 mousePos2 = CoopInput.GetMousePosition();
+            Vector3 mousePos = new Vector3(mousePos2.x, mousePos2.y, 0f);
             float normX = Mathf.Clamp01(mousePos.x / Mathf.Max(1f, Screen.width));
             float normY = Mathf.Clamp01(1f - (mousePos.y / Mathf.Max(1f, Screen.height)));
 

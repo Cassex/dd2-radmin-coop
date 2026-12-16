@@ -57,6 +57,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             try
             {
+                GameModeType mode = GameModeMgr.CurrentMode;
+                if (mode != null) return mode;
                 var mgr = Singleton<GameModeMgr>.Instance;
                 return mgr != null ? mgr.GetCurrentMode() : GameModeType.UNDETERMINED;
             }

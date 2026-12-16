@@ -33,8 +33,13 @@ namespace Dd2RadminCoop.Plugin.UI
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
         private GUIStyle _hudBoxStyle;
+        private GUIStyle _hudLabelStyle;
+        private GUIStyle _windowStyle;
         private GUIStyle _toastStyle;
         private GUIStyle _headerStyle;
+        private Texture2D _darkBgTex;
+        private bool _loggedUpdate;
+        private bool _loggedGui;
 
         public void InitializeFromSettings(PluginSettings settings)
         {
@@ -58,39 +63,57 @@ namespace Dd2RadminCoop.Plugin.UI
             }
         }
 
+        private void Start()
+        {
+            CorePlugin?.LogInfo("[UI] CoopUiController запущен.");
+        }
+
         private void Update()
         {
             if (CorePlugin == null) return;
 
-            CorePlugin.TickFrame();
-
-            if (Input.GetKeyDown(CorePlugin.Settings.MenuHotkey.Value))
+            try
             {
-                _menuOpen = !_menuOpen;
-                if (_menuOpen)
+                if (!_loggedUpdate)
                 {
+                    _loggedUpdate = true;
+                    CorePlugin.LogInfo("[UI] CoopUiController.Update() активен.");
+                }
+
+                CorePlugin.TickFrame();
+
+                if (CoopInput.WasKeyPressedThisFrame(CorePlugin.Settings.MenuHotkey.Value))
+                {
+                    _menuOpen = !_menuOpen;
+                    if (_menuOpen)
+                    {
+                        RefreshDetectedRadminIp();
+                        CorePlugin.Discovery.SendGuestProbe();
+                    }
+                }
+
+                if (CoopInput.WasKeyPressedThisFrame(CorePlugin.Settings.PassWheelHotkey.Value) && CorePlugin.Net.IsPartnerConnected)
+                {
+                    CorePlugin.RoadSync.RequestToggleDriver();
+                }
+
+                if (Time.unscaledTime >= _nextIpRefresh)
+                {
+                    _nextIpRefresh = Time.unscaledTime + 4f;
                     RefreshDetectedRadminIp();
-                    CorePlugin.Discovery.SendGuestProbe();
                 }
-            }
 
-            if (Input.GetKeyDown(CorePlugin.Settings.PassWheelHotkey.Value) && CorePlugin.Net.IsPartnerConnected)
-            {
-                CorePlugin.RoadSync.RequestToggleDriver();
-            }
-
-            if (Time.unscaledTime >= _nextIpRefresh)
-            {
-                _nextIpRefresh = Time.unscaledTime + 4f;
-                RefreshDetectedRadminIp();
-            }
-
-            for (int i = _toasts.Count - 1; i >= 0; i--)
-            {
-                if (Time.unscaledTime >= _toasts[i].ExpiresAt)
+                for (int i = _toasts.Count - 1; i >= 0; i--)
                 {
-                    _toasts.RemoveAt(i);
+                    if (Time.unscaledTime >= _toasts[i].ExpiresAt)
+                    {
+                        _toasts.RemoveAt(i);
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                CorePlugin.LogError($"[UI] Ошибка в Update: {ex}");
             }
         }
 
@@ -107,16 +130,44 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void EnsureStyles()
         {
+            if (_darkBgTex == null)
+            {
+                _darkBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _darkBgTex.SetPixel(0, 0, new Color(0.06f, 0.06f, 0.08f, 0.84f));
+                _darkBgTex.Apply();
+                _darkBgTex.hideFlags = HideFlags.HideAndDontSave;
+            }
+
             if (_hudBoxStyle != null) return;
 
             _hudBoxStyle = new GUIStyle(GUI.skin.box)
             {
                 alignment = TextAnchor.UpperLeft,
-                fontSize = 13,
+                fontSize = 14,
                 richText = true,
                 padding = new RectOffset(10, 10, 8, 8)
             };
+            _hudBoxStyle.normal.background = _darkBgTex;
             _hudBoxStyle.normal.textColor = Color.white;
+
+            _hudLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                richText = true,
+                wordWrap = true
+            };
+            _hudLabelStyle.normal.textColor = Color.white;
+
+            _windowStyle = new GUIStyle(GUI.skin.window)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                padding = new RectOffset(12, 12, 26, 12)
+            };
+            _windowStyle.normal.background = _darkBgTex;
+            _windowStyle.onNormal.background = _darkBgTex;
+            _windowStyle.normal.textColor = new Color(0.98f, 0.86f, 0.52f);
+            _windowStyle.onNormal.textColor = new Color(0.98f, 0.86f, 0.52f);
 
             _toastStyle = new GUIStyle(GUI.skin.box)
             {
@@ -125,6 +176,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 fontStyle = FontStyle.Bold,
                 padding = new RectOffset(10, 10, 6, 6)
             };
+            _toastStyle.normal.background = _darkBgTex;
             _toastStyle.normal.textColor = new Color(1f, 0.95f, 0.8f);
 
             _headerStyle = new GUIStyle(GUI.skin.label)
@@ -138,22 +190,35 @@ namespace Dd2RadminCoop.Plugin.UI
         private void OnGUI()
         {
             if (CorePlugin == null) return;
-            EnsureStyles();
-
-            CorePlugin.Pings.DrawOnGui();
-
-            if (CorePlugin.Settings.ShowHudOverlay.Value)
+            try
             {
-                DrawHudCorner();
-                DrawActiveVoteBanner();
-                DrawHostSpendApprovalBanner();
-                DrawToasts();
+                if (!_loggedGui)
+                {
+                    _loggedGui = true;
+                    CorePlugin.LogInfo($"[UI] CoopUiController.OnGUI() активен (экран {Screen.width}x{Screen.height}).");
+                }
+
+                EnsureStyles();
+
+                CorePlugin.Pings.DrawOnGui();
+
+                if (CorePlugin.Settings.ShowHudOverlay.Value)
+                {
+                    DrawHudCorner();
+                    DrawActiveVoteBanner();
+                    DrawHostSpendApprovalBanner();
+                    DrawToasts();
+                }
+
+                if (_menuOpen)
+                {
+                    _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
+                        $"DD2 Radmin Co-op v1.0  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
+                }
             }
-
-            if (_menuOpen)
+            catch (Exception ex)
             {
-                _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
-                    $"DD2 Radmin Co-op v1.0  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]");
+                CorePlugin.LogError($"[UI] Ошибка в OnGUI: {ex}");
             }
         }
 
@@ -179,7 +244,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 TransportRole.ConnectedGuest => $"<color=#6ec6f7>ГОСТЬ</color> | у {net.PartnerName} ({net.PartnerPingMs} мс)",
                 _ => $"<color=#bbbbbb>Оффлайн</color> ({CorePlugin.Settings.MenuHotkey.Value} — кооп-меню)"
             };
-            GUILayout.Label($"<b>DD2 Radmin Co-op</b> — {roleText}");
+            GUILayout.Label($"<b>DD2 Radmin Co-op</b> — {roleText}", _hudLabelStyle);
 
             if (!string.IsNullOrEmpty(CorePlugin.Checkpoints.LastTransferStatus) && net.Role != TransportRole.Offline)
             {

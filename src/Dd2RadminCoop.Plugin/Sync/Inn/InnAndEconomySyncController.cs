@@ -514,7 +514,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             string itemId = __instance.Item != null
                 ? (Traverse.Create(__instance.Item).Property("ItemId").GetValue<string>() ?? __instance.Item.ToString())
@@ -545,7 +545,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || actorInst == null) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             var rules = inst._getRules();
             if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorInst.ActorGuid, rules, inst._net.IsPartnerConnected))
@@ -576,7 +576,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || actorInst == null) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             var rules = inst._getRules();
             if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorInst.ActorGuid, rules, inst._net.IsPartnerConnected))
@@ -607,7 +607,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             uint viewedHero = inst.GetCurrentlyViewedCharacterSheetHeroGuid();
             if (viewedHero != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, viewedHero, inst._getRules(), inst._net.IsPartnerConnected))
@@ -662,7 +662,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             var buttons = UnityEngine.Object.FindObjectsOfType<StoryChoiceButtonBhv>()
                 .OrderBy(b => b.transform.GetSiblingIndex())
@@ -697,7 +697,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             return inst.SubmitOrGateEncounterDecision(
                 VoteCategory.StagecoachUpgrade,
@@ -716,7 +716,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             return inst.SubmitOrGateEncounterDecision(
                 VoteCategory.StagecoachUpgrade,
@@ -735,7 +735,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             if (inst._net.IsGuest && !inst._getRules().EncounterVotingEnabled)
             {
@@ -812,7 +812,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             return inst.SubmitOrGateEncounterDecision(
                 VoteCategory.RegionSelect,

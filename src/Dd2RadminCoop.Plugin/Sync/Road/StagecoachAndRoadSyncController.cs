@@ -387,7 +387,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (inst == null || inst._applyingForkDecision || !inst._net.IsPartnerConnected) return true;
 
             // Right mouse click is handled by PingOverlayManager; block LMB until VoteCoordinator resolves
-            if (Input.GetMouseButton(1)) return false;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             int optionIdx = OptionIndexRef(__instance);
             inst.HandleLocalForkOptionClicked(optionIdx);
