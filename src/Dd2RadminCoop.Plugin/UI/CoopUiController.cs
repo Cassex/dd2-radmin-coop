@@ -70,7 +70,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void Update()
         {
-            if (CorePlugin == null) return;
+            if (ReferenceEquals(CorePlugin, null)) return;
 
             try
             {
@@ -189,7 +189,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void OnGUI()
         {
-            if (CorePlugin == null) return;
+            if (ReferenceEquals(CorePlugin, null)) return;
             try
             {
                 if (!_loggedGui)
