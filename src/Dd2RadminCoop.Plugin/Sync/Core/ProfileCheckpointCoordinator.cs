@@ -1,0 +1,287 @@
+using System;
+using System.IO;
+using System.Linq;
+using Assets.Code.Game;
+using Assets.Code.Map;
+using Assets.Code.Profile;
+using Assets.Code.UI.Controllers;
+using Assets.Code.UI.Managers;
+using Assets.Code.Utils;
+using Assets.Code.Utils.Serialization;
+using BepInEx.Logging;
+using UnityEngine;
+using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Network;
+using Dd2RadminCoop.Core.Protocol;
+using Dd2RadminCoop.Core.Serialization;
+
+namespace Dd2RadminCoop.Plugin.Sync.Core
+{
+    public sealed class ProfileCheckpointCoordinator
+    {
+        private readonly CoopNetworkTransport _net;
+        private readonly HeroOwnershipRegistry _ownership;
+        private readonly ManualLogSource _log;
+
+        private int _checkpointCounter;
+        private bool _hostPendingSend;
+        private string _hostPendingReason;
+        private float _hostSaveTriggeredAt;
+        private bool _hostSaveTriggered;
+
+        private SaveBundleMetadata _guestPendingMeta;
+        private byte[] _guestPendingBundle;
+        private bool _guestWaitingMainMenuToContinue;
+        private float _guestNextContinueAttempt;
+
+        public int CurrentCheckpointId { get; private set; }
+        public string LastTransferStatus { get; private set; } = string.Empty;
+        public bool IsGuestSyncedInRun { get; private set; }
+
+        public event Action CheckpointApplied;
+
+        public ProfileCheckpointCoordinator(CoopNetworkTransport net, HeroOwnershipRegistry ownership, ManualLogSource log)
+        {
+            _net = net;
+            _ownership = ownership;
+            _log = log;
+
+            _net.IncomingSaveAssembler.ChunkProgress += (cp, got, total) =>
+            {
+                LastTransferStatus = $"Загрузка профиля Хоста #{cp}: {got}/{total}";
+            };
+            _net.IncomingSaveAssembler.BundleCompleted += OnGuestBundleCompleted;
+        }
+
+        public static GameModeType GetCurrentGameMode()
+        {
+            try
+            {
+                var mgr = Singleton<GameModeMgr>.Instance;
+                return mgr != null ? mgr.GetCurrentMode() : GameModeType.UNDETERMINED;
+            }
+            catch
+            {
+                return GameModeType.UNDETERMINED;
+            }
+        }
+
+        public static bool IsInPlayableCampaignMode(GameModeType mode)
+        {
+            return mode == GameModeType.ALTAR_OF_HOPE
+                || mode == GameModeType.HERO_SELECT
+                || mode == GameModeType.DRIVING
+                || mode == GameModeType.INN
+                || mode == GameModeType.COMBAT
+                || mode == GameModeType.EMBARK
+                || mode == GameModeType.HERO_STORY_INTRO;
+        }
+
+        public void RequestHostCheckpointTransfer(string reason)
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            _hostPendingSend = true;
+            _hostPendingReason = reason ?? "sync";
+            _hostSaveTriggered = false;
+            LastTransferStatus = $"Подготовка сохранения ({_hostPendingReason})...";
+        }
+
+        public void Reset()
+        {
+            _hostPendingSend = false;
+            _hostSaveTriggered = false;
+            _guestPendingMeta = null;
+            _guestPendingBundle = null;
+            _guestWaitingMainMenuToContinue = false;
+            IsGuestSyncedInRun = false;
+            LastTransferStatus = string.Empty;
+        }
+
+        public void Tick(SessionRules rules)
+        {
+            if (_net.IsHost)
+            {
+                TickHost(rules);
+            }
+            else if (_net.IsGuest)
+            {
+                TickGuest();
+            }
+        }
+
+        private void TickHost(SessionRules rules)
+        {
+            if (!_hostPendingSend || !_net.IsPartnerConnected) return;
+
+            var gm = Singleton<GameModeMgr>.Instance;
+            if (gm != null && gm.IsChangingState()) return;
+            if (SaveUtils.IsSaveInProgress) return;
+
+            GameModeType mode = GetCurrentGameMode();
+            if (!IsInPlayableCampaignMode(mode))
+            {
+                // Host is still in MAIN_MENU; wait until Host enters ALTAR_OF_HOPE / HERO_SELECT / Continue
+                LastTransferStatus = "Ожидание входа Хоста в кампанию (Алтарь / Продолжить)...";
+                return;
+            }
+
+            if (!_hostSaveTriggered)
+            {
+                try
+                {
+                    SaveUtils.SaveCurrentGameMode("Dd2RadminCoopCheckpoint", isSoftSave: false);
+                    SaveUtils.SaveCurrentProfile();
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning($"[Checkpoint] Предупреждение при сохранении режима {mode}: {ex.Message}");
+                }
+                _hostSaveTriggered = true;
+                _hostSaveTriggeredAt = Time.unscaledTime;
+                return;
+            }
+
+            if (Time.unscaledTime - _hostSaveTriggeredAt < 0.35f || SaveUtils.IsSaveInProgress)
+            {
+                return;
+            }
+
+            _hostPendingSend = false;
+            _hostSaveTriggered = false;
+
+            try
+            {
+                string profilesRoot = SaveUtils.PROFILES_SAVE_ROOT_PATH;
+                if (string.IsNullOrEmpty(profilesRoot) || !Directory.Exists(profilesRoot))
+                {
+                    _log.LogWarning($"[Checkpoint] Папка профилей не найдена: {profilesRoot}");
+                    return;
+                }
+
+                uint profileGuid = ProfileBhv.HasInstance(false) && ProfileBhv.Instance != null
+                    ? ProfileBhv.Instance.GetCurrentProfileGuid()
+                    : 1u;
+
+                byte[] compressed = SaveArchiveBundler.PackDirectory(profilesRoot, out int fileCount);
+                int cpId = ++_checkpointCounter;
+                CurrentCheckpointId = cpId;
+
+                var meta = new SaveBundleMetadata
+                {
+                    CheckpointId = cpId,
+                    ProfileGuid = profileGuid,
+                    NextActorGuid = DeterministicRngPatch.GetNextActorGuid(),
+                    RunSeed = DeterministicRngPatch.ReadCurrentRunSeed(),
+                    HostGameMode = mode.ToString(),
+                    Reason = _hostPendingReason,
+                    FileCount = fileCount
+                };
+
+                var partyGuids = SoftJsonResyncService.GetPartyActors().Select(a => a.ActorGuid).ToArray();
+                if (partyGuids.Length > 0)
+                {
+                    _ownership.AssignFromPartyOrder(partyGuids, rules);
+                    _net.SendReliable(PacketType.HeroOwnershipSync, _ownership.Write);
+                }
+
+                _net.StreamSaveBundle(meta, compressed);
+                LastTransferStatus = $"Сейв #{cpId} отправлен ({compressed.Length / 1024} КБ)";
+            }
+            catch (Exception ex)
+            {
+                _log.LogError($"[Checkpoint] Ошибка упаковки сейва Хоста: {ex}");
+            }
+        }
+
+        private void OnGuestBundleCompleted(SaveBundleMetadata meta, byte[] bundle)
+        {
+            _guestPendingMeta = meta;
+            _guestPendingBundle = bundle;
+            CurrentCheckpointId = meta.CheckpointId;
+            LastTransferStatus = $"Сейв #{meta.CheckpointId} получен, применение...";
+            _log.LogInfo($"[Checkpoint] Получен чекпоинт #{meta.CheckpointId} (режим Хоста: {meta.HostGameMode}, файлов: {meta.FileCount}).");
+        }
+
+        private void TickGuest()
+        {
+            var gm = Singleton<GameModeMgr>.Instance;
+            if (gm != null && gm.IsChangingState()) return;
+            if (SaveUtils.IsSaveInProgress) return;
+
+            GameModeType mode = GetCurrentGameMode();
+
+            if (_guestPendingBundle != null && _guestPendingMeta != null)
+            {
+                SaveSandboxPatch.ActivateGuestSandbox();
+
+                if (mode != GameModeType.MAIN_MENU)
+                {
+                    ReturnToMainMenuCleanly();
+                    return;
+                }
+
+                try
+                {
+                    string guestProfilesDir = SaveUtils.PROFILES_SAVE_ROOT_PATH;
+                    SaveArchiveBundler.UnpackToDirectory(_guestPendingBundle, guestProfilesDir, cleanExisting: true);
+                    SaveSandboxPatch.ReloadProfileByGuid(_guestPendingMeta.ProfileGuid);
+
+                    DeterministicRngPatch.ActiveRunSeed = _guestPendingMeta.RunSeed;
+                    DeterministicRngPatch.SyncNextActorGuid(_guestPendingMeta.NextActorGuid, _log);
+
+                    _guestWaitingMainMenuToContinue = true;
+                    _guestNextContinueAttempt = Time.unscaledTime + 0.25f;
+                }
+                catch (Exception ex)
+                {
+                    _log.LogError($"[Checkpoint] Ошибка распаковки сейва в песочницу гостя: {ex}");
+                }
+                finally
+                {
+                    _guestPendingBundle = null;
+                }
+                return;
+            }
+
+            if (_guestWaitingMainMenuToContinue && mode == GameModeType.MAIN_MENU && Time.unscaledTime >= _guestNextContinueAttempt)
+            {
+                _guestNextContinueAttempt = Time.unscaledTime + 1.0f;
+                if (MainMenuControllerBhv.HasInstance(false) && MainMenuControllerBhv.Instance != null)
+                {
+                    bool started = MainMenuControllerBhv.Instance.OnContinueGameType(
+                        GameType.EXPEDITION,
+                        out SaveUtils.SaveValidationAction validation,
+                        out SaveUtils.SaveFailureReason failure);
+
+                    _log.LogInfo($"[Checkpoint] Гость запускает Continue: started={started}, validation={validation}, failure={failure}");
+                    if (started)
+                    {
+                        _guestWaitingMainMenuToContinue = false;
+                        IsGuestSyncedInRun = true;
+                        LastTransferStatus = "Синхронизировано с Хостом";
+                        _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(CurrentCheckpointId));
+                        CheckpointApplied?.Invoke();
+                    }
+                }
+            }
+        }
+
+        private void ReturnToMainMenuCleanly()
+        {
+            try
+            {
+                if (MapMgrBhv.HasInstance(false) && MapMgrBhv.Instance != null)
+                {
+                    MapMgrBhv.Instance.ReturnToMainMenu();
+                    return;
+                }
+                var pause = UnityEngine.Object.FindObjectOfType<PauseMenuUiControllerBhv>(true);
+                pause?.ReturnToMainMenu();
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[Checkpoint] Ошибка возврата в главное меню: {ex.Message}");
+            }
+        }
+    }
+}

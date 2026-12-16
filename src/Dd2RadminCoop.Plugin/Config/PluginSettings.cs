@@ -1,0 +1,102 @@
+using BepInEx.Configuration;
+using UnityEngine;
+using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Protocol;
+
+namespace Dd2RadminCoop.Plugin.Config
+{
+    public sealed class PluginSettings
+    {
+        public ConfigEntry<string> PlayerName { get; }
+        public ConfigEntry<string> LastHostAddress { get; }
+        public ConfigEntry<int> GamePort { get; }
+        public ConfigEntry<int> DiscoveryPort { get; }
+        public ConfigEntry<KeyCode> MenuHotkey { get; }
+        public ConfigEntry<KeyCode> PassWheelHotkey { get; }
+        public ConfigEntry<bool> ShowHudOverlay { get; }
+        public ConfigEntry<int> DisconnectTimeoutMs { get; }
+
+        public ConfigEntry<bool> DefaultForkVoting { get; }
+        public ConfigEntry<bool> DefaultEncounterVoting { get; }
+        public ConfigEntry<bool> DefaultRequireSpendApproval { get; }
+        public ConfigEntry<int> DefaultVoteTimeoutSeconds { get; }
+        public ConfigEntry<string> DefaultGuestSlots { get; }
+
+        public PluginSettings(ConfigFile config)
+        {
+            PlayerName = config.Bind("Сессия", "ИмяИгрока", "Игрок",
+                "Ваше имя, которое видит напарник в лобби, HUD и на ПКМ-пингах.");
+            LastHostAddress = config.Bind("Сессия", "АдресХоста", "26.0.0.1",
+                "Последний IP-адрес хоста в Radmin VPN для быстрого ручного подключения.");
+            GamePort = config.Bind("Сессия", "ПортИгры", ProtocolConstants.DefaultGamePort,
+                "Основной UDP-порт кооперативной сессии (по умолчанию 26952).");
+            DiscoveryPort = config.Bind("Сессия", "ПортПоискаRadmin", ProtocolConstants.DefaultDiscoveryPort,
+                "UDP-порт автопоиска комнат в локальной сети Radmin VPN (по умолчанию 26953).");
+
+            MenuHotkey = config.Bind("Управление", "КлавишаМеню", KeyCode.F8,
+                "Клавиша открытия главного окна кооператива.");
+            PassWheelHotkey = config.Bind("Управление", "КлавишаПередачиРуля", KeyCode.F7,
+                "Быстрая клавиша передачи или возврата управления дилижансом.");
+            ShowHudOverlay = config.Bind("Интерфейс", "ПоказыватьHUD", true,
+                "Отображать компактную панель пинга, водителя, голосований и кнопки Готов.");
+            DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,
+                "Время молчания в миллисекундах, после которого соединение считается разорванным.");
+
+            DefaultForkVoting = config.Bind("ПравилаХоста", "ГолосованиеНаРазвилках", false,
+                "По умолчанию Выкл (решает Хост, Гость ставит ПКМ-пинги). Вкл — голосование ЛКМ с монеткой 50/50 при ничьей.");
+            DefaultEncounterVoting = config.Bind("ПравилаХоста", "ГолосованиеВСобытиях", false,
+                "Голосование у страждущих, в логовах, при выборе региона, сборе лута и отступлении.");
+            DefaultRequireSpendApproval = config.Bind("ПравилаХоста", "ОдобрениеТратГостя", false,
+                "Если Вкл — покупки и трата очков Мастерства гостем требуют подтверждения Хоста.");
+            DefaultVoteTimeoutSeconds = config.Bind("ПравилаХоста", "ТаймерГолосованияСек", 20,
+                "Сколько секунд длится голосование до броска монетки 50/50 при споре.");
+            DefaultGuestSlots = config.Bind("ПравилаХоста", "СлотыГероевГостя", "3,4",
+                "Какие 2 слота на Перекрёстке принадлежат Гостю (нумерация 1..4, по умолчанию 3,4).");
+        }
+
+        public SessionRules CreateInitialRules()
+        {
+            int[] slots = ParseGuestSlots(DefaultGuestSlots.Value);
+            var rules = new SessionRules
+            {
+                ForkVotingEnabled = DefaultForkVoting.Value,
+                EncounterVotingEnabled = DefaultEncounterVoting.Value,
+                RequireApprovalForGuestSpend = DefaultRequireSpendApproval.Value,
+                VoteTimeoutSeconds = DefaultVoteTimeoutSeconds.Value,
+                GuestHeroSlots = slots,
+                DriverPeerId = SessionRules.HostPeerId
+            };
+            rules.Normalize();
+            return rules;
+        }
+
+        public void SaveRulesToConfig(SessionRules rules)
+        {
+            if (rules == null) return;
+            rules.Normalize();
+            DefaultForkVoting.Value = rules.ForkVotingEnabled;
+            DefaultEncounterVoting.Value = rules.EncounterVotingEnabled;
+            DefaultRequireSpendApproval.Value = rules.RequireApprovalForGuestSpend;
+            DefaultVoteTimeoutSeconds.Value = rules.VoteTimeoutSeconds;
+            DefaultGuestSlots.Value = $"{rules.GuestHeroSlots[0] + 1},{rules.GuestHeroSlots[1] + 1}";
+        }
+
+        private static int[] ParseGuestSlots(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return new[] { 2, 3 };
+            string[] parts = raw.Split(',', ';', ' ');
+            int s0 = -1;
+            int s1 = -1;
+            foreach (string p in parts)
+            {
+                if (int.TryParse(p.Trim(), out int val) && val >= 1 && val <= 4)
+                {
+                    int zb = val - 1;
+                    if (s0 < 0) s0 = zb;
+                    else if (zb != s0) { s1 = zb; break; }
+                }
+            }
+            return (s0 >= 0 && s1 >= 0) ? new[] { s0, s1 } : new[] { 2, 3 };
+        }
+    }
+}

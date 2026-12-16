@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Deterministic>true</Deterministic>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+    <DD2GameDir Condition="'$(DD2GameDir)' == ''">D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II</DD2GameDir>
+    <DD2ManagedDir>$(DD2GameDir)\Darkest Dungeon II_Data\Managed</DD2ManagedDir>
+    <DD2BepInExCoreDir>$(DD2GameDir)\BepInEx\core</DD2BepInExCoreDir>
+  </PropertyGroup>
+</Project>

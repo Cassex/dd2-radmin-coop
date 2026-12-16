@@ -1,0 +1,519 @@
+using System;
+using Assets.Code.Game;
+using BepInEx;
+using HarmonyLib;
+using LiteNetLib.Utils;
+using UnityEngine;
+using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Network;
+using Dd2RadminCoop.Core.Protocol;
+using Dd2RadminCoop.Core.Voting;
+using Dd2RadminCoop.Plugin.Config;
+using Dd2RadminCoop.Plugin.Sync.Campaign;
+using Dd2RadminCoop.Plugin.Sync.Combat;
+using Dd2RadminCoop.Plugin.Sync.Core;
+using Dd2RadminCoop.Plugin.Sync.Inn;
+using Dd2RadminCoop.Plugin.Sync.Road;
+using Dd2RadminCoop.Plugin.UI;
+
+namespace Dd2RadminCoop.Plugin
+{
+    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
+    public sealed class Dd2RadminCoopPlugin : BaseUnityPlugin
+    {
+        public const string PluginGuid = "com.dd2radmincoop.mod";
+        public const string PluginName = "DD2 Radmin Co-op";
+        public const string PluginVersion = "1.0.0";
+
+        public static Dd2RadminCoopPlugin Instance { get; private set; }
+
+        public PluginSettings Settings { get; private set; }
+        public Harmony HarmonyInstance { get; private set; }
+        public SessionRules Rules { get; private set; }
+        public HeroOwnershipRegistry Ownership { get; private set; }
+        public VoteCoordinator Votes { get; private set; }
+        public SpendApprovalQueue SpendQueue { get; private set; }
+        public ReadyBarrier Barrier { get; private set; }
+        public CoopNetworkTransport Net { get; private set; }
+        public RadminLanDiscovery Discovery { get; private set; }
+
+        public SoftJsonResyncService SoftResync { get; private set; }
+        public ProfileCheckpointCoordinator Checkpoints { get; private set; }
+        public AltarAndCrossroadsSyncController CampaignSync { get; private set; }
+        public StagecoachAndRoadSyncController RoadSync { get; private set; }
+        public CombatAndShrineSyncController CombatSync { get; private set; }
+        public InnAndEconomySyncController InnSync { get; private set; }
+        public PingOverlayManager Pings { get; private set; }
+        public CoopUiController Ui { get; private set; }
+
+        private GameModeType _lastMode = GameModeType.UNDETERMINED;
+        private float _nextBeaconTime;
+
+        private void Awake()
+        {
+            Instance = this;
+            Application.runInBackground = true;
+
+            Settings = new PluginSettings(Config);
+            Rules = Settings.CreateInitialRules();
+            Ownership = new HeroOwnershipRegistry();
+            Votes = new VoteCoordinator();
+            SpendQueue = new SpendApprovalQueue();
+            Barrier = new ReadyBarrier();
+
+            Net = new CoopNetworkTransport(msg => Logger.LogInfo(msg), warn => Logger.LogWarning(warn))
+            {
+                LocalPlayerName = Settings.PlayerName.Value,
+                LocalGameVersion = Application.version,
+                DisconnectTimeoutMs = Settings.DisconnectTimeoutMs.Value
+            };
+            Net.PartnerConnected += OnPartnerConnected;
+            Net.PartnerDisconnected += OnPartnerDisconnected;
+            Net.PacketReceived += OnPacketReceived;
+
+            Discovery = new RadminLanDiscovery(Settings.DiscoveryPort.Value);
+            Discovery.Start();
+
+            HarmonyInstance = new Harmony(PluginGuid);
+            SaveSandboxPatch.Install(HarmonyInstance, Logger);
+            DeterministicRngPatch.Install(HarmonyInstance, Logger);
+
+            SoftResync = new SoftJsonResyncService(Net, Logger);
+            Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
+
+            var uiGo = new GameObject("Dd2RadminCoop_Driver");
+            DontDestroyOnLoad(uiGo);
+            uiGo.hideFlags = HideFlags.HideAndDontSave;
+            Ui = uiGo.AddComponent<CoopUiController>();
+            Ui.CorePlugin = this;
+            Ui.InitializeFromSettings(Settings);
+
+            Pings = new PingOverlayManager(Net, Ui.PushToast);
+
+            CampaignSync = new AltarAndCrossroadsSyncController(
+                HarmonyInstance, Net, Ownership, Barrier, SpendQueue, () => Rules, Ui.PushToast, Logger);
+
+            RoadSync = new StagecoachAndRoadSyncController(
+                HarmonyInstance, Net, Votes, SoftResync, () => Rules, BroadcastSessionRules, Ui.PushToast, Logger);
+
+            CombatSync = new CombatAndShrineSyncController(
+                HarmonyInstance, Net, Ownership, Votes, SoftResync, () => Rules, Ui.PushToast, Logger);
+
+            InnSync = new InnAndEconomySyncController(
+                HarmonyInstance, Net, Ownership, Votes, SpendQueue, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
+
+            Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion}. Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
+        }
+
+        public void StartHostingSession(int port)
+        {
+            SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+            Settings.GamePort.Value = port;
+            Net.LocalPlayerName = Settings.PlayerName.Value;
+
+            if (Net.StartHost(port))
+            {
+                DeterministicRngPatch.IsCoopDeterministicActive = true;
+                Ui.PushToast($"Комната Хоста открыта (порт {port}). Друг уже видит вас в Radmin VPN!");
+            }
+            else
+            {
+                Ui.PushToast($"Ошибка открытия порта {port} (проверьте, не запущена ли вторая копия Хоста)");
+            }
+        }
+
+        public void JoinHostSession(string hostIp, int port)
+        {
+            if (string.IsNullOrWhiteSpace(hostIp)) return;
+            Settings.LastHostAddress.Value = hostIp.Trim();
+            Settings.GamePort.Value = port;
+            Net.LocalPlayerName = Settings.PlayerName.Value;
+
+            SaveSandboxPatch.ActivateGuestSandbox();
+            if (Net.ConnectToHost(hostIp.Trim(), port))
+            {
+                DeterministicRngPatch.IsCoopDeterministicActive = true;
+                Ui.PushToast($"Подключение к {hostIp}:{port} (песочница сохранений включена)...");
+            }
+        }
+
+        public void LeaveSession()
+        {
+            bool wasGuest = Net.IsGuest || SaveSandboxPatch.IsSandboxActive;
+            Net.Stop("Игрок покинул сессию");
+            DeterministicRngPatch.IsCoopDeterministicActive = false;
+            Checkpoints.Reset();
+            SoftResync.Reset();
+            Votes.Cancel();
+            SpendQueue.Clear();
+            Barrier.Reset();
+            Pings.ClearAll();
+
+            if (wasGuest)
+            {
+                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+            }
+            Ui.PushToast("Вы отключились от кооперативной сессии");
+        }
+
+        public void ShutdownGracefully(string reason)
+        {
+            try
+            {
+                Net?.Stop(reason);
+                Discovery?.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        public void BroadcastSessionRules()
+        {
+            if (!Net.IsPartnerConnected) return;
+            Net.SendReliable(PacketType.SessionRulesSync, Rules.Write);
+        }
+
+        public void ToggleLocalAfkDelegation()
+        {
+            if (Net.IsHost || Net.Role == TransportRole.Offline)
+            {
+                Rules.HostAfkDelegated = !Rules.HostAfkDelegated;
+                BroadcastSessionRules();
+                Ui.PushToast(Rules.HostAfkDelegated
+                    ? "AFK включён: Гость может временно ходить за ваших героев"
+                    : "AFK выключен: вы сами управляете своими героями");
+            }
+            else if (Net.IsGuest)
+            {
+                Rules.GuestAfkDelegated = !Rules.GuestAfkDelegated;
+                Net.SendReliable(PacketType.SessionRulesSync, Rules.Write);
+                Ui.PushToast(Rules.GuestAfkDelegated
+                    ? "AFK включён: Хост может временно ходить за ваших героев"
+                    : "AFK выключен: вы сами управляете своими героями");
+            }
+        }
+
+        public void SetLocalBarrierReady(bool ready)
+        {
+            Barrier.SetReady(Net.LocalPeerId, ready);
+            if (Net.IsPartnerConnected)
+            {
+                Net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
+                {
+                    w.Put((byte)Barrier.CurrentStage);
+                    w.Put(Net.LocalPeerId);
+                    w.Put(ready);
+                });
+            }
+        }
+
+        public void SubmitHudVoteClick(VoteCategory category, int optionIndex)
+        {
+            if (!Net.IsPartnerConnected) return;
+            if (Net.IsHost)
+            {
+                var st = Votes.SubmitClick(SessionRules.HostPeerId, optionIndex, Rules, true, out var res);
+                if (st == VoteSubmitStatus.RecordedWaitingPartner && Votes.ActiveVote != null)
+                {
+                    Net.SendReliable(PacketType.VoteStateUpdated, Votes.ActiveVote.Write);
+                }
+                else if (res != null)
+                {
+                    Net.SendReliable(PacketType.VoteResolved, res.Write);
+                }
+            }
+            else
+            {
+                Net.SendReliable(PacketType.VoteClickSubmitted, w =>
+                {
+                    w.Put((byte)category);
+                    w.Put(optionIndex);
+                });
+            }
+        }
+
+        public void ResolveGuestSpendRequest(int requestId, bool approved)
+        {
+            if (!Net.IsHost) return;
+            string reason = approved ? "Одобрено Хостом" : "Отклонено Хостом";
+            if (!SpendQueue.TryResolve(requestId, approved, reason, out var decision)) return;
+
+            Net.SendReliable(PacketType.SpendApprovalResolved, decision.Write);
+            if (approved && decision.Request != null)
+            {
+                if (decision.Request.Kind == SpendKind.AltarCandleSpend)
+                {
+                    CampaignSync.ExecuteApprovedAltarSpend(decision.Request.TargetId);
+                }
+                else
+                {
+                    InnSync.ExecuteApprovedGuestSpend(decision.Request);
+                }
+                Ui.PushToast($"Одобрена трата: {decision.Request.DisplayText}");
+            }
+            else
+            {
+                Ui.PushToast("Запрос Гостя на трату отклонён");
+            }
+        }
+
+        public void TickFrame()
+        {
+            Net.Poll();
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode != _lastMode)
+            {
+                GameModeType prev = _lastMode;
+                _lastMode = mode;
+                OnGameModeChanged(prev, mode);
+            }
+
+            string stageLabel = FormatRussianStage(mode);
+            Discovery.Poll(Net.IsHost && !Net.IsPartnerConnected, Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
+
+            if (Net.IsHost && !Net.IsPartnerConnected && Time.unscaledTime >= _nextBeaconTime)
+            {
+                _nextBeaconTime = Time.unscaledTime + 1.5f;
+                Discovery.BroadcastHostBeacon(Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
+            }
+
+            if (Net.IsHost && Votes.ActiveVote != null)
+            {
+                var timeoutRes = Votes.TickHostTimeout(Time.unscaledDeltaTime);
+                if (timeoutRes != null && Net.IsPartnerConnected)
+                {
+                    Net.SendReliable(PacketType.VoteResolved, timeoutRes.Write);
+                }
+            }
+
+            if (Net.IsHost && SpendQueue.PendingRequests.Count > 0)
+            {
+                foreach (var exp in SpendQueue.ExpireOlderThan(TimeSpan.FromSeconds(45), DateTime.UtcNow))
+                {
+                    Net.SendReliable(PacketType.SpendApprovalResolved, exp.Write);
+                }
+            }
+
+            Checkpoints.Tick(Rules);
+            RoadSync.Tick(mode);
+            CombatSync.Tick(mode);
+            Pings.TickInput();
+        }
+
+        private void OnGameModeChanged(GameModeType prev, GameModeType next)
+        {
+            Logger.LogInfo($"[Mode] Переход режима: {prev} -> {next}");
+            Votes.Cancel();
+            Pings.ClearAll();
+
+            CampaignSync.OnModeChanged(next);
+            InnSync.OnModeChanged(next);
+
+            // If Host enters Altar of Hope / Crossroads / Continue from Main Menu while Guest is waiting, stream checkpoint!
+            if (Net.IsHost && Net.IsPartnerConnected && prev == GameModeType.MAIN_MENU && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(next))
+            {
+                Checkpoints.RequestHostCheckpointTransfer($"enter-{next}");
+            }
+        }
+
+        private void OnPartnerConnected()
+        {
+            Ui.PushToast($"Подключён игрок: {Net.PartnerName}!");
+            if (Net.IsHost)
+            {
+                BroadcastSessionRules();
+                if (Ownership.Map.Count > 0)
+                {
+                    Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
+                }
+
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+                {
+                    Checkpoints.RequestHostCheckpointTransfer("partner-joined");
+                }
+            }
+        }
+
+        private void OnPartnerDisconnected(string reason)
+        {
+            Votes.Cancel();
+            SpendQueue.Clear();
+            Barrier.Reset();
+            Pings.ClearAll();
+
+            if (Net.IsHost)
+            {
+                Ui.PushToast($"Гость отключился ({reason}). Вы временно управляете всеми 4 героями до его возвращения.");
+            }
+            else
+            {
+                DeterministicRngPatch.IsCoopDeterministicActive = false;
+                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+                Ui.PushToast($"Связь с Хостом потеряна ({reason}). Ваши личные сохранения восстановлены.");
+            }
+        }
+
+        private void OnPacketReceived(PacketType type, NetDataReader reader)
+        {
+            switch (type)
+            {
+                case PacketType.SessionRulesSync:
+                {
+                    var incoming = SessionRules.Read(reader);
+                    if (Net.IsHost)
+                    {
+                        // Guest is only allowed to toggle their own GuestAfkDelegated flag
+                        Rules.GuestAfkDelegated = incoming.GuestAfkDelegated;
+                        BroadcastSessionRules();
+                        Ui.PushToast(Rules.GuestAfkDelegated
+                            ? $"{Net.PartnerName} включил AFK и доверил вам своих героев"
+                            : $"{Net.PartnerName} вернул управление своими героями");
+                    }
+                    else
+                    {
+                        Rules = incoming;
+                    }
+                    break;
+                }
+
+                case PacketType.HeroOwnershipSync:
+                    Ownership.Read(reader);
+                    break;
+
+                case PacketType.ReadyBarrierUpdate:
+                {
+                    var stage = (BarrierStage)reader.GetByte();
+                    byte peerId = reader.GetByte();
+                    bool ready = reader.GetBool();
+                    if (Barrier.CurrentStage == BarrierStage.None) Barrier.BeginStage(stage);
+                    Barrier.SetReady(peerId, ready);
+                    if (ready) Ui.PushToast($"{Net.PartnerName} подтвердил готовность!");
+                    break;
+                }
+
+                case PacketType.ToastNotice:
+                    Ui.PushToast(reader.GetString());
+                    break;
+
+                case PacketType.GracefulLeave:
+                {
+                    string why = reader.GetString();
+                    Ui.PushToast($"{Net.PartnerName} вышел из сессии ({why})");
+                    break;
+                }
+
+                case PacketType.SaveTransferLoadedAck:
+                {
+                    int cp = reader.GetInt();
+                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — вы синхронизированы!");
+                    break;
+                }
+
+                case PacketType.StateDigestReport:
+                    SoftResync.OnDigestReceived(reader.GetString(), reader.GetString());
+                    break;
+
+                case PacketType.SoftJsonStatePatch:
+                    SoftResync.ApplyIncomingSoftPatch(SoftJsonStatePatchPacket.Read(reader));
+                    break;
+
+                case PacketType.PingMarker:
+                    Pings.OnRemotePingReceived(PingMarkerPacket.Read(reader));
+                    break;
+
+                case PacketType.VoteOpened:
+                    Votes.ApplyRemoteSnapshot(VoteStateSnapshot.Read(reader));
+                    break;
+
+                case PacketType.VoteClickSubmitted:
+                {
+                    if (!Net.IsHost) break;
+                    var cat = (VoteCategory)reader.GetByte();
+                    int opt = reader.GetInt();
+                    if (Votes.ActiveVote == null)
+                    {
+                        var opened = Votes.OpenDecision(cat, $"guest-req-{cat}", Math.Max(2, opt + 1), Rules);
+                        Net.SendReliable(PacketType.VoteOpened, opened.Write);
+                    }
+                    var st = Votes.SubmitClick(SessionRules.GuestPeerId, opt, Rules, true, out var res);
+                    if (st == VoteSubmitStatus.RecordedWaitingPartner && Votes.ActiveVote != null)
+                    {
+                        Net.SendReliable(PacketType.VoteStateUpdated, Votes.ActiveVote.Write);
+                    }
+                    else if (res != null)
+                    {
+                        Net.SendReliable(PacketType.VoteResolved, res.Write);
+                    }
+                    break;
+                }
+
+                case PacketType.VoteStateUpdated:
+                    Votes.ApplyRemoteSnapshot(VoteStateSnapshot.Read(reader));
+                    break;
+
+                case PacketType.VoteResolved:
+                    Votes.ApplyRemoteResolution(VoteResolution.Read(reader));
+                    break;
+
+                case PacketType.CoachTransformStream:
+                    RoadSync.OnCoachTransformReceived(CoachTransformPacket.Read(reader));
+                    break;
+
+                case PacketType.RoadEventTriggered:
+                    RoadSync.OnRoadEventPacketReceived(reader.GetString(), reader.GetFloat(), reader.GetFloat());
+                    break;
+
+                case PacketType.DriverTransferRequest:
+                    RoadSync.OnDriverTransferRequestedByGuest();
+                    break;
+
+                case PacketType.AltarAndCrossroadsCommand:
+                    CampaignSync.ApplyIncomingCommand(CampaignCommandPacket.Read(reader));
+                    break;
+
+                case PacketType.CombatCommand:
+                    CombatSync.EnqueueRemoteCommand(CombatCommandPacket.Read(reader));
+                    break;
+
+                case PacketType.InnAndEconomyCommand:
+                    InnSync.ApplyIncomingCommand(InnEconomyCommandPacket.Read(reader));
+                    break;
+
+                case PacketType.SpendApprovalRequested:
+                {
+                    if (!Net.IsHost) break;
+                    var req = SpendRequest.Read(reader);
+                    SpendQueue.RegisterRemoteRequest(req);
+                    Ui.PushToast($"Запрос на трату от {Net.PartnerName}: {req.DisplayText}");
+                    break;
+                }
+
+                case PacketType.SpendApprovalResolved:
+                {
+                    var dec = SpendDecision.Read(reader);
+                    Ui.PushToast(dec.Approved
+                        ? $"Хост одобрил: {dec.Request?.DisplayText}"
+                        : $"Хост отклонил трату ({dec.Reason})");
+                    break;
+                }
+            }
+        }
+
+        private static string FormatRussianStage(GameModeType mode)
+        {
+            if (mode == null) return "Загрузка";
+            if (mode == GameModeType.MAIN_MENU) return "Главное меню";
+            if (mode == GameModeType.ALTAR_OF_HOPE) return "Алтарь Надежды";
+            if (mode == GameModeType.HERO_SELECT) return "Перекрёсток";
+            if (mode == GameModeType.DRIVING) return "В пути (дилижанс)";
+            if (mode == GameModeType.COMBAT) return "Бой";
+            if (mode == GameModeType.INN) return "Трактир";
+            if (mode == GameModeType.EMBARK) return "Выезд из Трактира";
+            if (mode == GameModeType.HERO_STORY_INTRO) return "Святилище Размышлений";
+            return mode.ToString();
+        }
+    }
+}

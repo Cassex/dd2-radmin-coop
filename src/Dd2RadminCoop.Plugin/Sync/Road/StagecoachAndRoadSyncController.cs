@@ -1,0 +1,435 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using Assets.Code.Events;
+using Assets.Code.Game;
+using Assets.Code.Game.Physics;
+using Assets.Code.Game.StageCoach;
+using Assets.Code.Map;
+using Assets.Code.Map.Events;
+using Assets.Code.Map.RoadEvents;
+using Assets.Code.UI;
+using BepInEx.Logging;
+using HarmonyLib;
+using UnityEngine;
+using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Network;
+using Dd2RadminCoop.Core.Protocol;
+using Dd2RadminCoop.Core.Voting;
+using Dd2RadminCoop.Plugin.Sync.Core;
+
+namespace Dd2RadminCoop.Plugin.Sync.Road
+{
+    public sealed class StagecoachAndRoadSyncController
+    {
+        public static StagecoachAndRoadSyncController Instance { get; private set; }
+
+        private static readonly AccessTools.FieldRef<DrivingSimulationBhv, bool> UpdateBanterRef =
+            AccessTools.FieldRefAccess<DrivingSimulationBhv, bool>("m_updateBanter");
+
+        private static readonly AccessTools.FieldRef<RoadIndicatorUIBhv, int> OptionIndexRef =
+            AccessTools.FieldRefAccess<RoadIndicatorUIBhv, int>("m_intersectionOptionIndex");
+
+        private static readonly AccessTools.FieldRef<RoadEventBhv, Collider> FirstColliderRef =
+            AccessTools.FieldRefAccess<RoadEventBhv, Collider>("m_firstCollider");
+
+        private static readonly MethodInfo RunInteractionSequenceMethod =
+            AccessTools.Method(typeof(RoadEventBhv), "RunInteractionSequence");
+
+        private readonly CoopNetworkTransport _net;
+        private readonly VoteCoordinator _votes;
+        private readonly SoftJsonResyncService _softResync;
+        private readonly Func<SessionRules> _getRules;
+        private readonly Action _broadcastRules;
+        private readonly Action<string> _pushToast;
+        private readonly ManualLogSource _log;
+
+        private uint _coachSeq;
+        private float _nextCoachSendTime;
+        private CoachTransformPacket? _targetCoachState;
+        private uint _lastAppliedCoachSeq;
+        private bool _wasDriverLastTick = true;
+
+        private bool _applyingForkDecision;
+        private bool _forcingRoadEvent;
+        private int _reachedNodeCounter;
+
+        public bool IsLocalPlayerDriver
+        {
+            get
+            {
+                if (!_net.IsPartnerConnected) return true;
+                var rules = _getRules();
+                return rules == null || rules.DriverPeerId == _net.LocalPeerId;
+            }
+        }
+
+        public StagecoachAndRoadSyncController(
+            Harmony harmony,
+            CoopNetworkTransport net,
+            VoteCoordinator votes,
+            SoftJsonResyncService softResync,
+            Func<SessionRules> getRules,
+            Action broadcastRules,
+            Action<string> pushToast,
+            ManualLogSource log)
+        {
+            Instance = this;
+            _net = net;
+            _votes = votes;
+            _softResync = softResync;
+            _getRules = getRules;
+            _broadcastRules = broadcastRules;
+            _pushToast = pushToast;
+            _log = log;
+
+            _votes.VoteResolved += OnVoteResolved;
+            InstallPatches(harmony);
+        }
+
+        private void InstallPatches(Harmony harmony)
+        {
+            try
+            {
+                EventManager.AddListener<EventIntersectionCalculatedChoices>(OnIntersectionChoicesCalculated, false, 0);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Не удалось подписаться на EventIntersectionCalculatedChoices: {ex.Message}");
+            }
+
+            PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "OnClick", prefix: nameof(RoadIndicatorClickPrefix));
+            PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "HandleInputSelection", prefix: nameof(RoadIndicatorInputPrefix));
+            PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
+            PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
+            PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
+        }
+
+        private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
+        {
+            MethodInfo mi = AccessTools.Method(t, method);
+            if (mi == null) return;
+            harmony.Patch(
+                mi,
+                prefix: prefix != null ? new HarmonyMethod(typeof(StagecoachAndRoadSyncController), prefix) : null,
+                postfix: postfix != null ? new HarmonyMethod(typeof(StagecoachAndRoadSyncController), postfix) : null);
+        }
+
+        public void RequestToggleDriver()
+        {
+            if (!_net.IsPartnerConnected) return;
+
+            if (_net.IsHost)
+            {
+                var rules = _getRules();
+                rules.DriverPeerId = rules.DriverPeerId == SessionRules.HostPeerId
+                    ? SessionRules.GuestPeerId
+                    : SessionRules.HostPeerId;
+                _broadcastRules?.Invoke();
+                string who = rules.DriverPeerId == SessionRules.HostPeerId ? _net.LocalPlayerName : _net.PartnerName;
+                _pushToast($"За рулём дилижанса теперь: {who}");
+            }
+            else
+            {
+                _net.SendReliable(PacketType.DriverTransferRequest);
+            }
+        }
+
+        public void OnDriverTransferRequestedByGuest()
+        {
+            if (!_net.IsHost) return;
+            RequestToggleDriver();
+        }
+
+        public void OnCoachTransformReceived(CoachTransformPacket pkt)
+        {
+            if (IsLocalPlayerDriver) return;
+            if (pkt.Sequence <= _lastAppliedCoachSeq && _lastAppliedCoachSeq - pkt.Sequence < 100000) return;
+            _lastAppliedCoachSeq = pkt.Sequence;
+            _targetCoachState = pkt;
+        }
+
+        public void OnRoadEventPacketReceived(string roadEventId, float posX, float posZ)
+        {
+            if (IsLocalPlayerDriver || string.IsNullOrEmpty(roadEventId)) return;
+
+            try
+            {
+                Vector3 refPos = new Vector3(posX, 0f, posZ);
+                RoadEventBhv best = null;
+                float bestDist = float.MaxValue;
+
+                foreach (var ev in UnityEngine.Object.FindObjectsOfType<RoadEventBhv>())
+                {
+                    if (ev == null || !string.Equals(ev.RoadEventId, roadEventId, StringComparison.Ordinal)) continue;
+                    float d = Vector2.Distance(new Vector2(ev.transform.position.x, ev.transform.position.z), new Vector2(refPos.x, refPos.z));
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        best = ev;
+                    }
+                }
+
+                if (best != null && RunInteractionSequenceMethod != null)
+                {
+                    _forcingRoadEvent = true;
+                    try
+                    {
+                        Collider col = FirstColliderRef(best);
+                        var routine = RunInteractionSequenceMethod.Invoke(best, new object[] { col }) as System.Collections.IEnumerator;
+                        if (routine != null)
+                        {
+                            best.StartCoroutine(routine);
+                        }
+                    }
+                    finally
+                    {
+                        _forcingRoadEvent = false;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Ошибка применения дорожного события '{roadEventId}': {ex.Message}");
+            }
+        }
+
+        public void Tick(GameModeType mode)
+        {
+            if (mode != GameModeType.DRIVING)
+            {
+                _targetCoachState = null;
+                return;
+            }
+
+            if (!_net.IsPartnerConnected)
+            {
+                RestoreLocalDrivingIfBlocked();
+                return;
+            }
+
+            // Disable autonomous banter/stress drift timer on Guest; Host is authoritative
+            var sim = UnityEngine.Object.FindObjectOfType<DrivingSimulationBhv>();
+            if (sim != null && _net.IsGuest)
+            {
+                UpdateBanterRef(sim) = false;
+            }
+
+            var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+            if (vehicle == null) return;
+
+            bool amDriver = IsLocalPlayerDriver;
+            if (amDriver != _wasDriverLastTick)
+            {
+                _wasDriverLastTick = amDriver;
+                vehicle.SetInputBlockingControlReason(amDriver ? null : "COOP_PASSENGER");
+                if (amDriver)
+                {
+                    _targetCoachState = null;
+                }
+            }
+
+            GameObject coachObj = vehicle.GetCoachGObj() ?? vehicle.gameObject;
+            if (coachObj == null) return;
+
+            if (amDriver)
+            {
+                if (Time.unscaledTime >= _nextCoachSendTime)
+                {
+                    _nextCoachSendTime = Time.unscaledTime + 0.05f; // 20 Hz telemetry
+                    Vector3 p = coachObj.transform.position;
+                    Quaternion r = coachObj.transform.rotation;
+                    Vector3 v = Vector3.zero;
+                    var wagon = coachObj.GetComponentInChildren<StagecoachWagonPhysicsBhv>();
+                    if (wagon != null)
+                    {
+                        var rb = Traverse.Create(wagon).Field("_bodyRb").GetValue<Rigidbody>();
+                        if (rb != null) v = rb.velocity;
+                    }
+
+                    _net.SendSequencedCoach(new CoachTransformPacket
+                    {
+                        Sequence = ++_coachSeq,
+                        PosX = p.x,
+                        PosY = p.y,
+                        PosZ = p.z,
+                        RotX = r.x,
+                        RotY = r.y,
+                        RotZ = r.z,
+                        RotW = r.w,
+                        VelX = v.x,
+                        VelY = v.y,
+                        VelZ = v.z,
+                        IsMovingForward = vehicle.GetAlwaysMoveForward()
+                    });
+                }
+            }
+            else if (_targetCoachState.HasValue)
+            {
+                vehicle.SetInputBlockingControlReason("COOP_PASSENGER");
+                var t = _targetCoachState.Value;
+                Vector3 targetPos = new Vector3(t.PosX, t.PosY, t.PosZ);
+                Quaternion targetRot = new Quaternion(t.RotX, t.RotY, t.RotZ, t.RotW);
+
+                float dist = Vector3.Distance(coachObj.transform.position, targetPos);
+                if (dist > 8f)
+                {
+                    coachObj.transform.SetPositionAndRotation(targetPos, targetRot);
+                }
+                else
+                {
+                    float alpha = Mathf.Clamp01(Time.unscaledDeltaTime * 14f);
+                    coachObj.transform.position = Vector3.Lerp(coachObj.transform.position, targetPos, alpha);
+                    coachObj.transform.rotation = Quaternion.Slerp(coachObj.transform.rotation, targetRot, alpha);
+                }
+            }
+        }
+
+        private void RestoreLocalDrivingIfBlocked()
+        {
+            if (!_wasDriverLastTick)
+            {
+                _wasDriverLastTick = true;
+                var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+                vehicle?.SetInputBlockingControlReason(null);
+            }
+        }
+
+        private void OnIntersectionChoicesCalculated(EventIntersectionCalculatedChoices evt)
+        {
+            if (!_net.IsPartnerConnected || !_net.IsHost || evt == null) return;
+            int count = Math.Max(1, evt.m_pathCount);
+            var snap = _votes.OpenDecision(VoteCategory.RoadFork, $"fork-{_reachedNodeCounter}", count, _getRules());
+            _net.SendReliable(PacketType.VoteOpened, snap.Write);
+        }
+
+        public void HandleLocalForkOptionClicked(int optionIndex)
+        {
+            if (!_net.IsPartnerConnected) return;
+
+            var rules = _getRules();
+            if (!rules.ForkVotingEnabled && _net.IsGuest)
+            {
+                _pushToast("Выбор дороги на развилке принимает Хост (нажмите ПКМ для пинга!)");
+                return;
+            }
+
+            if (_net.IsHost)
+            {
+                if (_votes.ActiveVote == null || _votes.ActiveVote.Category != VoteCategory.RoadFork)
+                {
+                    int optionCount = Math.Max(optionIndex + 1, UnityEngine.Object.FindObjectsOfType<RoadIndicatorUIBhv>().Length);
+                    var opened = _votes.OpenDecision(VoteCategory.RoadFork, $"fork-{_reachedNodeCounter}", optionCount, rules);
+                    _net.SendReliable(PacketType.VoteOpened, opened.Write);
+                }
+
+                var status = _votes.SubmitClick(SessionRules.HostPeerId, optionIndex, rules, _net.IsPartnerConnected, out var resolution);
+                if (status == VoteSubmitStatus.RecordedWaitingPartner && _votes.ActiveVote != null)
+                {
+                    _net.SendReliable(PacketType.VoteStateUpdated, _votes.ActiveVote.Write);
+                }
+                else if (status == VoteSubmitStatus.ResolvedImmediately && resolution != null)
+                {
+                    _net.SendReliable(PacketType.VoteResolved, resolution.Write);
+                }
+            }
+            else
+            {
+                _net.SendReliable(PacketType.VoteClickSubmitted, w =>
+                {
+                    w.Put((byte)VoteCategory.RoadFork);
+                    w.Put(optionIndex);
+                });
+                _pushToast($"Ваш голос за дорогу #{optionIndex + 1} отправлен");
+            }
+        }
+
+        private void OnVoteResolved(VoteResolution res)
+        {
+            if (res == null || res.Category != VoteCategory.RoadFork) return;
+            if (res.WasCoinFlip)
+            {
+                _pushToast($"Спор на развилке (1:1) — монетка 50/50 выбрала путь #{res.WinningOption + 1}!");
+            }
+            ApplyForkSelectionInGame(res.WinningOption);
+        }
+
+        private void ApplyForkSelectionInGame(int winningOptionIndex)
+        {
+            _applyingForkDecision = true;
+            try
+            {
+                foreach (var indicator in UnityEngine.Object.FindObjectsOfType<RoadIndicatorUIBhv>())
+                {
+                    if (indicator != null && OptionIndexRef(indicator) == winningOptionIndex)
+                    {
+                        MethodInfo click = AccessTools.Method(typeof(RoadIndicatorUIBhv), "OnClick")
+                                           ?? AccessTools.Method(typeof(RoadIndicatorUIBhv), "InputSelectionHeld");
+                        click?.Invoke(indicator, null);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Не удалось применить выбор развилки #{winningOptionIndex}: {ex.Message}");
+            }
+            finally
+            {
+                _applyingForkDecision = false;
+            }
+        }
+
+        private static bool RoadIndicatorClickPrefix(RoadIndicatorUIBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingForkDecision || !inst._net.IsPartnerConnected) return true;
+
+            // Right mouse click is handled by PingOverlayManager; block LMB until VoteCoordinator resolves
+            if (Input.GetMouseButton(1)) return false;
+
+            int optionIdx = OptionIndexRef(__instance);
+            inst.HandleLocalForkOptionClicked(optionIdx);
+            return false;
+        }
+
+        private static bool RoadIndicatorInputPrefix(RoadIndicatorUIBhv __instance)
+        {
+            return RoadIndicatorClickPrefix(__instance);
+        }
+
+        private static void OnReachedNodePostfix()
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return;
+
+            int idx = ++inst._reachedNodeCounter;
+            inst._softResync.ReportAndVerifyState($"road-node-{idx}");
+        }
+
+        private static bool RoadEventUpdatePrefix(RoadEventBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return true;
+            // Only current driver evaluates road obstacle triggers autonomously
+            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent;
+        }
+
+        private static void RoadEventSequencePrefix(RoadEventBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || inst._forcingRoadEvent) return;
+            if (inst.IsLocalPlayerDriver && __instance != null)
+            {
+                Vector3 pos = __instance.transform.position;
+                inst._net.SendReliable(PacketType.RoadEventTriggered, w =>
+                {
+                    w.Put(__instance.RoadEventId ?? string.Empty);
+                    w.Put(pos.x);
+                    w.Put(pos.z);
+                });
+            }
+        }
+    }
+}
