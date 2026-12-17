@@ -9,14 +9,15 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 2;
+        public const int ProtocolVersion = 3;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
         public const byte ChannelReliableOrdered = 0;
         public const byte ChannelCoachSequenced = 1;
         public const byte ChannelBulkAndPings = 2;
-        public const byte TotalChannels = 3;
+        public const byte ChannelCursorSequenced = 3;
+        public const byte TotalChannels = 4;
     }
 
     public enum PacketType : byte
@@ -42,11 +43,13 @@ namespace Dd2RadminCoop.Core.Protocol
         VoteClickSubmitted = 32,
         VoteStateUpdated = 33,
         VoteResolved = 34,
+        CursorTelemetry = 35,
 
         CoachTransformStream = 40,
         RoadEventTriggered = 41,
         RoadNodeReached = 42,
         DriverTransferRequest = 43,
+        PartyOrderSync = 44,
 
         AltarAndCrossroadsCommand = 50,
         CombatCommand = 60,
@@ -54,7 +57,199 @@ namespace Dd2RadminCoop.Core.Protocol
         CombatTurnOrderSync = 62,
         InnAndEconomyCommand = 70,
         SpendApprovalRequested = 71,
-        SpendApprovalResolved = 72
+        SpendApprovalResolved = 72,
+        HospitalServiceCommand = 73,
+
+        TabSwitchRequest = 80,
+        TabSwitchCommit = 81,
+        TabSwitchAck = 82,
+        TabSwitchRelease = 83
+    }
+
+    public enum UiContextIcon : byte
+    {
+        None = 0,
+        CoopMenu = 1,
+        PauseMenu = 2,
+        RoadMap = 3,
+        CharacterSheet = 4,
+        Inventory = 5,
+        Stagecoach = 6,
+        AltarClass = 7,
+        AltarItems = 8,
+        AltarGeneral = 9,
+        AltarCosmetic = 10,
+        AltarMemory = 11,
+        InnStore = 12,
+        InnTrainer = 13,
+        InnHospital = 14,
+        InnBiomeMap = 15,
+        AcademicView = 16
+    }
+
+    public struct CursorTelemetryPacket
+    {
+        public uint Sequence;
+        public byte SenderPeerId;
+        public float NormX;
+        public float NormY;
+        public UiContextIcon ActiveContext;
+        public bool IsLocalOverlayOpen;
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(Sequence);
+            w.Put(SenderPeerId);
+            w.Put(NormX);
+            w.Put(NormY);
+            w.Put((byte)ActiveContext);
+            w.Put(IsLocalOverlayOpen);
+        }
+
+        public static CursorTelemetryPacket Read(NetDataReader r)
+        {
+            return new CursorTelemetryPacket
+            {
+                Sequence = r.GetUInt(),
+                SenderPeerId = r.GetByte(),
+                NormX = r.GetFloat(),
+                NormY = r.GetFloat(),
+                ActiveContext = (UiContextIcon)r.GetByte(),
+                IsLocalOverlayOpen = r.GetBool()
+            };
+        }
+    }
+
+    public enum TabSwitchScope : byte
+    {
+        AltarSubScreen = 1,
+        InnSubScreen = 2,
+        TrainerHero = 3,
+        HospitalHero = 4,
+        HospitalSubTab = 5,
+        StandaloneScreenClose = 6
+    }
+
+    public enum TabSwitchAction : byte
+    {
+        ToggleOrOpen = 1,
+        Close = 2,
+        SelectActorOrSubTab = 3
+    }
+
+    public sealed class TabSwitchPacket
+    {
+        public uint TabSeq { get; set; }
+        public uint ClientSeenSeq { get; set; }
+        public byte InitiatorPeerId { get; set; }
+        public TabSwitchScope Scope { get; set; }
+        public TabSwitchAction Action { get; set; }
+        public string TargetKey { get; set; }
+        public int SubIndex { get; set; }
+        public uint ActorGuid { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(TabSeq);
+            w.Put(ClientSeenSeq);
+            w.Put(InitiatorPeerId);
+            w.Put((byte)Scope);
+            w.Put((byte)Action);
+            w.Put(TargetKey ?? string.Empty);
+            w.Put(SubIndex);
+            w.Put(ActorGuid);
+        }
+
+        public static TabSwitchPacket Read(NetDataReader r)
+        {
+            return new TabSwitchPacket
+            {
+                TabSeq = r.GetUInt(),
+                ClientSeenSeq = r.GetUInt(),
+                InitiatorPeerId = r.GetByte(),
+                Scope = (TabSwitchScope)r.GetByte(),
+                Action = (TabSwitchAction)r.GetByte(),
+                TargetKey = r.GetString(),
+                SubIndex = r.GetInt(),
+                ActorGuid = r.GetUInt()
+            };
+        }
+    }
+
+    public sealed class PartyOrderPacket
+    {
+        public byte SenderPeerId { get; set; }
+        public bool IsRequestToHost { get; set; }
+        public uint[] OrderedActorGuids { get; set; } = Array.Empty<uint>();
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(SenderPeerId);
+            w.Put(IsRequestToHost);
+            uint[] arr = OrderedActorGuids ?? Array.Empty<uint>();
+            w.Put((byte)Math.Min(8, arr.Length));
+            for (int i = 0; i < Math.Min(8, arr.Length); i++)
+            {
+                w.Put(arr[i]);
+            }
+        }
+
+        public static PartyOrderPacket Read(NetDataReader r)
+        {
+            byte sender = r.GetByte();
+            bool isReq = r.GetBool();
+            byte len = r.GetByte();
+            var arr = new uint[len];
+            for (int i = 0; i < len; i++)
+            {
+                arr[i] = r.GetUInt();
+            }
+            return new PartyOrderPacket
+            {
+                SenderPeerId = sender,
+                IsRequestToHost = isReq,
+                OrderedActorGuids = arr
+            };
+        }
+    }
+
+    public enum HospitalServiceKind : byte
+    {
+        MinorHeal = 1,
+        FullHeal = 2,
+        CureDisease = 3,
+        LockQuirk = 4,
+        RemoveQuirk = 5
+    }
+
+    public sealed class HospitalServicePacket
+    {
+        public byte SenderPeerId { get; set; }
+        public bool IsRequestToHost { get; set; }
+        public HospitalServiceKind Kind { get; set; }
+        public uint ActorGuid { get; set; }
+        public string QuirkId { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(SenderPeerId);
+            w.Put(IsRequestToHost);
+            w.Put((byte)Kind);
+            w.Put(ActorGuid);
+            w.Put(QuirkId ?? string.Empty);
+        }
+
+        public static HospitalServicePacket Read(NetDataReader r)
+        {
+            return new HospitalServicePacket
+            {
+                SenderPeerId = r.GetByte(),
+                IsRequestToHost = r.GetBool(),
+                Kind = (HospitalServiceKind)r.GetByte(),
+                ActorGuid = r.GetUInt(),
+                QuirkId = r.GetString()
+            };
+        }
     }
 
     public enum PingTargetKind : byte
@@ -243,6 +438,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public sealed class CampaignCommandPacket
     {
         public byte SenderPeerId { get; set; }
+        public bool IsRequestToHost { get; set; }
         public CampaignActionType ActionType { get; set; }
         public int SlotIndex { get; set; }
         public uint ActorGuid { get; set; }
@@ -254,6 +450,7 @@ namespace Dd2RadminCoop.Core.Protocol
         public void Write(NetDataWriter w)
         {
             w.Put(SenderPeerId);
+            w.Put(IsRequestToHost);
             w.Put((byte)ActionType);
             w.Put(SlotIndex);
             w.Put(ActorGuid);
@@ -268,6 +465,7 @@ namespace Dd2RadminCoop.Core.Protocol
             return new CampaignCommandPacket
             {
                 SenderPeerId = r.GetByte(),
+                IsRequestToHost = r.GetBool(),
                 ActionType = (CampaignActionType)r.GetByte(),
                 SlotIndex = r.GetInt(),
                 ActorGuid = r.GetUInt(),
@@ -303,6 +501,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public sealed class InnEconomyCommandPacket
     {
         public byte SenderPeerId { get; set; }
+        public bool IsRequestToHost { get; set; }
         public InnEconomyActionType ActionType { get; set; }
         public uint ActorGuid { get; set; }
         public uint TargetActorGuid { get; set; }
@@ -313,6 +512,7 @@ namespace Dd2RadminCoop.Core.Protocol
         public void Write(NetDataWriter w)
         {
             w.Put(SenderPeerId);
+            w.Put(IsRequestToHost);
             w.Put((byte)ActionType);
             w.Put(ActorGuid);
             w.Put(TargetActorGuid);
@@ -326,6 +526,7 @@ namespace Dd2RadminCoop.Core.Protocol
             return new InnEconomyCommandPacket
             {
                 SenderPeerId = r.GetByte(),
+                IsRequestToHost = r.GetBool(),
                 ActionType = (InnEconomyActionType)r.GetByte(),
                 ActorGuid = r.GetUInt(),
                 TargetActorGuid = r.GetUInt(),

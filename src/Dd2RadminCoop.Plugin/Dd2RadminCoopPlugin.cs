@@ -14,6 +14,7 @@ using Dd2RadminCoop.Plugin.Sync.Combat;
 using Dd2RadminCoop.Plugin.Sync.Core;
 using Dd2RadminCoop.Plugin.Sync.Inn;
 using Dd2RadminCoop.Plugin.Sync.Road;
+using Dd2RadminCoop.Plugin.Sync.UI;
 using Dd2RadminCoop.Plugin.UI;
 
 namespace Dd2RadminCoop.Plugin
@@ -23,7 +24,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.1.0";
+        public const string PluginVersion = "1.2.0";
 
         public static Dd2RadminCoopPlugin Instance { get; private set; }
 
@@ -31,6 +32,8 @@ namespace Dd2RadminCoop.Plugin
         public Harmony HarmonyInstance { get; private set; }
         public SessionRules Rules { get; private set; }
         public HeroOwnershipRegistry Ownership { get; private set; }
+        public FirstWinsArbiter Arbiter { get; private set; }
+        public TabSyncCoordinator TabCoordinator { get; private set; }
         public VoteCoordinator Votes { get; private set; }
         public SpendApprovalQueue SpendQueue { get; private set; }
         public ReadyBarrier Barrier { get; private set; }
@@ -43,6 +46,8 @@ namespace Dd2RadminCoop.Plugin
         public StagecoachAndRoadSyncController RoadSync { get; private set; }
         public CombatAndShrineSyncController CombatSync { get; private set; }
         public InnAndEconomySyncController InnSync { get; private set; }
+        public WindowTabSyncController TabSync { get; private set; }
+        public PartnerCursorOverlay CursorOverlay { get; private set; }
         public PingOverlayManager Pings { get; private set; }
         public CoopUiController Ui { get; private set; }
 
@@ -60,6 +65,8 @@ namespace Dd2RadminCoop.Plugin
             Settings = new PluginSettings(Config);
             Rules = Settings.CreateInitialRules();
             Ownership = new HeroOwnershipRegistry();
+            Arbiter = new FirstWinsArbiter();
+            TabCoordinator = new TabSyncCoordinator();
             Votes = new VoteCoordinator();
             SpendQueue = new SpendApprovalQueue();
             Barrier = new ReadyBarrier();
@@ -80,6 +87,7 @@ namespace Dd2RadminCoop.Plugin
             HarmonyInstance = new Harmony(PluginGuid);
             SaveSandboxPatch.Install(HarmonyInstance, Logger);
             DeterministicRngPatch.Install(HarmonyInstance, Logger);
+            PauseSuppressionPatch.Install(HarmonyInstance, Logger);
 
             SoftResync = new SoftJsonResyncService(Net, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
@@ -88,18 +96,22 @@ namespace Dd2RadminCoop.Plugin
             UnityEngine.SceneManagement.SceneManager.sceneLoaded += (_, __) => EnsureUiDriver();
 
             Pings = new PingOverlayManager(Net, Ui.PushToast);
+            CursorOverlay = new PartnerCursorOverlay(Net, () => Settings.ShowPartnerCursor.Value, () => Ui != null && Ui.IsMenuOpen);
+
+            TabSync = new WindowTabSyncController(
+                HarmonyInstance, Net, TabCoordinator, () => Rules, Ui.PushToast, Logger);
 
             CampaignSync = new AltarAndCrossroadsSyncController(
-                HarmonyInstance, Net, Ownership, Barrier, SpendQueue, () => Rules, Ui.PushToast, Logger);
+                HarmonyInstance, Net, Ownership, Barrier, Arbiter, () => Rules, Ui.PushToast, Logger);
 
             RoadSync = new StagecoachAndRoadSyncController(
-                HarmonyInstance, Net, Votes, SoftResync, () => Rules, BroadcastSessionRules, Ui.PushToast, Logger);
+                HarmonyInstance, Net, Arbiter, SoftResync, () => Rules, BroadcastSessionRules, Ui.PushToast, Logger);
 
             CombatSync = new CombatAndShrineSyncController(
-                HarmonyInstance, Net, Ownership, Votes, SoftResync, () => Rules, Ui.PushToast, Logger);
+                HarmonyInstance, Net, Ownership, Arbiter, SoftResync, () => Rules, Ui.PushToast, Logger);
 
             InnSync = new InnAndEconomySyncController(
-                HarmonyInstance, Net, Ownership, Votes, SpendQueue, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
+                HarmonyInstance, Net, Ownership, Arbiter, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
 
             Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion}. Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
         }
@@ -157,6 +169,9 @@ namespace Dd2RadminCoop.Plugin
             DeterministicRngPatch.IsCoopDeterministicActive = false;
             Checkpoints.Reset();
             SoftResync.Reset();
+            Arbiter.Reset();
+            TabSync.Reset();
+            CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
@@ -226,15 +241,11 @@ namespace Dd2RadminCoop.Plugin
             if (!Net.IsPartnerConnected) return;
             if (Net.IsHost)
             {
-                var st = Votes.SubmitClick(SessionRules.HostPeerId, optionIndex, Rules, true, out var res);
-                if (st == VoteSubmitStatus.RecordedWaitingPartner && Votes.ActiveVote != null)
+                Net.SendReliable(PacketType.VoteResolved, new VoteResolution
                 {
-                    Net.SendReliable(PacketType.VoteStateUpdated, Votes.ActiveVote.Write);
-                }
-                else if (res != null)
-                {
-                    Net.SendReliable(PacketType.VoteResolved, res.Write);
-                }
+                    Category = category,
+                    WinningOption = optionIndex
+                }.Write);
             }
             else
             {
@@ -243,31 +254,6 @@ namespace Dd2RadminCoop.Plugin
                     w.Put((byte)category);
                     w.Put(optionIndex);
                 });
-            }
-        }
-
-        public void ResolveGuestSpendRequest(int requestId, bool approved)
-        {
-            if (!Net.IsHost) return;
-            string reason = approved ? "Одобрено Хостом" : "Отклонено Хостом";
-            if (!SpendQueue.TryResolve(requestId, approved, reason, out var decision)) return;
-
-            Net.SendReliable(PacketType.SpendApprovalResolved, decision.Write);
-            if (approved && decision.Request != null)
-            {
-                if (decision.Request.Kind == SpendKind.AltarCandleSpend)
-                {
-                    CampaignSync.ExecuteApprovedAltarSpend(decision.Request.TargetId);
-                }
-                else
-                {
-                    InnSync.ExecuteApprovedGuestSpend(decision.Request);
-                }
-                Ui.PushToast($"Одобрена трата: {decision.Request.DisplayText}");
-            }
-            else
-            {
-                Ui.PushToast("Запрос Гостя на трату отклонён");
             }
         }
 
@@ -341,15 +327,19 @@ namespace Dd2RadminCoop.Plugin
             Checkpoints.Tick(Rules);
             RoadSync.Tick(mode);
             CombatSync.Tick(mode);
+            TabSync.Tick();
+            CursorOverlay.Tick(mode);
             Pings.TickInput();
         }
 
         private void OnGameModeChanged(GameModeType prev, GameModeType next)
         {
             Logger.LogInfo($"[Mode] Переход режима: {prev} -> {next}");
+            Arbiter.Reset();
             Votes.Cancel();
             Pings.ClearAll();
 
+            TabSync.OnModeChanged(next);
             CampaignSync.OnModeChanged(next);
             InnSync.OnModeChanged(next);
 
@@ -394,6 +384,9 @@ namespace Dd2RadminCoop.Plugin
             _partnerModeName = string.Empty;
             _modeMismatchSince = -1f;
             CombatSync.ResetCombatSyncState();
+            Arbiter.Reset();
+            TabSync.Reset();
+            CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
@@ -430,12 +423,20 @@ namespace Dd2RadminCoop.Plugin
                     else
                     {
                         byte prevDriver = Rules.DriverPeerId;
+                        bool prevFullSync = Rules.FullSyncMode;
                         Rules = incoming;
                         if (prevDriver != Rules.DriverPeerId)
                         {
                             RoadSync.OnDriverChangedLocally();
                             string who = Rules.DriverPeerId == SessionRules.GuestPeerId ? "Вы за рулём!" : $"Рулит {Net.PartnerName}";
                             Ui.PushToast($"Смена водителя дилижанса: {who}");
+                        }
+                        if (prevFullSync != Rules.FullSyncMode)
+                        {
+                            TabSync.Reset();
+                            Ui.PushToast(Rules.FullSyncMode
+                                ? "Хост включил режим полной синхронизации окон и действий"
+                                : "Хост отключил полную синхронизацию (вкладки независимы, решения у Хоста)");
                         }
                     }
                     break;
@@ -494,8 +495,11 @@ namespace Dd2RadminCoop.Plugin
                     Pings.OnRemotePingReceived(PingMarkerPacket.Read(reader));
                     break;
 
+                case PacketType.CursorTelemetry:
+                    CursorOverlay.OnTelemetryReceived(CursorTelemetryPacket.Read(reader));
+                    break;
+
                 case PacketType.VoteOpened:
-                    Votes.ApplyRemoteSnapshot(VoteStateSnapshot.Read(reader));
                     break;
 
                 case PacketType.VoteClickSubmitted:
@@ -503,30 +507,25 @@ namespace Dd2RadminCoop.Plugin
                     if (!Net.IsHost) break;
                     var cat = (VoteCategory)reader.GetByte();
                     int opt = reader.GetInt();
-                    if (Votes.ActiveVote == null)
+                    if (cat == VoteCategory.RoadFork)
                     {
-                        var opened = Votes.OpenDecision(cat, $"guest-req-{cat}", Math.Max(2, opt + 1), Rules);
-                        Net.SendReliable(PacketType.VoteOpened, opened.Write);
-                    }
-                    var st = Votes.SubmitClick(SessionRules.GuestPeerId, opt, Rules, true, out var res);
-                    if (st == VoteSubmitStatus.RecordedWaitingPartner && Votes.ActiveVote != null)
-                    {
-                        Net.SendReliable(PacketType.VoteStateUpdated, Votes.ActiveVote.Write);
-                    }
-                    else if (res != null)
-                    {
-                        Net.SendReliable(PacketType.VoteResolved, res.Write);
+                        RoadSync.OnGuestForkRequestReceived(opt);
                     }
                     break;
                 }
 
                 case PacketType.VoteStateUpdated:
-                    Votes.ApplyRemoteSnapshot(VoteStateSnapshot.Read(reader));
                     break;
 
                 case PacketType.VoteResolved:
-                    Votes.ApplyRemoteResolution(VoteResolution.Read(reader));
+                {
+                    var res = VoteResolution.Read(reader);
+                    if (res != null && res.Category == VoteCategory.RoadFork)
+                    {
+                        RoadSync.OnForkDecisionCommitted(res.WinningOption);
+                    }
                     break;
+                }
 
                 case PacketType.CoachTransformStream:
                     RoadSync.OnCoachTransformReceived(CoachTransformPacket.Read(reader));
@@ -538,6 +537,10 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.DriverTransferRequest:
                     RoadSync.OnDriverTransferRequestedByGuest();
+                    break;
+
+                case PacketType.PartyOrderSync:
+                    RoadSync.OnPartyOrderPacketReceived(PartyOrderPacket.Read(reader));
                     break;
 
                 case PacketType.AltarAndCrossroadsCommand:
@@ -562,6 +565,26 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.InnAndEconomyCommand:
                     InnSync.ApplyIncomingCommand(InnEconomyCommandPacket.Read(reader));
+                    break;
+
+                case PacketType.HospitalServiceCommand:
+                    InnSync.ApplyIncomingHospitalCommand(HospitalServicePacket.Read(reader));
+                    break;
+
+                case PacketType.TabSwitchRequest:
+                    TabSync.OnTabSwitchRequestReceived(TabSwitchPacket.Read(reader));
+                    break;
+
+                case PacketType.TabSwitchCommit:
+                    TabSync.OnTabSwitchCommitReceived(TabSwitchPacket.Read(reader));
+                    break;
+
+                case PacketType.TabSwitchAck:
+                    TabSync.OnTabSwitchAckReceived(reader.GetUInt());
+                    break;
+
+                case PacketType.TabSwitchRelease:
+                    TabSync.OnTabSwitchReleaseReceived(reader.GetUInt());
                     break;
 
                 case PacketType.SpendApprovalRequested:

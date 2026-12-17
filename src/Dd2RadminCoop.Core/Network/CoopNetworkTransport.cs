@@ -158,6 +158,11 @@ namespace Dd2RadminCoop.Core.Network
             SendInternal(PacketType.CoachTransformStream, ProtocolConstants.ChannelCoachSequenced, DeliveryMethod.Sequenced, packet.Write);
         }
 
+        public void SendSequencedCursor(CursorTelemetryPacket packet)
+        {
+            SendInternal(PacketType.CursorTelemetry, ProtocolConstants.ChannelCursorSequenced, DeliveryMethod.Sequenced, packet.Write);
+        }
+
         public void SendBulkOrPing(PacketType type, Action<NetDataWriter> writePayload)
         {
             SendInternal(type, ProtocolConstants.ChannelBulkAndPings, DeliveryMethod.ReliableUnordered, writePayload);

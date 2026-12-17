@@ -14,8 +14,10 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<KeyCode> MenuHotkey { get; }
         public ConfigEntry<KeyCode> PassWheelHotkey { get; }
         public ConfigEntry<bool> ShowHudOverlay { get; }
+        public ConfigEntry<bool> ShowPartnerCursor { get; }
         public ConfigEntry<int> DisconnectTimeoutMs { get; }
 
+        public ConfigEntry<bool> DefaultFullSyncMode { get; }
         public ConfigEntry<bool> DefaultForkVoting { get; }
         public ConfigEntry<bool> DefaultEncounterVoting { get; }
         public ConfigEntry<bool> DefaultRequireSpendApproval { get; }
@@ -38,9 +40,14 @@ namespace Dd2RadminCoop.Plugin.Config
             PassWheelHotkey = config.Bind("Управление", "КлавишаПередачиРуля", KeyCode.F7,
                 "Быстрая клавиша передачи или возврата управления дилижансом.");
             ShowHudOverlay = config.Bind("Интерфейс", "ПоказыватьHUD", true,
-                "Отображать компактную панель пинга, водителя, голосований и кнопки Готов.");
+                "Отображать компактную панель пинга, режима, водителя и статуса.");
+            ShowPartnerCursor = config.Bind("Интерфейс", "ПоказыватьУказательНапарника", true,
+                "Отображать курсор напарника и иконку его открытой вкладки на экране.");
             DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,
                 "Время молчания в миллисекундах, после которого соединение считается разорванным.");
+
+            DefaultFullSyncMode = config.Bind("ПравилаХоста", "РежимПолнойСинхронизации", true,
+                "Вкл (по умолчанию): оба переключают вкладки Алтаря/Трактира с барьером синхронизации, оба покупают, выбирают и отправляются в путь. Выкл: вкладки независимы, ключевые выборы и выезд у Хоста.");
 
             DefaultForkVoting = config.Bind("ПравилаХоста", "ГолосованиеНаРазвилках", false,
                 "По умолчанию Выкл (решает Хост, Гость ставит ПКМ-пинги). Вкл — голосование ЛКМ с монеткой 50/50 при ничьей.");
@@ -59,6 +66,7 @@ namespace Dd2RadminCoop.Plugin.Config
             int[] slots = ParseGuestSlots(DefaultGuestSlots.Value);
             var rules = new SessionRules
             {
+                FullSyncMode = DefaultFullSyncMode.Value,
                 ForkVotingEnabled = DefaultForkVoting.Value,
                 EncounterVotingEnabled = DefaultEncounterVoting.Value,
                 RequireApprovalForGuestSpend = DefaultRequireSpendApproval.Value,
@@ -74,6 +82,7 @@ namespace Dd2RadminCoop.Plugin.Config
         {
             if (rules == null) return;
             rules.Normalize();
+            DefaultFullSyncMode.Value = rules.FullSyncMode;
             DefaultForkVoting.Value = rules.ForkVotingEnabled;
             DefaultEncounterVoting.Value = rules.EncounterVotingEnabled;
             DefaultRequireSpendApproval.Value = rules.RequireApprovalForGuestSpend;

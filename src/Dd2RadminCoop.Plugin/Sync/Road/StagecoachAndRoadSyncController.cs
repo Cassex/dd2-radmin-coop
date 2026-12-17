@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using Assets.Code.Events;
 using Assets.Code.Game;
@@ -7,6 +9,7 @@ using Assets.Code.Game.StageCoach;
 using Assets.Code.Map.Events;
 using Assets.Code.Map.RoadEvents;
 using Assets.Code.UI;
+using Assets.Code.UI.Banter;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
@@ -33,7 +36,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             AccessTools.FieldRefAccess<RoadEventBhv, Collider>("m_firstCollider");
 
         private readonly CoopNetworkTransport _net;
-        private readonly VoteCoordinator _votes;
+        private readonly FirstWinsArbiter _arbiter;
         private readonly SoftJsonResyncService _softResync;
         private readonly Func<SessionRules> _getRules;
         private readonly Action _broadcastRules;
@@ -50,6 +53,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private bool _wasDriverLastTick = true;
 
         private bool _applyingForkDecision;
+        private bool _applyingPartyOrder;
         private bool _forcingRoadEvent;
         private int _reachedNodeCounter;
 
@@ -66,7 +70,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         public StagecoachAndRoadSyncController(
             Harmony harmony,
             CoopNetworkTransport net,
-            VoteCoordinator votes,
+            FirstWinsArbiter arbiter,
             SoftJsonResyncService softResync,
             Func<SessionRules> getRules,
             Action broadcastRules,
@@ -75,14 +79,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             Instance = this;
             _net = net;
-            _votes = votes;
+            _arbiter = arbiter;
             _softResync = softResync;
             _getRules = getRules;
             _broadcastRules = broadcastRules;
             _pushToast = pushToast;
             _log = log;
 
-            _votes.VoteResolved += OnVoteResolved;
             InstallPatches(harmony);
         }
 
@@ -103,6 +106,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
+            PatchIfFound(harmony, typeof(HeroRibbonContainerBhv), "OnHeroRibbonRelease", postfix: nameof(OnHeroRibbonReleasePostfix));
         }
 
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
@@ -370,41 +374,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private void OnIntersectionChoicesCalculated(EventIntersectionCalculatedChoices evt)
         {
-            if (!_net.IsPartnerConnected || !_net.IsHost || evt == null) return;
-            int count = Math.Max(1, evt.m_pathCount);
-            var snap = _votes.OpenDecision(VoteCategory.RoadFork, $"fork-{_reachedNodeCounter}", count, _getRules());
-            _net.SendReliable(PacketType.VoteOpened, snap.Write);
+            // No voting popup in v1.2.0: both players can select road forks via background first-wins
         }
 
         public void HandleLocalForkOptionClicked(int optionIndex)
         {
             if (!_net.IsPartnerConnected) return;
 
-            var rules = _getRules();
-            if (!rules.ForkVotingEnabled && _net.IsGuest)
-            {
-                _pushToast("Выбор дороги на развилке принимает Хост (нажмите ПКМ для пинга!)");
-                return;
-            }
-
             if (_net.IsHost)
             {
-                if (_votes.ActiveVote == null || _votes.ActiveVote.Category != VoteCategory.RoadFork)
-                {
-                    int optionCount = Math.Max(optionIndex + 1, UnityEngine.Object.FindObjectsOfType<RoadIndicatorUIBhv>().Length);
-                    var opened = _votes.OpenDecision(VoteCategory.RoadFork, $"fork-{_reachedNodeCounter}", optionCount, rules);
-                    _net.SendReliable(PacketType.VoteOpened, opened.Write);
-                }
-
-                var status = _votes.SubmitClick(SessionRules.HostPeerId, optionIndex, rules, _net.IsPartnerConnected, out var resolution);
-                if (status == VoteSubmitStatus.RecordedWaitingPartner && _votes.ActiveVote != null)
-                {
-                    _net.SendReliable(PacketType.VoteStateUpdated, _votes.ActiveVote.Write);
-                }
-                else if (status == VoteSubmitStatus.ResolvedImmediately && resolution != null)
-                {
-                    _net.SendReliable(PacketType.VoteResolved, resolution.Write);
-                }
+                ResolveForkFirstWinsOnHost(optionIndex, SessionRules.HostPeerId);
             }
             else
             {
@@ -413,18 +392,160 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     w.Put((byte)VoteCategory.RoadFork);
                     w.Put(optionIndex);
                 });
-                _pushToast($"Ваш голос за дорогу #{optionIndex + 1} отправлен");
             }
         }
 
-        private void OnVoteResolved(VoteResolution res)
+        public void OnGuestForkRequestReceived(int optionIndex)
         {
-            if (res == null || res.Category != VoteCategory.RoadFork) return;
-            if (res.WasCoinFlip)
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            ResolveForkFirstWinsOnHost(optionIndex, SessionRules.GuestPeerId);
+        }
+
+        public void OnForkDecisionCommitted(int winningOptionIndex)
+        {
+            ApplyForkSelectionInGame(winningOptionIndex);
+        }
+
+        private void ResolveForkFirstWinsOnHost(int optionIndex, byte initiatorPeerId)
+        {
+            string key = $"fork-{_reachedNodeCounter}";
+            if (!_arbiter.TryClaim(key, Time.unscaledTime, 1.5))
             {
-                _pushToast($"Спор на развилке (1:1) — монетка 50/50 выбрала путь #{res.WinningOption + 1}!");
+                if (initiatorPeerId == SessionRules.GuestPeerId)
+                {
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дорога на развилке уже выбрана"));
+                }
+                return;
             }
-            ApplyForkSelectionInGame(res.WinningOption);
+
+            var res = new VoteResolution
+            {
+                Category = VoteCategory.RoadFork,
+                ContextKey = key,
+                WinningOption = optionIndex,
+                Reason = VoteResolutionReason.HostDirectChoice
+            };
+
+            _net.SendReliable(PacketType.VoteResolved, res.Write);
+            ApplyForkSelectionInGame(optionIndex);
+        }
+
+        public void OnPartyOrderPacketReceived(PartyOrderPacket pkt)
+        {
+            if (pkt == null || pkt.OrderedActorGuids == null || pkt.OrderedActorGuids.Length == 0) return;
+
+            if (_net.IsHost && pkt.IsRequestToHost)
+            {
+                if (!_arbiter.TryClaim("party-order", Time.unscaledTime, 0.35))
+                {
+                    return;
+                }
+
+                ApplyPartyOrderLocally(pkt.OrderedActorGuids);
+                _net.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
+                {
+                    SenderPeerId = pkt.SenderPeerId,
+                    IsRequestToHost = false,
+                    OrderedActorGuids = pkt.OrderedActorGuids
+                }.Write);
+                _softResync.BroadcastAuthoritativeSoftPatch("party-order-guest");
+                _pushToast($"{_net.PartnerName} изменил порядок героев в отряде");
+                return;
+            }
+
+            ApplyPartyOrderLocally(pkt.OrderedActorGuids);
+            if (pkt.SenderPeerId != _net.LocalPeerId)
+            {
+                _pushToast($"{_net.PartnerName} изменил порядок героев в отряде");
+            }
+        }
+
+        private void ApplyPartyOrderLocally(uint[] orderedGuids)
+        {
+            if (orderedGuids == null || orderedGuids.Length == 0) return;
+
+            _applyingPartyOrder = true;
+            try
+            {
+                var actorsByGuid = SoftJsonResyncService.GetPartyActors().ToDictionary(a => a.ActorGuid, a => a);
+                var container = UnityEngine.Object.FindObjectOfType<HeroRibbonContainerBhv>();
+                var ribbonsByGuid = new Dictionary<uint, HeroRibbonBhv>();
+
+                foreach (var rb in UnityEngine.Object.FindObjectsOfType<HeroRibbonBhv>())
+                {
+                    if (rb == null) continue;
+                    uint g = rb.GetActorGuid();
+                    if (g != 0) ribbonsByGuid[g] = rb;
+                }
+
+                for (int slot = 0; slot < orderedGuids.Length; slot++)
+                {
+                    uint guid = orderedGuids[slot];
+                    if (ribbonsByGuid.TryGetValue(guid, out var ribbon))
+                    {
+                        ribbon.SetSlot(slot);
+                    }
+                    else if (actorsByGuid.TryGetValue(guid, out var actor))
+                    {
+                        actor.SetTeamPosition(slot, true, false);
+                        actor.SetFrontRank(slot);
+                        actor.RefreshStats();
+                    }
+                }
+
+                if (container != null)
+                {
+                    AccessTools.Method(typeof(HeroRibbonContainerBhv), "UpdateRosterCache")?.Invoke(container, null);
+                    container.ResetRibbonPositions();
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Ошибка применения порядка отряда: {ex.Message}");
+            }
+            finally
+            {
+                _applyingPartyOrder = false;
+            }
+        }
+
+        private static void OnHeroRibbonReleasePostfix(HeroRibbonContainerBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingPartyOrder || !inst._net.IsPartnerConnected) return;
+
+            // Anyone can reorder heroes freely during DRIVING or INN!
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.COMBAT) return;
+
+            var ordered = SoftJsonResyncService.GetPartyActors()
+                .OrderBy(a => a.GetFrontRank())
+                .ThenBy(a => a.TeamPosition)
+                .Select(a => a.ActorGuid)
+                .ToArray();
+
+            if (ordered.Length == 0) return;
+
+            if (inst._net.IsHost)
+            {
+                inst._arbiter.TryClaim("party-order", Time.unscaledTime, 0.35);
+                inst._net.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    OrderedActorGuids = ordered
+                }.Write);
+                inst._softResync.BroadcastAuthoritativeSoftPatch("party-order-host");
+            }
+            else
+            {
+                inst._net.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    OrderedActorGuids = ordered
+                }.Write);
+            }
         }
 
         private void ApplyForkSelectionInGame(int winningOptionIndex)

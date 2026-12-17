@@ -21,6 +21,7 @@ namespace Dd2RadminCoop.Core.Domain
         public const byte HostPeerId = 0;
         public const byte GuestPeerId = 1;
 
+        public bool FullSyncMode { get; set; } = true;
         public bool ForkVotingEnabled { get; set; } = false;
         public bool EncounterVotingEnabled { get; set; } = false;
         public bool RequireApprovalForGuestSpend { get; set; } = false;
@@ -29,6 +30,31 @@ namespace Dd2RadminCoop.Core.Domain
         public bool HostAfkDelegated { get; set; } = false;
         public bool GuestAfkDelegated { get; set; } = false;
         public int[] GuestHeroSlots { get; set; } = new[] { 2, 3 };
+
+        public bool CanTriggerKeyDecision(byte peerId)
+        {
+            return FullSyncMode || peerId == HostPeerId;
+        }
+
+        public bool CanTriggerEmbark(byte peerId)
+        {
+            return FullSyncMode || peerId == HostPeerId;
+        }
+
+        public bool CanSpendOrPickFork(byte peerId)
+        {
+            return true;
+        }
+
+        public bool ShouldSyncWindows()
+        {
+            return FullSyncMode;
+        }
+
+        public bool ShouldShowReadyBarrier()
+        {
+            return !FullSyncMode;
+        }
 
         public bool IsVotingEnabledFor(VoteCategory category)
         {
@@ -76,6 +102,7 @@ namespace Dd2RadminCoop.Core.Domain
             Normalize();
             return new SessionRules
             {
+                FullSyncMode = FullSyncMode,
                 ForkVotingEnabled = ForkVotingEnabled,
                 EncounterVotingEnabled = EncounterVotingEnabled,
                 RequireApprovalForGuestSpend = RequireApprovalForGuestSpend,
@@ -90,6 +117,7 @@ namespace Dd2RadminCoop.Core.Domain
         public void Write(NetDataWriter writer)
         {
             Normalize();
+            writer.Put(FullSyncMode);
             writer.Put(ForkVotingEnabled);
             writer.Put(EncounterVotingEnabled);
             writer.Put(RequireApprovalForGuestSpend);
@@ -105,6 +133,7 @@ namespace Dd2RadminCoop.Core.Domain
         {
             var rules = new SessionRules
             {
+                FullSyncMode = reader.GetBool(),
                 ForkVotingEnabled = reader.GetBool(),
                 EncounterVotingEnabled = reader.GetBool(),
                 RequireApprovalForGuestSpend = reader.GetBool(),

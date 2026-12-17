@@ -21,6 +21,7 @@ namespace Dd2RadminCoop.Plugin.UI
         }
 
         public Dd2RadminCoopPlugin CorePlugin { get; set; }
+        public bool IsMenuOpen => _menuOpen;
 
         private bool _menuOpen;
         private int _selectedTab;
@@ -205,10 +206,11 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (CorePlugin.Settings.ShowHudOverlay.Value)
                 {
                     DrawHudCorner();
-                    DrawActiveVoteBanner();
-                    DrawHostSpendApprovalBanner();
                     DrawToasts();
                 }
+
+                CorePlugin.TabSync.DrawBarrierOverlayOnGui();
+                CorePlugin.CursorOverlay.DrawOnGui();
 
                 if (_menuOpen)
                 {
@@ -253,6 +255,11 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (net.IsPartnerConnected)
             {
+                string modeBadge = rules.FullSyncMode
+                    ? "<color=#6ef78d>Полная синхр.</color>"
+                    : "<color=#ffd166>Режим Хоста</color>";
+                GUILayout.Label($"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>");
+
                 if (mode == GameModeType.HERO_SELECT)
                 {
                     string guestSlots = $"{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}";
@@ -278,17 +285,18 @@ namespace Dd2RadminCoop.Plugin.UI
                     }
                 }
 
-                // Ready Barrier button on Altar, Crossroads, and Inn
-                if (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK)
+                // Ready indicator is hidden in FullSyncMode; optional hint only when FullSyncMode is OFF
+                if (rules.ShouldShowReadyBarrier()
+                    && (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK))
                 {
                     bool myReady = net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
                     bool partnerReady = net.IsHost ? CorePlugin.Barrier.GuestReady : CorePlugin.Barrier.HostReady;
-                    string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>ждём...</color>";
+                    string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>готовится...</color>";
                     GUILayout.Label($"Напарник: {pMark}");
 
                     if (net.IsGuest)
                     {
-                        string btnTitle = myReady ? "✓ ВЫ ГОТОВЫ (нажмите для отмены)" : "► НАЖАТЬ «ГОТОВ К ВЫЕЗДУ»";
+                        string btnTitle = myReady ? "✓ ГОТОВ (нажмите для отмены)" : "► ПОДСКАЗАТЬ ХОСТУ «Я ГОТОВ»";
                         if (GUILayout.Button(btnTitle))
                         {
                             CorePlugin.SetLocalBarrierReady(!myReady);
@@ -302,64 +310,6 @@ namespace Dd2RadminCoop.Plugin.UI
                     GUILayout.Label("<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>");
                 }
             }
-
-            GUILayout.EndVertical();
-            GUILayout.EndArea();
-        }
-
-        private void DrawActiveVoteBanner()
-        {
-            var vote = CorePlugin.Votes.ActiveVote;
-            if (vote == null || !vote.IsVotingMode || !CorePlugin.Net.IsPartnerConnected) return;
-
-            float w = 440f;
-            Rect area = new Rect((Screen.width - w) * 0.5f, 14f, w, 115f);
-            GUILayout.BeginArea(area);
-            GUILayout.BeginVertical(_hudBoxStyle);
-
-            GUILayout.Label($"<b>ГОЛОСОВАНИЕ ({vote.Category})</b> — осталось <b>{Mathf.CeilToInt(vote.RemainingSeconds)} с</b> (при 1:1 — монетка 50/50)");
-            string hVote = vote.HostChoice.HasValue ? $"#{vote.HostChoice.Value + 1}" : "…";
-            string gVote = vote.GuestChoice.HasValue ? $"#{vote.GuestChoice.Value + 1}" : "…";
-            GUILayout.Label($"Голос Хоста: <b>{hVote}</b>   |   Голос Гостя: <b>{gVote}</b>");
-
-            GUILayout.BeginHorizontal();
-            int maxBtns = Mathf.Min(vote.OptionCount, 4);
-            for (int i = 0; i < maxBtns; i++)
-            {
-                int idx = i;
-                if (GUILayout.Button($"Вариант #{idx + 1}"))
-                {
-                    CorePlugin.SubmitHudVoteClick(vote.Category, idx);
-                }
-            }
-            GUILayout.EndHorizontal();
-
-            GUILayout.EndVertical();
-            GUILayout.EndArea();
-        }
-
-        private void DrawHostSpendApprovalBanner()
-        {
-            if (!CorePlugin.Net.IsHost || !CorePlugin.Net.IsPartnerConnected) return;
-            var pending = CorePlugin.SpendQueue.PendingRequests.FirstOrDefault();
-            if (pending == null) return;
-
-            float w = 470f;
-            Rect area = new Rect((Screen.width - w) * 0.5f, 136f, w, 90f);
-            GUILayout.BeginArea(area);
-            GUILayout.BeginVertical(_hudBoxStyle);
-
-            GUILayout.Label($"<b>Запрос на трату от {CorePlugin.Net.PartnerName}:</b> {pending.DisplayText} ({pending.CostAmount} {pending.CurrencyLabel})");
-            GUILayout.BeginHorizontal();
-            if (GUILayout.Button("✓ Разрешить"))
-            {
-                CorePlugin.ResolveGuestSpendRequest(pending.RequestId, approved: true);
-            }
-            if (GUILayout.Button("✕ Отклонить"))
-            {
-                CorePlugin.ResolveGuestSpendRequest(pending.RequestId, approved: false);
-            }
-            GUILayout.EndHorizontal();
 
             GUILayout.EndVertical();
             GUILayout.EndArea();
@@ -541,20 +491,14 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUI.enabled = canEditRules;
 
-            bool newForkVote = GUILayout.Toggle(rules.ForkVotingEnabled,
-                " Голосование на развилках дорог (Выкл = решает Хост; Вкл = ЛКМ-голоса + монетка 50/50)");
-            bool newEncVote = GUILayout.Toggle(rules.EncounterVotingEnabled,
-                " Голосование в событиях в пути (страждущие, логова, выбор региона, отступление)");
-            bool newApproval = GUILayout.Toggle(rules.RequireApprovalForGuestSpend,
-                " Покупки в Лавке и трата очков Мастерства гостем — только с одобрения Хоста");
+            bool newFullSync = GUILayout.Toggle(rules.FullSyncMode,
+                " Режим полной синхронизации (FullSyncMode) — основной режим");
+            GUILayout.Label(rules.FullSyncMode
+                ? "  • Вкл: оба переключают вкладки Алтаря/Трактира (барьер синхр.), оба покупают, выбирают и отправляются в путь. Без кнопки «Готов»."
+                : "  • Выкл: вкладки независимы; выезд (Embark) и выборы событий принимает Хост; оба покупают и выбирают развилки (first wins).");
+            GUILayout.Label("  • Всегда: бой строго 2+2, мини-игра Святилища у владельца героя, в пути вкладки локальны, пауза по Esc отключена.");
 
-            GUILayout.BeginHorizontal();
-            GUILayout.Label($"Таймер голосования до монетки 50/50: {rules.VoteTimeoutSeconds} сек", GUILayout.Width(310f));
-            int newTimeout = rules.VoteTimeoutSeconds;
-            if (GUILayout.Button("-5 с", GUILayout.Width(55f))) newTimeout = Mathf.Max(5, newTimeout - 5);
-            if (GUILayout.Button("+5 с", GUILayout.Width(55f))) newTimeout = Mathf.Min(120, newTimeout + 5);
-            GUILayout.EndHorizontal();
-
+            GUILayout.Space(6f);
             GUILayout.Label($"Слоты героев Гостя на Перекрёстке: #{rules.GuestHeroSlots[0] + 1} и #{rules.GuestHeroSlots[1] + 1}");
             GUILayout.BeginHorizontal();
             int[] newSlots = rules.GuestHeroSlots;
@@ -566,25 +510,34 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUI.enabled = true;
 
-            if (canEditRules && (newForkVote != rules.ForkVotingEnabled
-                || newEncVote != rules.EncounterVotingEnabled
-                || newApproval != rules.RequireApprovalForGuestSpend
-                || newTimeout != rules.VoteTimeoutSeconds
+            if (canEditRules && (newFullSync != rules.FullSyncMode
                 || newSlots[0] != rules.GuestHeroSlots[0]
                 || newSlots[1] != rules.GuestHeroSlots[1]))
             {
-                rules.ForkVotingEnabled = newForkVote;
-                rules.EncounterVotingEnabled = newEncVote;
-                rules.RequireApprovalForGuestSpend = newApproval;
-                rules.VoteTimeoutSeconds = newTimeout;
+                bool fullSyncChanged = newFullSync != rules.FullSyncMode;
+                rules.FullSyncMode = newFullSync;
                 rules.GuestHeroSlots = newSlots;
                 rules.Normalize();
+                if (fullSyncChanged)
+                {
+                    CorePlugin.TabSync.Reset();
+                }
                 CorePlugin.Settings.SaveRulesToConfig(rules);
                 CorePlugin.BroadcastSessionRules();
             }
 
             GUILayout.Space(8f);
-            bool showHud = GUILayout.Toggle(CorePlugin.Settings.ShowHudOverlay.Value, " Показывать компактный HUD-оверлей в углу экрана");
+            GUILayout.Label("Локальные настройки интерфейса (только для вашего экрана)", _headerStyle);
+
+            bool showCursor = GUILayout.Toggle(CorePlugin.Settings.ShowPartnerCursor.Value,
+                " Показывать указатель напарника и иконку его открытой вкладки");
+            if (showCursor != CorePlugin.Settings.ShowPartnerCursor.Value)
+            {
+                CorePlugin.Settings.ShowPartnerCursor.Value = showCursor;
+            }
+
+            bool showHud = GUILayout.Toggle(CorePlugin.Settings.ShowHudOverlay.Value,
+                " Показывать компактный HUD-оверлей в углу экрана");
             if (showHud != CorePlugin.Settings.ShowHudOverlay.Value)
             {
                 CorePlugin.Settings.ShowHudOverlay.Value = showHud;

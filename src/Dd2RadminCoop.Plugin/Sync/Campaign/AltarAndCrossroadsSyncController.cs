@@ -28,7 +28,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
         private readonly ReadyBarrier _barrier;
-        private readonly SpendApprovalQueue _spendQueue;
+        private readonly FirstWinsArbiter _arbiter;
         private readonly Func<SessionRules> _getRules;
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
@@ -40,7 +40,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             CoopNetworkTransport net,
             HeroOwnershipRegistry ownership,
             ReadyBarrier barrier,
-            SpendApprovalQueue spendQueue,
+            FirstWinsArbiter arbiter,
             Func<SessionRules> getRules,
             Action<string> pushToast,
             ManualLogSource log)
@@ -49,7 +49,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             _net = net;
             _ownership = ownership;
             _barrier = barrier;
-            _spendQueue = spendQueue;
+            _arbiter = arbiter;
             _getRules = getRules;
             _pushToast = pushToast;
             _log = log;
@@ -132,6 +132,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         {
             if (pkt == null) return;
 
+            // Host first-wins arbitration for Guest requests
+            if (_net.IsHost && pkt.IsRequestToHost)
+            {
+                HandleGuestRequestOnHost(pkt);
+                return;
+            }
+
             _applyingRemote = true;
             try
             {
@@ -191,20 +198,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     case CampaignActionType.AltarConfirmEmbark:
                     {
-                        _log.LogInfo("[CampaignSync] Получена команда выезда с Алтаря Надежды от Хоста.");
-                        var altarUi = UnityEngine.Object.FindObjectOfType<AltarOfHopeUiBhv>();
-                        if (altarUi != null)
-                        {
-                            MethodInfo exitMethod = AccessTools.Method(typeof(AltarOfHopeUiBhv), "ExitAltar");
-                            if (exitMethod != null)
-                            {
-                                exitMethod.Invoke(altarUi, null);
-                            }
-                            else
-                            {
-                                AccessTools.Method(typeof(AltarOfHopeUiBhv), "OnEmbark")?.Invoke(altarUi, null);
-                            }
-                        }
+                        _log.LogInfo("[CampaignSync] Получена команда выезда с Алтаря Надежды.");
+                        TriggerLocalAltarExit();
                         break;
                     }
                 }
@@ -216,6 +211,146 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             finally
             {
                 _applyingRemote = false;
+            }
+        }
+
+        private void HandleGuestRequestOnHost(CampaignCommandPacket req)
+        {
+            var rules = _getRules();
+            double now = UnityEngine.Time.unscaledTime;
+
+            switch (req.ActionType)
+            {
+                case CampaignActionType.AltarSpendCandle:
+                {
+                    if (!_arbiter.TryClaim($"altar-spend:{req.StringArg1}", now, 0.5))
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта веха Алтаря уже обработана"));
+                        return;
+                    }
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        ApplyRemoteAltarCandleSpend(req.StringArg1);
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.AltarSpendCandle,
+                        StringArg1 = req.StringArg1
+                    }.Write);
+                    break;
+                }
+
+                case CampaignActionType.AltarSelectBossConfession:
+                {
+                    if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме Исповедь выбирает Хост"));
+                        return;
+                    }
+                    if (!_arbiter.TryClaim("altar-confession", now, 0.6)) return;
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        ApplyRemoteBossConfession(req.StringArg1);
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.AltarSelectBossConfession,
+                        StringArg1 = req.StringArg1
+                    }.Write);
+                    break;
+                }
+
+                case CampaignActionType.AltarConfirmEmbark:
+                {
+                    if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме выезд с Алтаря запускает Хост"));
+                        return;
+                    }
+                    if (!_arbiter.TryClaim("altar-embark", now, 2.0)) return;
+
+                    _log.LogInfo("[CampaignSync] Гость инициировал выезд с Алтаря Надежды (FullSyncMode) -> синхронный выезд обоих.");
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.AltarConfirmEmbark
+                    }.Write);
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        TriggerLocalAltarExit();
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+                    break;
+                }
+
+                case CampaignActionType.CrossroadsConfirmEmbark:
+                {
+                    if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме старт с Перекрёстка запускает Хост"));
+                        return;
+                    }
+                    if (!_arbiter.TryClaim("crossroads-embark", now, 2.0)) return;
+
+                    CaptureCurrentCrossroadsOwnership();
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.CrossroadsConfirmEmbark
+                    }.Write);
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        UnityEngine.Object.FindObjectOfType<HeroSelectBhv>()?.ConfirmRosterSelection();
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+                    break;
+                }
+            }
+        }
+
+        private void TriggerLocalAltarExit()
+        {
+            var altarUi = UnityEngine.Object.FindObjectOfType<AltarOfHopeUiBhv>();
+            if (altarUi == null) return;
+
+            MethodInfo exitMethod = AccessTools.Method(typeof(AltarOfHopeUiBhv), "ExitAltar");
+            if (exitMethod != null)
+            {
+                exitMethod.Invoke(altarUi, null);
+            }
+            else
+            {
+                AccessTools.Method(typeof(AltarOfHopeUiBhv), "OnEmbark")?.Invoke(altarUi, null);
             }
         }
 
@@ -279,19 +414,28 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
             string trackId = ReadTrackId(__instance);
-            var rules = inst._getRules();
 
-            if (inst._net.IsGuest && rules.RequireApprovalForGuestSpend)
+            if (inst._net.IsGuest)
             {
-                var req = inst._spendQueue.Enqueue(SpendKind.AltarCandleSpend, 0, 0, trackId, $"Ветка Алтаря: {trackId}", 1, "Свечи");
-                inst._net.SendReliable(PacketType.SpendApprovalRequested, req.Write);
-                inst._pushToast("Запрос на трату Свечей отправлен Хосту");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarSpendCandle,
+                    StringArg1 = trackId
+                }.Write);
+                return false;
+            }
+
+            if (!inst._arbiter.TryClaim($"altar-spend:{trackId}", UnityEngine.Time.unscaledTime, 0.5))
+            {
                 return false;
             }
 
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
-                SenderPeerId = inst._net.LocalPeerId,
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
                 ActionType = CampaignActionType.AltarSpendCandle,
                 StringArg1 = trackId
             }.Write);
@@ -303,22 +447,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            var rules = inst._getRules();
             if (inst._net.IsGuest)
             {
-                inst._barrier.SetReady(SessionRules.GuestPeerId, true);
-                inst._net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
+                if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                 {
-                    w.Put((byte)BarrierStage.AltarEmbark);
-                    w.Put(SessionRules.GuestPeerId);
-                    w.Put(true);
-                });
-                inst._pushToast("Вы нажали «Готов» на Алтаре Надежды! Ждём выезда Хоста.");
-                return false;
-            }
+                    inst._pushToast("В этом режиме выезд с Алтаря запускает Хост");
+                    return false;
+                }
 
-            if (!inst._barrier.IsGuestReadyOrOffline(inst._net.IsPartnerConnected))
-            {
-                inst._pushToast("Дождитесь, пока Гость нажмёт «Готов» на Алтаре Надежды!");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarConfirmEmbark
+                }.Write);
                 return false;
             }
 
@@ -330,7 +473,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            var rules = inst._getRules();
             if (inst._net.IsGuest)
+            {
+                if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
+                {
+                    inst._pushToast("В этом режиме выезд с Алтаря запускает Хост");
+                    return false;
+                }
+
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarConfirmEmbark
+                }.Write);
+                return false;
+            }
+
+            if (!inst._arbiter.TryClaim("altar-embark", UnityEngine.Time.unscaledTime, 2.0))
             {
                 return false;
             }
@@ -339,6 +500,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
                 ActionType = CampaignActionType.AltarConfirmEmbark
             }.Write);
             return true;
@@ -349,19 +511,38 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
-            if (inst._net.IsGuest)
-            {
-                inst._pushToast("Исповедь выбирает Хост (используйте ПКМ для пинга предложения)");
-                return false;
-            }
-
+            var rules = inst._getRules();
             string bossId = __0 != null
                 ? (Traverse.Create(__0).Property("Id").GetValue<string>() ?? __0.ToString())
                 : string.Empty;
 
+            if (inst._net.IsGuest)
+            {
+                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                {
+                    inst._pushToast("В этом режиме Исповедь выбирает Хост (ПКМ — пинг предложения)");
+                    return false;
+                }
+
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarSelectBossConfession,
+                    StringArg1 = bossId
+                }.Write);
+                return false;
+            }
+
+            if (!inst._arbiter.TryClaim("altar-confession", UnityEngine.Time.unscaledTime, 0.6))
+            {
+                return false;
+            }
+
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
-                SenderPeerId = inst._net.LocalPeerId,
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
                 ActionType = CampaignActionType.AltarSelectBossConfession,
                 StringArg1 = bossId
             }.Write);
@@ -444,20 +625,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
-            if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.HERO_SELECT)
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.HERO_SELECT)
             {
                 inst.CaptureCurrentCrossroadsOwnership();
             }
 
-            if (actorGuid != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            // In DRIVING or INN or FullSyncMode, allow skill equip changes to sync smoothly; on Crossroads enforce slot ownership
+            if (mode == GameModeType.HERO_SELECT && actorGuid != 0 &&
+                !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
             {
-                inst._pushToast("Боевые навыки этого героя выбирает его владелец!");
+                inst._pushToast("Навыки этого героя на Перекрёстке выбирает его владелец!");
                 return false;
             }
 
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = inst._net.LocalPeerId,
+                IsRequestToHost = false,
                 ActionType = CampaignActionType.CrossroadsToggleSkillEquipped,
                 ActorGuid = actorGuid,
                 StringArg1 = skillId ?? string.Empty,
@@ -471,22 +656,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            var rules = inst._getRules();
             if (inst._net.IsGuest)
             {
-                inst._barrier.SetReady(SessionRules.GuestPeerId, true);
-                inst._net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
+                if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                 {
-                    w.Put((byte)BarrierStage.CrossroadsEmbark);
-                    w.Put(SessionRules.GuestPeerId);
-                    w.Put(true);
-                });
-                inst._pushToast("Вы подтвердили готовность на Перекрёстке! Ждём старта от Хоста.");
+                    inst._pushToast("В этом режиме старт с Перекрёстка запускает Хост");
+                    return false;
+                }
+
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsConfirmEmbark
+                }.Write);
                 return false;
             }
 
-            if (!inst._barrier.IsGuestReadyOrOffline(inst._net.IsPartnerConnected))
+            if (!inst._arbiter.TryClaim("crossroads-embark", UnityEngine.Time.unscaledTime, 2.0))
             {
-                inst._pushToast("Гость ещё выбирает героев/навыки (ждём кнопку «Готов» от Гостя)!");
                 return false;
             }
 
@@ -494,6 +683,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
                 ActionType = CampaignActionType.CrossroadsConfirmEmbark
             }.Write);
             return true;

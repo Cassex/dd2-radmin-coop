@@ -120,18 +120,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             EvaluateContext(contextTag);
         }
 
+        public void BroadcastPeerGearPatch(string reasonTag)
+        {
+            if (!_net.IsPartnerConnected) return;
+            BroadcastSoftPatchInternal(reasonTag ?? "peer-gear", includeRngAndRunValues: _net.IsHost);
+        }
+
         public void BroadcastAuthoritativeSoftPatch(string reasonTag)
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            BroadcastSoftPatchInternal(reasonTag ?? "manual", includeRngAndRunValues: true);
+        }
 
+        private void BroadcastSoftPatchInternal(string reasonTag, bool includeRngAndRunValues)
+        {
             try
             {
                 var root = new JObject
                 {
                     ["reason"] = reasonTag ?? "manual",
-                    ["nextActorGuid"] = DeterministicRngPatch.GetNextActorGuid(),
-                    ["seed"] = DeterministicRngPatch.ReadCurrentRunSeed()
+                    ["isPeerGear"] = !includeRngAndRunValues
                 };
+
+                if (includeRngAndRunValues)
+                {
+                    root["nextActorGuid"] = DeterministicRngPatch.GetNextActorGuid();
+                    root["seed"] = DeterministicRngPatch.ReadCurrentRunSeed();
+                }
 
                 var actorsArr = new JArray();
                 foreach (var actor in GetPartyActors())
@@ -151,6 +166,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
+                    var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
+                    if (inv != null)
+                    {
+                        JToken invJson = inv.SaveToJson();
+                        if (invJson != null) root["playerInventory"] = invJson;
+                    }
+
                     var coach = Traverse.Create(gt).Field("m_StageCoach").GetValue<Assets.Code.Game.StageCoach.StageCoach>();
                     if (coach != null)
                     {
@@ -158,32 +180,38 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         if (coachJson != null) root["stageCoach"] = coachJson;
                     }
 
-                    var runValues = Traverse.Create(gt).Field("m_RunValues").GetValue<RunValues>();
-                    if (runValues != null)
+                    if (includeRngAndRunValues)
                     {
-                        var valuesObj = new JObject();
-                        foreach (string key in new[] { "gold", "relics", "baubles", "mastery", "torch" })
+                        var runValues = Traverse.Create(gt).Field("m_RunValues").GetValue<RunValues>();
+                        if (runValues != null)
                         {
-                            try
+                            var valuesObj = new JObject();
+                            foreach (string key in new[] { "gold", "relics", "baubles", "mastery", "torch" })
                             {
-                                RunValueType rvt = RunValueType.Parse(key);
-                                if (rvt != null && runValues.GetIsValueTypeActive(rvt))
+                                try
                                 {
-                                    valuesObj[key] = runValues.GetValue(rvt);
+                                    RunValueType rvt = RunValueType.Parse(key);
+                                    if (rvt != null && runValues.GetIsValueTypeActive(rvt))
+                                    {
+                                        valuesObj[key] = runValues.GetValue(rvt);
+                                    }
+                                }
+                                catch
+                                {
                                 }
                             }
-                            catch
-                            {
-                            }
+                            root["runValues"] = valuesObj;
                         }
-                        root["runValues"] = valuesObj;
                     }
                 }
 
-                JObject rngBundle = CaptureRandomContainersJson();
-                if (rngBundle != null)
+                if (includeRngAndRunValues)
                 {
-                    root["rngBundle"] = rngBundle;
+                    JObject rngBundle = CaptureRandomContainersJson();
+                    if (rngBundle != null)
+                    {
+                        root["rngBundle"] = rngBundle;
+                    }
                 }
 
                 byte[] compressed = SaveArchiveBundler.CompressUtf8(root.ToString(Newtonsoft.Json.Formatting.None));
@@ -208,7 +236,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public void ApplyIncomingSoftPatch(SoftJsonStatePatchPacket packet)
         {
-            if (!_net.IsGuest || packet?.CompressedJsonPayload == null) return;
+            if (packet?.CompressedJsonPayload == null) return;
 
             try
             {
@@ -216,11 +244,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (string.IsNullOrEmpty(jsonText)) return;
 
                 JObject root = JObject.Parse(jsonText);
-                uint nextGuid = root.Value<uint?>("nextActorGuid") ?? 0u;
-                DeterministicRngPatch.SyncNextActorGuid(nextGuid, _log);
+                bool isPeerGearPatch = root.Value<bool?>("isPeerGear") ?? false;
 
-                int seed = root.Value<int?>("seed") ?? 0;
-                if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
+                // Host only accepts peer gear/inventory patches from Guest (never RNG/runValues)
+                if (_net.IsHost && !isPeerGearPatch) return;
+
+                if (!isPeerGearPatch)
+                {
+                    uint nextGuid = root.Value<uint?>("nextActorGuid") ?? 0u;
+                    DeterministicRngPatch.SyncNextActorGuid(nextGuid, _log);
+
+                    int seed = root.Value<int?>("seed") ?? 0;
+                    if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
+                }
 
                 var partyByGuid = GetPartyActors().ToDictionary(a => a.ActorGuid, a => a);
                 if (root["actors"] is JArray actorsArr)
@@ -238,13 +274,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
+                    if (root["playerInventory"] is JObject invObj)
+                    {
+                        var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
+                        inv?.LoadFromJson(invObj);
+                    }
+
                     if (root["stageCoach"] is JObject coachObj)
                     {
                         var coach = Traverse.Create(gt).Field("m_StageCoach").GetValue<Assets.Code.Game.StageCoach.StageCoach>();
                         coach?.LoadFromJson(coachObj);
                     }
 
-                    if (root["runValues"] is JObject rvObj)
+                    if (!isPeerGearPatch && root["runValues"] is JObject rvObj)
                     {
                         var runValues = Traverse.Create(gt).Field("m_RunValues").GetValue<RunValues>();
                         if (runValues != null)
@@ -267,7 +309,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                if (root["rngBundle"] is JObject rngBundleObj)
+                if (!isPeerGearPatch && root["rngBundle"] is JObject rngBundleObj)
                 {
                     ApplyRandomContainersJson(rngBundleObj);
                 }

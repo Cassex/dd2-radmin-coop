@@ -206,5 +206,144 @@ namespace Dd2RadminCoop.Core.Tests
                 if (Directory.Exists(tempDst)) Directory.Delete(tempDst, recursive: true);
             }
         }
+
+        [Fact]
+        public void SessionRules_FullSyncMode_RoundTripAndPermissions()
+        {
+            var fullSync = new SessionRules { FullSyncMode = true, GuestHeroSlots = new[] { 1, 3 } };
+            Assert.True(fullSync.ShouldSyncWindows());
+            Assert.False(fullSync.ShouldShowReadyBarrier());
+            Assert.True(fullSync.CanTriggerKeyDecision(SessionRules.GuestPeerId));
+            Assert.True(fullSync.CanTriggerEmbark(SessionRules.GuestPeerId));
+            Assert.True(fullSync.CanSpendOrPickFork(SessionRules.GuestPeerId));
+
+            var hostMode = new SessionRules { FullSyncMode = false };
+            Assert.False(hostMode.ShouldSyncWindows());
+            Assert.True(hostMode.ShouldShowReadyBarrier());
+            Assert.True(hostMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
+            Assert.False(hostMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
+            Assert.False(hostMode.CanTriggerEmbark(SessionRules.GuestPeerId));
+            Assert.True(hostMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
+
+            var writer = new LiteNetLib.Utils.NetDataWriter();
+            hostMode.Write(writer);
+            var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
+            var decoded = SessionRules.Read(reader);
+            Assert.False(decoded.FullSyncMode);
+        }
+
+        [Fact]
+        public void TabSyncCoordinator_HostWinsRaceCondition_AndTimeoutReleasesBarrier()
+        {
+            var host = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
+            var guest = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
+
+            // 1) Normal Guest-initiated switch: Request -> Commit -> Ack -> Release
+            var req = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnUpgradeSkillsBhv", 2, 0, nowSeconds: 10.0);
+            Assert.True(guest.IsBarrierActive);
+
+            Assert.True(host.TryAcceptGuestRequestOnHost(req, nowSeconds: 10.05, out var commit));
+            Assert.Equal(1u, commit.TabSeq);
+            Assert.True(host.IsBarrierActive);
+
+            Assert.True(guest.ApplyCommitOnGuest(commit, nowSeconds: 10.10));
+            Assert.True(host.HandlePartnerAckOnHost(commit.TabSeq));
+            Assert.False(host.IsBarrierActive);
+            Assert.True(guest.ApplyReleaseOnGuest(commit.TabSeq));
+            Assert.False(guest.IsBarrierActive);
+
+            // 2) Simultaneous race: Host initiates tab #2 while Guest concurrently sends request seenSeq=1 -> Host wins!
+            var hostCommit = host.BeginHostLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnStoreUiBhv", 0, 0, nowSeconds: 20.0);
+            var racingGuestReq = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "HospitalScreenBhv", 1, 0, nowSeconds: 20.01);
+            Assert.False(host.TryAcceptGuestRequestOnHost(racingGuestReq, nowSeconds: 20.05, out _));
+            Assert.Equal("InnStoreUiBhv", host.LastCommittedPacket.TargetKey);
+
+            // 3) Safety timeout releases barrier after 3.0s
+            Assert.False(host.TickTimeout(22.5, out _));
+            Assert.True(host.TickTimeout(23.1, out uint timedOutSeq));
+            Assert.Equal(hostCommit.TabSeq, timedOutSeq);
+            Assert.False(host.IsBarrierActive);
+        }
+
+        [Fact]
+        public void FirstWinsArbiter_PreventsConcurrentDoubleSpendAndChoiceRace()
+        {
+            var arbiter = new FirstWinsArbiter(defaultTtlSeconds: 1.0);
+            Assert.True(arbiter.TryClaim("buy:3:bandages", nowSeconds: 5.0));
+            Assert.False(arbiter.TryClaim("buy:3:bandages", nowSeconds: 5.2));
+            Assert.True(arbiter.TryClaim("buy:4:laudanum", nowSeconds: 5.2));
+            Assert.True(arbiter.TryClaim("buy:3:bandages", nowSeconds: 6.1)); // expired TTL
+        }
+
+        [Fact]
+        public void LoopbackTransport_StreamsCursorTelemetryAndPartyOrderPackets()
+        {
+            using var host = new CoopNetworkTransport { LocalPlayerName = "Host", SimulatedLatencyMs = 20, SimulatedPacketLossPercent = 0 };
+            using var guest = new CoopNetworkTransport { LocalPlayerName = "Guest", SimulatedLatencyMs = 20, SimulatedPacketLossPercent = 0 };
+
+            Assert.True(host.StartHost(0));
+            int port = host.BoundPort;
+
+            CursorTelemetryPacket? receivedCursor = null;
+            PartyOrderPacket receivedOrder = null;
+
+            host.PacketReceived += (type, reader) =>
+            {
+                if (type == PacketType.CursorTelemetry)
+                {
+                    receivedCursor = CursorTelemetryPacket.Read(reader);
+                }
+                else if (type == PacketType.PartyOrderSync)
+                {
+                    receivedOrder = PartyOrderPacket.Read(reader);
+                }
+            };
+
+            Assert.True(guest.ConnectToHost("127.0.0.1", port));
+
+            var sw = DateTime.UtcNow;
+            while ((!host.IsPartnerConnected || !guest.IsPartnerConnected) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(host.IsPartnerConnected);
+
+            guest.SendSequencedCursor(new CursorTelemetryPacket
+            {
+                Sequence = 7,
+                SenderPeerId = SessionRules.GuestPeerId,
+                NormX = 0.625f,
+                NormY = 0.375f,
+                ActiveContext = UiContextIcon.RoadMap,
+                IsLocalOverlayOpen = true
+            });
+
+            guest.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                IsRequestToHost = true,
+                OrderedActorGuids = new uint[] { 104, 102, 101, 103 }
+            }.Write);
+
+            sw = DateTime.UtcNow;
+            while ((!receivedCursor.HasValue || receivedOrder == null) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(receivedCursor.HasValue);
+            Assert.Equal(UiContextIcon.RoadMap, receivedCursor.Value.ActiveContext);
+            Assert.True(receivedCursor.Value.IsLocalOverlayOpen);
+            Assert.Equal(0.625f, receivedCursor.Value.NormX, 3);
+
+            Assert.NotNull(receivedOrder);
+            Assert.True(receivedOrder.IsRequestToHost);
+            Assert.Equal(new uint[] { 104, 102, 101, 103 }, receivedOrder.OrderedActorGuids);
+        }
     }
 }

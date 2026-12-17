@@ -1,0 +1,57 @@
+using System;
+using System.Reflection;
+using Assets.Code.Presentation;
+using BepInEx.Logging;
+using HarmonyLib;
+using UnityEngine;
+
+namespace Dd2RadminCoop.Plugin.Sync.Core
+{
+    /// <summary>
+    /// Suppresses game-time pause when pressing Esc during an active co-op session.
+    /// Players can still open the Esc menu to adjust audio/video settings or disconnect,
+    /// without freezing stagecoach physics, combat timers, or partner animations.
+    /// </summary>
+    public static class PauseSuppressionPatch
+    {
+        public static void Install(Harmony harmony, ManualLogSource log)
+        {
+            try
+            {
+                MethodInfo setPause = AccessTools.Method(typeof(GameSpeedMgr), "SetPauseActive", new[] { typeof(bool) });
+                if (setPause != null)
+                {
+                    harmony.Patch(setPause, prefix: new HarmonyMethod(typeof(PauseSuppressionPatch), nameof(SetPauseActivePrefix)));
+                    log.LogInfo("[PausePatch] Отключение паузы по Esc в кооперативе установлено (GameSpeedMgr.SetPauseActive).");
+                }
+                else
+                {
+                    log.LogWarning("[PausePatch] Метод GameSpeedMgr.SetPauseActive(bool) не найден.");
+                }
+            }
+            catch (Exception ex)
+            {
+                log.LogWarning($"[PausePatch] Не удалось установить патч паузы: {ex.Message}");
+            }
+        }
+
+        private static bool SetPauseActivePrefix(ref bool active)
+        {
+            var plugin = Dd2RadminCoopPlugin.Instance;
+            if (!ReferenceEquals(plugin, null) && plugin.Net != null && plugin.Net.IsPartnerConnected)
+            {
+                if (active)
+                {
+                    active = false;
+                    if (Time.timeScale == 0f)
+                    {
+                        Time.timeScale = 1f;
+                    }
+                    return false;
+                }
+            }
+
+            return true;
+        }
+    }
+}

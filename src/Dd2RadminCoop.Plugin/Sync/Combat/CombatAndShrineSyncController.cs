@@ -37,7 +37,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
-        private readonly VoteCoordinator _votes;
+        private readonly FirstWinsArbiter _arbiter;
         private readonly SoftJsonResyncService _softResync;
         private readonly Func<SessionRules> _getRules;
         private readonly Action<string> _pushToast;
@@ -68,7 +68,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             Harmony harmony,
             CoopNetworkTransport net,
             HeroOwnershipRegistry ownership,
-            VoteCoordinator votes,
+            FirstWinsArbiter arbiter,
             SoftJsonResyncService softResync,
             Func<SessionRules> getRules,
             Action<string> pushToast,
@@ -77,13 +77,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             Instance = this;
             _net = net;
             _ownership = ownership;
-            _votes = votes;
+            _arbiter = arbiter;
             _softResync = softResync;
             _getRules = getRules;
             _pushToast = pushToast;
             _log = log;
 
-            _votes.VoteResolved += OnRetreatVoteResolved;
             InstallPatches(harmony);
         }
 
@@ -144,6 +143,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         public void EnqueueRemoteCommand(CombatCommandPacket pkt)
         {
             if (pkt == null) return;
+            if (pkt.ActionType == CombatActionType.AttemptRetreat && _net.IsHost)
+            {
+                var rules = _getRules();
+                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                {
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("В этом режиме отступление запускает Хост"));
+                    return;
+                }
+                if (!_arbiter.TryClaim("combat-retreat", Time.unscaledTime, 2.0)) return;
+
+                _net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
+                {
+                    SequenceId = ++_localSeq,
+                    SenderPeerId = pkt.SenderPeerId,
+                    ActionType = CombatActionType.AttemptRetreat
+                }.Write);
+                ExecuteLocalRetreat();
+                return;
+            }
             _incomingQueue.Enqueue(pkt);
         }
 
@@ -645,49 +663,35 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
             var rules = inst._getRules();
-            if (!rules.EncounterVotingEnabled)
+            if (inst._net.IsGuest)
             {
-                if (inst._net.IsGuest)
+                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                 {
-                    inst._pushToast("Решение об отступлении принимает Хост!");
+                    inst._pushToast("В этом режиме решение об отступлении принимает Хост!");
                     return false;
                 }
 
                 inst._net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
                 {
                     SequenceId = ++inst._localSeq,
-                    SenderPeerId = SessionRules.HostPeerId,
+                    SenderPeerId = SessionRules.GuestPeerId,
                     ActionType = CombatActionType.AttemptRetreat
                 }.Write);
-                return true;
+                return false;
             }
 
-            if (inst._net.IsHost)
+            if (!inst._arbiter.TryClaim("combat-retreat", Time.unscaledTime, 2.0))
             {
-                var snap = inst._votes.OpenDecision(VoteCategory.Retreat, "combat-retreat", 2, rules);
-                inst._net.SendReliable(PacketType.VoteOpened, snap.Write);
-                var status = inst._votes.SubmitClick(SessionRules.HostPeerId, 0, rules, true, out var res);
-                if (status == VoteSubmitStatus.RecordedWaitingPartner)
-                {
-                    inst._net.SendReliable(PacketType.VoteStateUpdated, inst._votes.ActiveVote.Write);
-                    inst._pushToast("Открыто голосование: Отступить из боя? (ЛКМ в HUD)");
-                }
-                else if (res != null)
-                {
-                    inst._net.SendReliable(PacketType.VoteResolved, res.Write);
-                }
-            }
-            else
-            {
-                inst._net.SendReliable(PacketType.VoteClickSubmitted, w =>
-                {
-                    w.Put((byte)VoteCategory.Retreat);
-                    w.Put(0);
-                });
-                inst._pushToast("Запрос на голосование об отступлении отправлен Хосту");
+                return false;
             }
 
-            return false;
+            inst._net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
+            {
+                SequenceId = ++inst._localSeq,
+                SenderPeerId = SessionRules.HostPeerId,
+                ActionType = CombatActionType.AttemptRetreat
+            }.Write);
+            return true;
         }
 
         private static bool HeroStoryContinuePrefix()
