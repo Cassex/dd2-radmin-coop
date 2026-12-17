@@ -241,7 +241,7 @@ namespace Dd2RadminCoop.Plugin.UI
             var rules = CorePlugin.Rules;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
 
-            float w = 310f;
+            float w = 340f;
             float x = Screen.width - w - 14f;
             float y = 12f;
 
@@ -322,11 +322,11 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
 
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("⟳ Синхр."))
+                if (GUILayout.Button("⟳ Синхронизация"))
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: false);
                 }
-                if (GUILayout.Button("⟳ Ресинк сейва"))
+                if (GUILayout.Button("⟳ Перезагрузка (синхр)"))
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: true);
                 }
@@ -501,21 +501,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 CorePlugin.ToggleLocalAfkDelegation();
             }
             GUILayout.EndHorizontal();
-
-            if (net.IsHost && net.IsPartnerConnected)
-            {
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Мягкий JSON-ресинк (без выхода в меню)"))
-                {
-                    CorePlugin.SoftResync.BroadcastAuthoritativeSoftPatch("manual-f8");
-                    PushToast("Мягкий JSON-ресинк отправлен Гостю");
-                }
-                if (GUILayout.Button("Полная перезаливка сейва"))
-                {
-                    CorePlugin.Checkpoints.RequestHostCheckpointTransfer("manual-full-resync");
-                }
-                GUILayout.EndHorizontal();
-            }
 
             GUILayout.Space(10f);
             GUILayout.Label(canEditRules
