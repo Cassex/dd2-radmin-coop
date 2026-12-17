@@ -32,6 +32,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private string _nameInput = "Игрок";
         private string _detectedRadminIp = "не обнаружен";
         private float _nextIpRefresh;
+        private Vector2 _devTabScroll;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
         private GUIStyle _hudBoxStyle;
@@ -592,6 +593,8 @@ namespace Dd2RadminCoop.Plugin.UI
             var net = CorePlugin.Net;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
 
+            _devTabScroll = GUILayout.BeginScrollView(_devTabScroll);
+
             GUILayout.Label("Hot Reload кода (Dd2RadminCoop.Core + Runtime)", _headerStyle);
             GUILayout.BeginVertical("box");
             GUILayout.Label($"Поколение сборки: #{CorePlugin.HotReloadGeneration}  (загружено в {CorePlugin.HotReloadLoadedAtText})");
@@ -621,7 +624,7 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             GUILayout.Space(4f);
-            if (GUILayout.Button("⟳ Перезагрузить код сейчас (Hot Reload)", GUILayout.Height(30f)))
+            if (GUILayout.Button("⟳ Перезагрузить код сейчас (Hot Reload)", GUILayout.Height(28f)))
             {
                 CorePlugin.RequestHotReload("manual-dev-tab");
             }
@@ -629,39 +632,75 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
-            GUILayout.Label("Аккуратная перезагрузка сейва (откат к последнему сохранению на диске)", _headerStyle);
+            GUILayout.Label("Аккуратная перезагрузка сейва и быстрый старт (только Хост / Оффлайн)", _headerStyle);
             GUILayout.BeginVertical("box");
             GUILayout.Label($"Текущий режим: {mode}  |  Песочница Гостя: {(SaveSandboxPatch.IsSandboxActive ? "АКТИВНА" : "выкл")}");
 
             if (!string.IsNullOrEmpty(CorePlugin.CleanReload.StatusText))
             {
-                GUILayout.Label($"Статус перезагрузки: {CorePlugin.CleanReload.StatusText}");
+                GUILayout.Label($"Перезагрузка сейва: {CorePlugin.CleanReload.StatusText}");
+            }
+            if (!string.IsNullOrEmpty(CorePlugin.DevScenarios.StatusText))
+            {
+                GUILayout.Label($"Быстрый сценарий: {CorePlugin.DevScenarios.StatusText}");
             }
 
             if (net.IsGuest)
             {
-                GUILayout.Label("<color=#cccccc>Перезагрузка сейва доступна только Хосту (или в оффлайне). Когда Хост запустит её, Гость сам выйдет в меню, отключится и переподключится на свежий сейв.</color>", _hudLabelStyle);
+                GUILayout.Label("<color=#cccccc>Перезагрузка сейва, старт новой игры и запуск тестовых событий доступны только Хосту (или в оффлайне). При запуске у Хоста Гость синхронизируется автоматически.</color>", _hudLabelStyle);
             }
             else
             {
-                GUILayout.Label("Выходит в главное меню БЕЗ перезаписи текущего сейва, перечитывает профиль с диска и запускает Continue.");
-                if (net.IsHost && net.IsPartnerConnected)
-                {
-                    GUILayout.Label("В коопе Гость автоматически выйдет в меню, отключится и переподключится после загрузки Хоста.");
-                }
+                bool busy = CorePlugin.IsAnyDevTransitionActive;
 
-                bool canReloadSave = !CorePlugin.CleanReload.IsAnyReloadInProgress
-                    && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode);
+                bool canReloadSave = !busy && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode);
                 GUI.enabled = canReloadSave;
-                if (GUILayout.Button("⟳ Перезагрузить сейв с диска (без сохранения)", GUILayout.Height(30f)))
+                if (GUILayout.Button("⟳ Перезагрузить сейв с диска (без сохранения)", GUILayout.Height(28f)))
                 {
                     CorePlugin.TriggerDevCleanSaveReload();
                 }
+
+                GUILayout.Space(4f);
+                GUI.enabled = !busy;
+                if (GUILayout.Button("▶ Новая игра (с самого начала после катсцены)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.StartNewGameAfterCutscene();
+                }
+                if (GUILayout.Button("▶ Новая игра с Долины (Акт 1, 4 базовых героя)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.StartNewGameFromValley();
+                }
                 GUI.enabled = true;
 
-                if (!ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode) && !CorePlugin.CleanReload.IsAnyReloadInProgress)
+                if (net.IsHost && net.IsPartnerConnected)
                 {
-                    GUILayout.Label("<color=#aaaaaa>Кнопка активна только внутри забега/кампании.</color>", _hudLabelStyle);
+                    GUILayout.Label("В коопе при перезагрузке сейва или новой игре Гость сам отключится и переподключится на свежий забег.");
+                }
+                else
+                {
+                    GUILayout.Label("Кнопки «Новая игра» работают с любого экрана и сразу сбрасывают текущий забег без подтверждения.");
+                }
+
+                GUILayout.Space(6f);
+                GUILayout.Label("Запуск событий в пути (синхронно Хосту и Гостю)", _headerStyle);
+
+                bool canTriggerRoad = CorePlugin.DevScenarios.CanTriggerRoadEventNow(out string roadBlockReason);
+                GUI.enabled = canTriggerRoad;
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("⚔ Бой (1-й бой Долины)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.TriggerValleyCombat();
+                }
+                if (GUILayout.Button("⚑ Посещение страждущих", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.TriggerAssistanceStory();
+                }
+                GUILayout.EndHorizontal();
+                GUI.enabled = true;
+
+                if (!canTriggerRoad && !string.IsNullOrEmpty(roadBlockReason))
+                {
+                    GUILayout.Label($"<color=#aaaaaa>{roadBlockReason}</color>", _hudLabelStyle);
                 }
             }
             GUILayout.EndVertical();
@@ -672,6 +711,8 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.Label($"Протокол: v{ProtocolConstants.ProtocolVersion}  |  Чекпоинт: #{CorePlugin.Checkpoints.CurrentCheckpointId}  |  Мягких ресинков: {CorePlugin.SoftResync.SoftResyncsApplied}");
             GUILayout.Label($"RunSeed: {DeterministicRngPatch.ReadCurrentRunSeed()}  |  NextActorGuid: {DeterministicRngPatch.GetNextActorGuid()}");
             GUILayout.EndVertical();
+
+            GUILayout.EndScrollView();
         }
     }
 }

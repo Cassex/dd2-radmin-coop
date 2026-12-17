@@ -56,6 +56,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public static bool SuppressDiskSaves { get; private set; }
 
+        public static void SetDiskSaveSuppression(bool suppress)
+        {
+            SuppressDiskSaves = suppress;
+        }
+
         public bool IsHostReloadInProgress =>
             _phase == ReloadPhase.HostWaitingNoticeFlush
             || _phase == ReloadPhase.HostExitingToMainMenu
@@ -400,6 +405,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void ExitToMainMenuWithoutSaving()
         {
+            ExitToMainMenuWithoutSavingStatic(_log);
+        }
+
+        public static void ExitToMainMenuWithoutSavingStatic(ManualLogSource log)
+        {
             try
             {
                 // 1) Close any active Story/Assistance modal so it doesn't block returning to Main Menu
@@ -439,7 +449,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         }
                         catch (Exception clearEx)
                         {
-                            _log.LogWarning($"[DevReload] Предупреждение в ClearGame: {clearEx.Message}");
+                            log?.LogWarning($"[DevReload] Предупреждение в ClearGame: {clearEx.Message}");
                         }
                     });
 
@@ -454,7 +464,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[DevReload] Ошибка при выходе в главное меню без сохранения: {ex.Message}");
+                log?.LogWarning($"[DevReload] Ошибка при выходе в главное меню без сохранения: {ex.Message}");
             }
         }
 

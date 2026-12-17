@@ -16,7 +16,7 @@ dd2-radmin-coop/
 │   │   ├── Domain/                            # SessionRules (FullSyncMode), FirstWinsArbiter, TabSyncCoordinator,
 │   │   │                                      # HeroOwnershipRegistry, ReadyBarrier, SpendApprovalQueue
 │   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v5, PacketType, DTO)
+│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v6, PacketType, DTO)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   │   └── Voting/                            # VoteCoordinator (исторический/DTO VoteResolution для развилок)
 │   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — тонкий статический Bootstrapper BepInEx 5
@@ -27,7 +27,8 @@ dd2-radmin-coop/
 │       ├── Dd2RadminCoopRuntime.cs            # Оркестратор, жизненный цикл, маршрутизация пакетов, Watchdog, ForceSync, HotReload
 │       ├── Config/PluginSettings.cs           # Конфиг BepInEx (com.dd2radmincoop.mod.cfg, вкл. РежимРазработчика)
 │       ├── Sync/Core/                         # SaveSandboxPatch, DeterministicRngPatch, PauseSuppressionPatch,
-│       │                                      # LoadingSafetyPatch, CleanSaveReloadController, ProfileCheckpointCoordinator, SoftJsonResyncService
+│       │                                      # LoadingSafetyPatch, CleanSaveReloadController, DevQuickScenarioController,
+│       │                                      # ProfileCheckpointCoordinator, SoftJsonResyncService
 │       ├── Sync/UI/                           # WindowTabSyncController (двусторонние вкладки + барьер загрузки tabSeq)
 │       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Алтарь, Перекрёсток 4-слотовый синк)
 │       ├── Sync/Road/                         # StagecoachAndRoadSyncController (дилижанс m_body+m_coachRigidbody, F7, PartyOrderSync)
@@ -136,9 +137,9 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX-патчи и рекурсия:**
    - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 5`)
+### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 6`)
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
-  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`.
+  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`, `DevTriggerEvent`.
   - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
   - `2` (`ChannelBulkAndPings`) — ПКМ-пинги (`PingMarker`).
   - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).

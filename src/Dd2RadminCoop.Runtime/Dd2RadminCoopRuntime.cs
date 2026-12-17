@@ -47,6 +47,7 @@ namespace Dd2RadminCoop.Plugin
         public SoftJsonResyncService SoftResync { get; }
         public ProfileCheckpointCoordinator Checkpoints { get; }
         public CleanSaveReloadController CleanReload { get; }
+        public DevQuickScenarioController DevScenarios { get; }
         public AltarAndCrossroadsSyncController CampaignSync { get; }
         public StagecoachAndRoadSyncController RoadSync { get; }
         public CombatAndShrineSyncController CombatSync { get; }
@@ -59,6 +60,9 @@ namespace Dd2RadminCoop.Plugin
         public int HotReloadGeneration { get; }
         public string HotReloadLoadedAtText { get; }
         public string HotReloadRuntimeDirectory { get; }
+
+        public bool IsHostDevTransitionActive => CleanReload.IsHostReloadInProgress || DevScenarios.IsHostTransitionInProgress;
+        public bool IsAnyDevTransitionActive => CleanReload.IsAnyReloadInProgress || DevScenarios.IsHostTransitionInProgress;
 
         private readonly Action<string> _requestHotReload;
         private readonly Func<string> _getReloadStatus;
@@ -131,6 +135,7 @@ namespace Dd2RadminCoop.Plugin
             SoftResync = new SoftJsonResyncService(Net, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
             CleanReload = new CleanSaveReloadController(this, Logger);
+            DevScenarios = new DevQuickScenarioController(this, Logger);
 
             Ui = new CoopUiController(this);
             Ui.InitializeFromSettings(Settings);
@@ -241,6 +246,7 @@ namespace Dd2RadminCoop.Plugin
 
             try
             {
+                DevScenarios?.Abort();
                 CleanSaveReloadController.ResetStaticGuard();
                 Net.PartnerConnected -= OnPartnerConnected;
                 Net.PartnerDisconnected -= OnPartnerDisconnected;
@@ -413,6 +419,7 @@ namespace Dd2RadminCoop.Plugin
         {
             try
             {
+                DevScenarios?.Abort();
                 CleanSaveReloadController.ResetStaticGuard();
                 Net?.Stop(reason);
                 Discovery?.Dispose();
@@ -536,6 +543,7 @@ namespace Dd2RadminCoop.Plugin
             Net.Poll();
             TickHotReloadGuestReconnect();
             CleanReload.Tick();
+            DevScenarios.Tick();
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             if (mode != _lastMode)
@@ -571,7 +579,7 @@ namespace Dd2RadminCoop.Plugin
                 }
             }
 
-            if (Net.IsHost && Net.IsPartnerConnected && !CleanReload.IsAnyReloadInProgress && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            if (Net.IsHost && Net.IsPartnerConnected && !IsAnyDevTransitionActive && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
             {
                 string hostModeStr = mode.ToString();
                 bool partnerMismatched = !string.IsNullOrEmpty(_partnerModeName)
@@ -665,7 +673,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             // If Host enters Altar of Hope / Crossroads / Continue from Main Menu while Guest is waiting, stream checkpoint!
-            if (Net.IsHost && Net.IsPartnerConnected && !CleanReload.IsHostReloadInProgress
+            if (Net.IsHost && Net.IsPartnerConnected && !IsHostDevTransitionActive
                 && prev == GameModeType.MAIN_MENU && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(next))
             {
                 Checkpoints.RequestHostCheckpointTransfer($"enter-{next}");
@@ -691,9 +699,9 @@ namespace Dd2RadminCoop.Plugin
                     Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
                 }
 
-                if (CleanReload.IsHostReloadInProgress)
+                if (IsHostDevTransitionActive)
                 {
-                    Logger.LogInfo("[DevReload] Гость переподключился во время перезагрузки Хоста — чекпоинт будет отправлен после загрузки сейва Хоста.");
+                    Logger.LogInfo("[DevScenario] Гость переподключился во время dev-перехода Хоста — чекпоинт будет отправлен по завершении.");
                     return;
                 }
 
@@ -727,7 +735,7 @@ namespace Dd2RadminCoop.Plugin
 
             if (Net.IsHost)
             {
-                if (!CleanReload.IsHostReloadInProgress)
+                if (!IsHostDevTransitionActive)
                 {
                     Ui.PushToast($"Гость отключился ({reason}). Вы временно управляете всеми 4 героями до его возвращения.");
                 }
@@ -792,7 +800,7 @@ namespace Dd2RadminCoop.Plugin
                         GameModeType cur = ProfileCheckpointCoordinator.GetCurrentGameMode();
                         string hostModeStr = cur != null ? cur.ToString() : string.Empty;
                         if (!string.IsNullOrEmpty(_partnerModeName) && _partnerModeName != hostModeStr
-                            && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(cur) && !CleanReload.IsHostReloadInProgress)
+                            && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(cur) && !IsHostDevTransitionActive)
                         {
                             Logger.LogInfo($"[HotReload] После реконнекта режим Гостя '{_partnerModeName}' != '{hostModeStr}' -> отправляю чекпоинт.");
                             Checkpoints.RequestHostCheckpointTransfer("post-hot-reload-mismatch");
@@ -863,6 +871,16 @@ namespace Dd2RadminCoop.Plugin
                     if (Net.IsGuest)
                     {
                         CleanReload.HandleGuestCleanReloadNotice(notice);
+                    }
+                    break;
+                }
+
+                case PacketType.DevTriggerEvent:
+                {
+                    var ev = DevTriggerEventPacket.Read(reader);
+                    if (Net.IsGuest)
+                    {
+                        DevScenarios.HandleRemoteDevTriggerEvent(ev);
                     }
                     break;
                 }

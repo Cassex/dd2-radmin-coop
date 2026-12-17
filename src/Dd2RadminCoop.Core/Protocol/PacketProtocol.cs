@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 5;
+        public const int ProtocolVersion = 6;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -68,7 +68,8 @@ namespace Dd2RadminCoop.Core.Protocol
         TabSwitchAck = 82,
         TabSwitchRelease = 83,
 
-        DevCleanReloadNotice = 90
+        DevCleanReloadNotice = 90,
+        DevTriggerEvent = 91
     }
 
     public enum UiContextIcon : byte
@@ -625,6 +626,36 @@ namespace Dd2RadminCoop.Core.Protocol
             {
                 ReconnectDelaySeconds = r.GetFloat(),
                 Reason = r.GetString()
+            };
+        }
+    }
+
+    public enum DevTriggerEventKind : byte
+    {
+        ValleyCombat = 1,
+        AssistanceStory = 2
+    }
+
+    public sealed class DevTriggerEventPacket
+    {
+        public DevTriggerEventKind Kind { get; set; }
+        public string PayloadId { get; set; }
+        public string SecondaryPayload { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put((byte)Kind);
+            w.Put(PayloadId ?? string.Empty);
+            w.Put(SecondaryPayload ?? string.Empty);
+        }
+
+        public static DevTriggerEventPacket Read(NetDataReader r)
+        {
+            return new DevTriggerEventPacket
+            {
+                Kind = (DevTriggerEventKind)r.GetByte(),
+                PayloadId = r.GetString(),
+                SecondaryPayload = r.GetString()
             };
         }
     }
