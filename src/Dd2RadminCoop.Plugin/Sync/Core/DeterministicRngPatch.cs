@@ -58,6 +58,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
         }
 
+        public static void ForceSetNextActorGuid(uint exactGuid, ManualLogSource log)
+        {
+            var lib = LibraryActors.LibraryActorsInstance;
+            if (lib == null || exactGuid == 0) return;
+
+            ref uint current = ref NextActorGuidRef(lib);
+            if (current != exactGuid)
+            {
+                uint prev = current;
+                current = exactGuid;
+                log?.LogInfo($"[RNG] Принудительно выставлен ActorGuid Хоста перед боем: {prev} -> {current}");
+            }
+        }
+
         public static int ReadCurrentRunSeed()
         {
             try
@@ -80,9 +94,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             try
             {
-                string id = Traverse.Create(identifierContainer).Property("RandomIdentifier").GetValue<string>()
-                            ?? Traverse.Create(identifierContainer).Method("GetRandomIdentifier").GetValue<string>()
-                            ?? identifierContainer.ToString();
+                string id = identifierContainer.GetIdentifier();
                 if (string.IsNullOrEmpty(id)) return;
 
                 var map = RandomMapRef(__instance);

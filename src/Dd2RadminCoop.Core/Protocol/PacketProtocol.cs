@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 1;
+        public const int ProtocolVersion = 2;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -50,6 +50,8 @@ namespace Dd2RadminCoop.Core.Protocol
 
         AltarAndCrossroadsCommand = 50,
         CombatCommand = 60,
+        CombatScenarioSync = 61,
+        CombatTurnOrderSync = 62,
         InnAndEconomyCommand = 70,
         SpendApprovalRequested = 71,
         SpendApprovalResolved = 72
@@ -115,9 +117,17 @@ namespace Dd2RadminCoop.Core.Protocol
         public float RotY;
         public float RotZ;
         public float RotW;
+        public float WagonPosX;
+        public float WagonPosY;
+        public float WagonPosZ;
+        public float WagonRotX;
+        public float WagonRotY;
+        public float WagonRotZ;
+        public float WagonRotW;
         public float VelX;
         public float VelY;
         public float VelZ;
+        public bool HasWagon;
         public bool IsMovingForward;
 
         public void Write(NetDataWriter w)
@@ -130,9 +140,17 @@ namespace Dd2RadminCoop.Core.Protocol
             w.Put(RotY);
             w.Put(RotZ);
             w.Put(RotW);
+            w.Put(WagonPosX);
+            w.Put(WagonPosY);
+            w.Put(WagonPosZ);
+            w.Put(WagonRotX);
+            w.Put(WagonRotY);
+            w.Put(WagonRotZ);
+            w.Put(WagonRotW);
             w.Put(VelX);
             w.Put(VelY);
             w.Put(VelZ);
+            w.Put(HasWagon);
             w.Put(IsMovingForward);
         }
 
@@ -148,9 +166,17 @@ namespace Dd2RadminCoop.Core.Protocol
                 RotY = r.GetFloat(),
                 RotZ = r.GetFloat(),
                 RotW = r.GetFloat(),
+                WagonPosX = r.GetFloat(),
+                WagonPosY = r.GetFloat(),
+                WagonPosZ = r.GetFloat(),
+                WagonRotX = r.GetFloat(),
+                WagonRotY = r.GetFloat(),
+                WagonRotZ = r.GetFloat(),
+                WagonRotW = r.GetFloat(),
                 VelX = r.GetFloat(),
                 VelY = r.GetFloat(),
                 VelZ = r.GetFloat(),
+                HasWagon = r.GetBool(),
                 IsMovingForward = r.GetBool()
             };
         }
@@ -210,7 +236,8 @@ namespace Dd2RadminCoop.Core.Protocol
         CrossroadsSelectPath = 4,
         CrossroadsToggleSkillEquipped = 5,
         CrossroadsRenameHero = 6,
-        CrossroadsConfirmEmbark = 7
+        CrossroadsConfirmEmbark = 7,
+        AltarConfirmEmbark = 8
     }
 
     public sealed class CampaignCommandPacket

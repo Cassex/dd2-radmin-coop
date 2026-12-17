@@ -63,6 +63,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(AltarSpendPrefix));
             TryPatch(harmony, typeof(AltarOfHopeUiBhv), "HandleInputEmbark",
                 prefix: nameof(AltarEmbarkPrefix));
+            TryPatch(harmony, typeof(AltarOfHopeUiBhv), "OnEmbark",
+                prefix: nameof(AltarEmbarkPrefix));
+            TryPatch(harmony, typeof(AltarOfHopeUiBhv), "ExitAltar",
+                prefix: nameof(AltarExitPrefix));
 
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
                 prefix: nameof(SetHeroSelectionPrefix));
@@ -184,6 +188,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         }
                         break;
                     }
+
+                    case CampaignActionType.AltarConfirmEmbark:
+                    {
+                        _log.LogInfo("[CampaignSync] Получена команда выезда с Алтаря Надежды от Хоста.");
+                        var altarUi = UnityEngine.Object.FindObjectOfType<AltarOfHopeUiBhv>();
+                        if (altarUi != null)
+                        {
+                            MethodInfo exitMethod = AccessTools.Method(typeof(AltarOfHopeUiBhv), "ExitAltar");
+                            if (exitMethod != null)
+                            {
+                                exitMethod.Invoke(altarUi, null);
+                            }
+                            else
+                            {
+                                AccessTools.Method(typeof(AltarOfHopeUiBhv), "OnEmbark")?.Invoke(altarUi, null);
+                            }
+                        }
+                        break;
+                    }
                 }
             }
             catch (Exception ex)
@@ -282,7 +305,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (inst._net.IsGuest)
             {
-                inst._pushToast("Отправку с Алтаря Надежды запускает Хост (нажмите «Готов» в HUD)");
+                inst._barrier.SetReady(SessionRules.GuestPeerId, true);
+                inst._net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
+                {
+                    w.Put((byte)BarrierStage.AltarEmbark);
+                    w.Put(SessionRules.GuestPeerId);
+                    w.Put(true);
+                });
+                inst._pushToast("Вы нажали «Готов» на Алтаре Надежды! Ждём выезда Хоста.");
                 return false;
             }
 
@@ -292,6 +322,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
+            return true;
+        }
+
+        private static bool AltarExitPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            if (inst._net.IsGuest)
+            {
+                return false;
+            }
+
+            inst._log.LogInfo("[CampaignSync] Хост выезжает с Алтаря Надежды -> синхронный выезд Гостя.");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                ActionType = CampaignActionType.AltarConfirmEmbark
+            }.Write);
             return true;
         }
 

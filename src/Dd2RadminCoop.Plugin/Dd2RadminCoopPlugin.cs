@@ -23,7 +23,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.0.0";
+        public const string PluginVersion = "1.1.0";
 
         public static Dd2RadminCoopPlugin Instance { get; private set; }
 
@@ -47,6 +47,9 @@ namespace Dd2RadminCoop.Plugin
         public CoopUiController Ui { get; private set; }
 
         private GameModeType _lastMode = GameModeType.UNDETERMINED;
+        private string _partnerModeName = string.Empty;
+        private float _modeMismatchSince = -1f;
+        private float _lastAutoCatchupAt = -999f;
         private float _nextBeaconTime;
 
         private void Awake()
@@ -306,6 +309,35 @@ namespace Dd2RadminCoop.Plugin
                 }
             }
 
+            if (Net.IsHost && Net.IsPartnerConnected && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            {
+                string hostModeStr = mode.ToString();
+                bool partnerMismatched = !string.IsNullOrEmpty(_partnerModeName)
+                    && _partnerModeName != hostModeStr
+                    && _partnerModeName != "LOADING"
+                    && _partnerModeName != "MAIN_MENU"
+                    && mode != GameModeType.COMBAT;
+
+                if (partnerMismatched)
+                {
+                    if (_modeMismatchSince < 0f)
+                    {
+                        _modeMismatchSince = Time.unscaledTime;
+                    }
+                    else if (Time.unscaledTime - _modeMismatchSince > 5.0f && Time.unscaledTime - _lastAutoCatchupAt > 12.0f)
+                    {
+                        _lastAutoCatchupAt = Time.unscaledTime;
+                        _modeMismatchSince = -1f;
+                        Logger.LogWarning($"[Watchdog] Гость застрял в режиме '{_partnerModeName}', а Хост уже в '{hostModeStr}' -> авто-пересылка чекпоинта.");
+                        Checkpoints.RequestHostCheckpointTransfer($"catchup-{hostModeStr}");
+                    }
+                }
+                else
+                {
+                    _modeMismatchSince = -1f;
+                }
+            }
+
             Checkpoints.Tick(Rules);
             RoadSync.Tick(mode);
             CombatSync.Tick(mode);
@@ -321,6 +353,11 @@ namespace Dd2RadminCoop.Plugin
             CampaignSync.OnModeChanged(next);
             InnSync.OnModeChanged(next);
 
+            if (Net.IsPartnerConnected)
+            {
+                Net.SendReliable(PacketType.ModeAndSceneStatus, w => w.Put(next != null ? next.ToString() : string.Empty));
+            }
+
             // If Host enters Altar of Hope / Crossroads / Continue from Main Menu while Guest is waiting, stream checkpoint!
             if (Net.IsHost && Net.IsPartnerConnected && prev == GameModeType.MAIN_MENU && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(next))
             {
@@ -330,7 +367,13 @@ namespace Dd2RadminCoop.Plugin
 
         private void OnPartnerConnected()
         {
+            _partnerModeName = string.Empty;
+            _modeMismatchSince = -1f;
             Ui.PushToast($"Подключён игрок: {Net.PartnerName}!");
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            Net.SendReliable(PacketType.ModeAndSceneStatus, w => w.Put(mode != null ? mode.ToString() : string.Empty));
+
             if (Net.IsHost)
             {
                 BroadcastSessionRules();
@@ -339,7 +382,6 @@ namespace Dd2RadminCoop.Plugin
                     Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
                 }
 
-                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
                 if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
                 {
                     Checkpoints.RequestHostCheckpointTransfer("partner-joined");
@@ -349,6 +391,9 @@ namespace Dd2RadminCoop.Plugin
 
         private void OnPartnerDisconnected(string reason)
         {
+            _partnerModeName = string.Empty;
+            _modeMismatchSince = -1f;
+            CombatSync.ResetCombatSyncState();
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
@@ -384,10 +429,21 @@ namespace Dd2RadminCoop.Plugin
                     }
                     else
                     {
+                        byte prevDriver = Rules.DriverPeerId;
                         Rules = incoming;
+                        if (prevDriver != Rules.DriverPeerId)
+                        {
+                            RoadSync.OnDriverChangedLocally();
+                            string who = Rules.DriverPeerId == SessionRules.GuestPeerId ? "Вы за рулём!" : $"Рулит {Net.PartnerName}";
+                            Ui.PushToast($"Смена водителя дилижанса: {who}");
+                        }
                     }
                     break;
                 }
+
+                case PacketType.ModeAndSceneStatus:
+                    _partnerModeName = reader.GetString();
+                    break;
 
                 case PacketType.HeroOwnershipSync:
                     Ownership.Read(reader);
@@ -418,7 +474,11 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.SaveTransferLoadedAck:
                 {
                     int cp = reader.GetInt();
-                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — вы синхронизированы!");
+                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — синхронизирую RNG и состояние!");
+                    if (Net.IsHost)
+                    {
+                        SoftResync.BroadcastAuthoritativeSoftPatch($"post-cp-{cp}-rng");
+                    }
                     break;
                 }
 
@@ -487,6 +547,18 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.CombatCommand:
                     CombatSync.EnqueueRemoteCommand(CombatCommandPacket.Read(reader));
                     break;
+
+                case PacketType.CombatScenarioSync:
+                    CombatSync.OnCombatScenarioSyncReceived(reader.GetBytesWithLength());
+                    break;
+
+                case PacketType.CombatTurnOrderSync:
+                {
+                    int round = reader.GetInt();
+                    byte[] payload = reader.GetBytesWithLength();
+                    CombatSync.OnCombatTurnOrderSyncReceived(round, payload);
+                    break;
+                }
 
                 case PacketType.InnAndEconomyCommand:
                     InnSync.ApplyIncomingCommand(InnEconomyCommandPacket.Read(reader));

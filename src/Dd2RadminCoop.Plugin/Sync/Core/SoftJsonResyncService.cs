@@ -180,15 +180,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                var rngSaveMethod = AccessTools.Method(typeof(RandomContainer), "SaveToJson");
-                if (rngSaveMethod != null)
+                JObject rngBundle = CaptureRandomContainersJson();
+                if (rngBundle != null)
                 {
-                    object rngTarget = rngSaveMethod.IsStatic ? null : Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
-                    if (rngSaveMethod.IsStatic || rngTarget != null)
-                    {
-                        JToken rngJson = rngSaveMethod.Invoke(rngTarget, null) as JToken;
-                        if (rngJson != null) root["rng"] = rngJson;
-                    }
+                    root["rngBundle"] = rngBundle;
                 }
 
                 byte[] compressed = SaveArchiveBundler.CompressUtf8(root.ToString(Newtonsoft.Json.Formatting.None));
@@ -272,19 +267,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                if (root["rng"] is JObject rngObj)
+                if (root["rngBundle"] is JObject rngBundleObj)
                 {
-                    var rngLoadMethod = AccessTools.Method(typeof(RandomContainer), "LoadFromJson");
-                    if (rngLoadMethod != null)
-                    {
-                        object rngTarget = rngLoadMethod.IsStatic ? null : Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
-                        if (rngLoadMethod.IsStatic || rngTarget != null)
-                        {
-                            var pars = rngLoadMethod.GetParameters();
-                            object[] args = pars.Length == 2 ? new object[] { rngObj, true } : new object[] { rngObj };
-                            rngLoadMethod.Invoke(rngTarget, args);
-                        }
-                    }
+                    ApplyRandomContainersJson(rngBundleObj);
                 }
 
                 SoftResyncsApplied++;
@@ -311,6 +296,73 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     BroadcastAuthoritativeSoftPatch(contextTag);
                 }
+            }
+        }
+
+        public static JObject CaptureRandomContainersJson()
+        {
+            var result = new JObject();
+            try
+            {
+                var saveMethod = AccessTools.Method(typeof(RandomContainer), "SaveToJson");
+                if (saveMethod == null) return result;
+
+                object savedInst = Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue()
+                                   ?? Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
+                if (savedInst != null)
+                {
+                    JToken savedToken = saveMethod.Invoke(savedInst, null) as JToken;
+                    if (savedToken != null) result["saved"] = savedToken;
+                }
+
+                object unsavedInst = Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue()
+                                     ?? Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue();
+                if (unsavedInst != null)
+                {
+                    JToken unsavedToken = saveMethod.Invoke(unsavedInst, null) as JToken;
+                    if (unsavedToken != null) result["unsaved"] = unsavedToken;
+                }
+            }
+            catch
+            {
+            }
+            return result;
+        }
+
+        public static void ApplyRandomContainersJson(JObject rngBundle)
+        {
+            if (rngBundle == null) return;
+            try
+            {
+                var loadMethod = AccessTools.Method(typeof(RandomContainer), "LoadFromJson");
+                if (loadMethod == null) return;
+
+                if (rngBundle["saved"] is JObject savedObj)
+                {
+                    object savedInst = Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue()
+                                       ?? Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
+                    if (savedInst != null)
+                    {
+                        var pars = loadMethod.GetParameters();
+                        object[] args = pars.Length == 2 ? new object[] { savedObj, true } : new object[] { savedObj };
+                        loadMethod.Invoke(savedInst, args);
+                    }
+                }
+
+                if (rngBundle["unsaved"] is JObject unsavedObj)
+                {
+                    object unsavedInst = Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue()
+                                         ?? Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue();
+                    if (unsavedInst != null)
+                    {
+                        var pars = loadMethod.GetParameters();
+                        object[] args = pars.Length == 2 ? new object[] { unsavedObj, true } : new object[] { unsavedObj };
+                        loadMethod.Invoke(unsavedInst, args);
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 

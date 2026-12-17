@@ -1,12 +1,9 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using Assets.Code.Events;
 using Assets.Code.Game;
 using Assets.Code.Game.Physics;
 using Assets.Code.Game.StageCoach;
-using Assets.Code.Map;
 using Assets.Code.Map.Events;
 using Assets.Code.Map.RoadEvents;
 using Assets.Code.UI;
@@ -18,6 +15,7 @@ using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Voting;
 using Dd2RadminCoop.Plugin.Sync.Core;
+using Dd2RadminCoop.Plugin.UI;
 
 namespace Dd2RadminCoop.Plugin.Sync.Road
 {
@@ -34,9 +32,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private static readonly AccessTools.FieldRef<RoadEventBhv, Collider> FirstColliderRef =
             AccessTools.FieldRefAccess<RoadEventBhv, Collider>("m_firstCollider");
 
-        private static readonly MethodInfo RunInteractionSequenceMethod =
-            AccessTools.Method(typeof(RoadEventBhv), "RunInteractionSequence");
-
         private readonly CoopNetworkTransport _net;
         private readonly VoteCoordinator _votes;
         private readonly SoftJsonResyncService _softResync;
@@ -44,6 +39,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private readonly Action _broadcastRules;
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
+
+        private static readonly MethodInfo RunInteractionSequenceMethod =
+            AccessTools.Method(typeof(RoadEventBhv), "RunInteractionSequence");
 
         private uint _coachSeq;
         private float _nextCoachSendTime;
@@ -99,6 +97,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 _log.LogWarning($"[RoadSync] Не удалось подписаться на EventIntersectionCalculatedChoices: {ex.Message}");
             }
 
+            PatchIfFound(harmony, typeof(StageCoachVehicleControlBhv), "FixedUpdate", prefix: nameof(VehicleFixedUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "OnClick", prefix: nameof(RoadIndicatorClickPrefix));
             PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "HandleInputSelection", prefix: nameof(RoadIndicatorInputPrefix));
             PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
@@ -116,6 +115,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 postfix: postfix != null ? new HarmonyMethod(typeof(StagecoachAndRoadSyncController), postfix) : null);
         }
 
+        public void OnDriverChangedLocally()
+        {
+            bool amDriver = IsLocalPlayerDriver;
+            _wasDriverLastTick = amDriver;
+            if (amDriver)
+            {
+                _targetCoachState = null;
+            }
+            var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+            if (vehicle != null)
+            {
+                vehicle.SetInputBlockingControlReason(amDriver ? null : "COOP_PASSENGER");
+                if (vehicle.VehicleRigidbody != null)
+                {
+                    vehicle.VehicleRigidbody.isKinematic = !amDriver && _net.IsPartnerConnected;
+                }
+            }
+            _log.LogInfo($"[RoadSync] Статус водителя обновлён: IsLocalPlayerDriver={amDriver}");
+        }
+
         public void RequestToggleDriver()
         {
             if (!_net.IsPartnerConnected) return;
@@ -126,12 +145,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 rules.DriverPeerId = rules.DriverPeerId == SessionRules.HostPeerId
                     ? SessionRules.GuestPeerId
                     : SessionRules.HostPeerId;
+                OnDriverChangedLocally();
                 _broadcastRules?.Invoke();
                 string who = rules.DriverPeerId == SessionRules.HostPeerId ? _net.LocalPlayerName : _net.PartnerName;
+                _log.LogInfo($"[RoadSync] Руль передан -> {who} (DriverPeerId={rules.DriverPeerId})");
                 _pushToast($"За рулём дилижанса теперь: {who}");
             }
             else
             {
+                _log.LogInfo("[RoadSync] Гость запросил передачу/возврат руля у Хоста.");
                 _net.SendReliable(PacketType.DriverTransferRequest);
             }
         }
@@ -222,66 +244,109 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             bool amDriver = IsLocalPlayerDriver;
             if (amDriver != _wasDriverLastTick)
             {
-                _wasDriverLastTick = amDriver;
-                vehicle.SetInputBlockingControlReason(amDriver ? null : "COOP_PASSENGER");
-                if (amDriver)
-                {
-                    _targetCoachState = null;
-                }
+                OnDriverChangedLocally();
             }
 
-            GameObject coachObj = vehicle.GetCoachGObj() ?? vehicle.gameObject;
-            if (coachObj == null) return;
-
-            if (amDriver)
+            if (amDriver && Time.unscaledTime >= _nextCoachSendTime)
             {
-                if (Time.unscaledTime >= _nextCoachSendTime)
-                {
-                    _nextCoachSendTime = Time.unscaledTime + 0.05f; // 20 Hz telemetry
-                    Vector3 p = coachObj.transform.position;
-                    Quaternion r = coachObj.transform.rotation;
-                    Vector3 v = Vector3.zero;
-                    var wagon = coachObj.GetComponentInChildren<StagecoachWagonPhysicsBhv>();
-                    if (wagon != null)
-                    {
-                        var rb = Traverse.Create(wagon).Field("_bodyRb").GetValue<Rigidbody>();
-                        if (rb != null) v = rb.velocity;
-                    }
+                _nextCoachSendTime = Time.unscaledTime + 0.05f; // 20 Hz telemetry
+                Transform rootTr = vehicle.VehicleRigidbody != null ? vehicle.VehicleRigidbody.transform : vehicle.transform;
+                Vector3 p = rootTr.position;
+                Quaternion r = rootTr.rotation;
+                Vector3 v = vehicle.VehicleRigidbody != null ? vehicle.VehicleRigidbody.velocity : Vector3.zero;
 
-                    _net.SendSequencedCoach(new CoachTransformPacket
-                    {
-                        Sequence = ++_coachSeq,
-                        PosX = p.x,
-                        PosY = p.y,
-                        PosZ = p.z,
-                        RotX = r.x,
-                        RotY = r.y,
-                        RotZ = r.z,
-                        RotW = r.w,
-                        VelX = v.x,
-                        VelY = v.y,
-                        VelZ = v.z,
-                        IsMovingForward = vehicle.GetAlwaysMoveForward()
-                    });
-                }
+                GameObject wagonObj = vehicle.GetCoachGObj();
+                bool hasWagon = wagonObj != null && wagonObj.transform != rootTr;
+                Vector3 wp = hasWagon ? wagonObj.transform.position : Vector3.zero;
+                Quaternion wr = hasWagon ? wagonObj.transform.rotation : Quaternion.identity;
+
+                _net.SendSequencedCoach(new CoachTransformPacket
+                {
+                    Sequence = ++_coachSeq,
+                    PosX = p.x,
+                    PosY = p.y,
+                    PosZ = p.z,
+                    RotX = r.x,
+                    RotY = r.y,
+                    RotZ = r.z,
+                    RotW = r.w,
+                    WagonPosX = wp.x,
+                    WagonPosY = wp.y,
+                    WagonPosZ = wp.z,
+                    WagonRotX = wr.x,
+                    WagonRotY = wr.y,
+                    WagonRotZ = wr.z,
+                    WagonRotW = wr.w,
+                    VelX = v.x,
+                    VelY = v.y,
+                    VelZ = v.z,
+                    HasWagon = hasWagon,
+                    IsMovingForward = vehicle.GetAlwaysMoveForward()
+                });
             }
-            else if (_targetCoachState.HasValue)
-            {
-                vehicle.SetInputBlockingControlReason("COOP_PASSENGER");
-                var t = _targetCoachState.Value;
-                Vector3 targetPos = new Vector3(t.PosX, t.PosY, t.PosZ);
-                Quaternion targetRot = new Quaternion(t.RotX, t.RotY, t.RotZ, t.RotW);
+        }
 
-                float dist = Vector3.Distance(coachObj.transform.position, targetPos);
-                if (dist > 8f)
+        private void ApplyPassengerCoachInFixedUpdate(StageCoachVehicleControlBhv vehicle)
+        {
+            if (vehicle == null) return;
+            vehicle.SetInputBlockingControlReason("COOP_PASSENGER");
+
+            if (!_targetCoachState.HasValue) return;
+            var t = _targetCoachState.Value;
+
+            Vector3 targetPos = new Vector3(t.PosX, t.PosY, t.PosZ);
+            Quaternion targetRot = new Quaternion(t.RotX, t.RotY, t.RotZ, t.RotW);
+            Vector3 targetVel = new Vector3(t.VelX, t.VelY, t.VelZ);
+
+            Rigidbody rb = vehicle.VehicleRigidbody;
+            Transform rootTr = rb != null ? rb.transform : vehicle.transform;
+            float dist = Vector3.Distance(rootTr.position, targetPos);
+            float alpha = Mathf.Clamp01(Time.fixedDeltaTime * 16f);
+
+            if (rb != null)
+            {
+                rb.isKinematic = true;
+                if (dist > 6f)
                 {
-                    coachObj.transform.SetPositionAndRotation(targetPos, targetRot);
+                    rb.position = targetPos;
+                    rb.rotation = targetRot;
+                    rootTr.SetPositionAndRotation(targetPos, targetRot);
                 }
                 else
                 {
-                    float alpha = Mathf.Clamp01(Time.unscaledDeltaTime * 14f);
-                    coachObj.transform.position = Vector3.Lerp(coachObj.transform.position, targetPos, alpha);
-                    coachObj.transform.rotation = Quaternion.Slerp(coachObj.transform.rotation, targetRot, alpha);
+                    rb.MovePosition(Vector3.Lerp(rb.position, targetPos, alpha));
+                    rb.MoveRotation(Quaternion.Slerp(rb.rotation, targetRot, alpha));
+                }
+            }
+            else
+            {
+                if (dist > 6f)
+                {
+                    rootTr.SetPositionAndRotation(targetPos, targetRot);
+                }
+                else
+                {
+                    rootTr.position = Vector3.Lerp(rootTr.position, targetPos, alpha);
+                    rootTr.rotation = Quaternion.Slerp(rootTr.rotation, targetRot, alpha);
+                }
+            }
+
+            if (t.HasWagon)
+            {
+                GameObject wagonObj = vehicle.GetCoachGObj();
+                if (wagonObj != null && wagonObj.transform != rootTr)
+                {
+                    Vector3 wPos = new Vector3(t.WagonPosX, t.WagonPosY, t.WagonPosZ);
+                    Quaternion wRot = new Quaternion(t.WagonRotX, t.WagonRotY, t.WagonRotZ, t.WagonRotW);
+                    if (Vector3.Distance(wagonObj.transform.position, wPos) > 6f)
+                    {
+                        wagonObj.transform.SetPositionAndRotation(wPos, wRot);
+                    }
+                    else
+                    {
+                        wagonObj.transform.position = Vector3.Lerp(wagonObj.transform.position, wPos, alpha);
+                        wagonObj.transform.rotation = Quaternion.Slerp(wagonObj.transform.rotation, wRot, alpha);
+                    }
                 }
             }
         }
@@ -292,7 +357,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 _wasDriverLastTick = true;
                 var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
-                vehicle?.SetInputBlockingControlReason(null);
+                if (vehicle != null)
+                {
+                    vehicle.SetInputBlockingControlReason(null);
+                    if (vehicle.VehicleRigidbody != null)
+                    {
+                        vehicle.VehicleRigidbody.isKinematic = false;
+                    }
+                }
             }
         }
 
@@ -381,13 +453,32 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
         }
 
+        private static bool VehicleFixedUpdatePrefix(StageCoachVehicleControlBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            if (inst.IsLocalPlayerDriver)
+            {
+                __instance.SetInputBlockingControlReason(null);
+                if (__instance.VehicleRigidbody != null && __instance.VehicleRigidbody.isKinematic)
+                {
+                    __instance.VehicleRigidbody.isKinematic = false;
+                }
+                return true;
+            }
+
+            // Passenger skips local driving physics and follows Driver's streamed transform smoothly
+            inst.ApplyPassengerCoachInFixedUpdate(__instance);
+            return false;
+        }
+
         private static bool RoadIndicatorClickPrefix(RoadIndicatorUIBhv __instance)
         {
             var inst = Instance;
             if (inst == null || inst._applyingForkDecision || !inst._net.IsPartnerConnected) return true;
 
-            // Right mouse click is handled by PingOverlayManager; block LMB until VoteCoordinator resolves
-            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
+            if (CoopInput.IsRightMouseHeld()) return false;
 
             int optionIdx = OptionIndexRef(__instance);
             inst.HandleLocalForkOptionClicked(optionIdx);
@@ -412,7 +503,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             var inst = Instance;
             if (inst == null || !inst._net.IsPartnerConnected) return true;
-            // Only current driver evaluates road obstacle triggers autonomously
             return inst.IsLocalPlayerDriver || inst._forcingRoadEvent;
         }
 

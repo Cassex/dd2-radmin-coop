@@ -213,7 +213,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (_menuOpen)
                 {
                     _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
-                        $"DD2 Radmin Co-op v1.0  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
+                        $"DD2 Radmin Co-op v{Dd2RadminCoopPlugin.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
                 }
             }
             catch (Exception ex)
