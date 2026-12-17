@@ -326,7 +326,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: false);
                 }
-                if (GUILayout.Button("⟳ Перезагрузка (синхр)"))
+                if (GUILayout.Button("⟳ Перезагрузка"))
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: true);
                 }
