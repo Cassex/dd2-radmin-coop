@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using Assets.Code.Audio.Narration;
 using Assets.Code.Game;
@@ -48,6 +49,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private int _continueAttempts;
         private GameType _targetGameType = GameType.EXPEDITION;
         private uint _targetProfileGuid;
+        private string _preserveProfileName = string.Empty;
+        private byte[] _pendingSnapshotBytes;
+        private string _activeOperationLabel = "Перезагрузка сейва";
 
         private string _guestReconnectIp = string.Empty;
         private int _guestReconnectPort;
@@ -121,16 +125,159 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-            if (!ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            _targetGameType = CaptureCurrentGameType();
+            CaptureActiveProfileTarget();
+            _pendingSnapshotBytes = null;
+            _activeOperationLabel = "Перезагрузка сейва с диска";
+            return BeginHostProfileLoadFlow(mode, "host-clean-reload");
+        }
+
+        public bool StartHostOrOfflineLoadEmbeddedValley(string operationLabel = null)
+        {
+            if (!DevSaveSnapshotService.TryReadEmbeddedValleyTemplate(out byte[] bytes, out string err))
             {
-                _runtime.Ui.PushToast("Войдите в кампанию/забег перед перезагрузкой сейва.");
+                _log.LogWarning($"[DevReload] Не удалось прочитать вшитый эталон Долины: {err}");
+                _runtime.Ui.PushToast($"Ошибка эталона Долины: {err}");
                 return false;
             }
 
-            _targetGameType = CaptureCurrentGameType();
-            _targetProfileGuid = ProfileBhv.HasInstance(false) && ProfileBhv.Instance != null
-                ? ProfileBhv.Instance.GetCurrentProfileGuid()
-                : 0u;
+            return StartHostOrOfflineLoadSnapshotBytes(
+                bytes,
+                string.IsNullOrWhiteSpace(operationLabel) ? "Начать с Долины (эталон «Darkest»)" : operationLabel,
+                GameType.EXPEDITION);
+        }
+
+        public bool StartHostOrOfflineLoadSnapshotFile(string zipPath, string operationLabel = null, GameType gameType = null)
+        {
+            if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
+            {
+                _runtime.Ui.PushToast("Файл выбранного сейва не найден.");
+                return false;
+            }
+
+            try
+            {
+                byte[] bytes = File.ReadAllBytes(zipPath);
+                string label = string.IsNullOrWhiteSpace(operationLabel)
+                    ? $"Загрузка сейва «{Path.GetFileNameWithoutExtension(zipPath)}»"
+                    : operationLabel;
+                return StartHostOrOfflineLoadSnapshotBytes(bytes, label, gameType ?? GameType.EXPEDITION);
+            }
+            catch (Exception ex)
+            {
+                _log.LogError($"[DevReload] Ошибка чтения архива сейва '{zipPath}': {ex}");
+                _runtime.Ui.PushToast($"Не удалось прочитать файл сейва: {ex.Message}");
+                return false;
+            }
+        }
+
+        public bool StartHostOrOfflineLoadSnapshotBytes(byte[] zipBytes, string operationLabel, GameType gameType = null)
+        {
+            if (_runtime.Net.IsGuest)
+            {
+                _runtime.Ui.PushToast("Загрузка сейва доступна только Хосту или в оффлайне.");
+                return false;
+            }
+
+            if (IsAnyReloadInProgress)
+            {
+                return false;
+            }
+
+            if (zipBytes == null || zipBytes.Length == 0)
+            {
+                _runtime.Ui.PushToast("Архив сейва пуст.");
+                return false;
+            }
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            _targetGameType = gameType ?? GameType.EXPEDITION;
+            CaptureActiveProfileTarget();
+            _pendingSnapshotBytes = zipBytes;
+            _activeOperationLabel = string.IsNullOrWhiteSpace(operationLabel) ? "Загрузка сейва" : operationLabel;
+            return BeginHostProfileLoadFlow(mode, "dev-load-snapshot");
+        }
+
+        private void CaptureActiveProfileTarget()
+        {
+            _targetProfileGuid = 0u;
+            _preserveProfileName = string.Empty;
+            if (ProfileBhv.HasInstance(false) && ProfileBhv.Instance != null)
+            {
+                var p = ProfileBhv.Instance.GetCurrentProfile();
+                if (p != null)
+                {
+                    _targetProfileGuid = p.ProfileGuid;
+                    _preserveProfileName = p.GetName() ?? string.Empty;
+                }
+                else
+                {
+                    _targetProfileGuid = ProfileBhv.Instance.GetCurrentProfileGuid();
+                }
+            }
+        }
+
+        public bool TryStartHostOrOfflineLoadProfileByName(string profileName, GameType gameType, string operationLabel)
+        {
+            if (_runtime.Net.IsGuest)
+            {
+                _runtime.Ui.PushToast("Загрузка сейва доступна только Хосту или в оффлайне.");
+                return false;
+            }
+
+            if (IsAnyReloadInProgress)
+            {
+                return false;
+            }
+
+            if (string.IsNullOrWhiteSpace(profileName) || !ProfileBhv.HasInstance(false) || ProfileBhv.Instance == null)
+            {
+                return false;
+            }
+
+            ProfileInstance matched = FindProfileByName(ProfileBhv.Instance, profileName);
+            if (matched == null)
+            {
+                return false;
+            }
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            _targetGameType = gameType ?? GameType.EXPEDITION;
+            _targetProfileGuid = matched.ProfileGuid;
+            _activeOperationLabel = string.IsNullOrWhiteSpace(operationLabel)
+                ? $"Загрузка профиля «{profileName}»"
+                : operationLabel;
+
+            _log.LogInfo($"[DevReload] Найден профиль '{matched.GetName()}' (GUID={matched.ProfileGuid}) — запускаю чистую загрузку.");
+            return BeginHostProfileLoadFlow(mode, "dev-load-valley-profile");
+        }
+
+        private static ProfileInstance FindProfileByName(ProfileBhv profileBhv, string targetName)
+        {
+            if (profileBhv == null || string.IsNullOrWhiteSpace(targetName)) return null;
+            string needle = targetName.Trim();
+            try
+            {
+                int count = profileBhv.GetNumberOfProfiles();
+                for (int i = 0; i < count; i++)
+                {
+                    ProfileInstance p = profileBhv.GetProfileAtIndex(i);
+                    if (p == null) continue;
+                    string n = p.GetName();
+                    if (!string.IsNullOrWhiteSpace(n) && string.Equals(n.Trim(), needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return p;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        private bool BeginHostProfileLoadFlow(GameModeType mode, string noticeReason)
+        {
             _startedAt = Time.unscaledTime;
             _lastExitAttemptAt = -999f;
             _continueAttempts = 0;
@@ -142,20 +289,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _runtime.Net.SendReliable(PacketType.DevCleanReloadNotice, new DevCleanReloadNoticePacket
                 {
                     ReconnectDelaySeconds = 2.5f,
-                    Reason = "host-clean-reload"
+                    Reason = noticeReason ?? "host-clean-reload"
                 }.Write);
 
-                SetPhase(ReloadPhase.HostWaitingNoticeFlush, "Уведомление Гостя об отключении перед перезагрузкой...");
-                _runtime.Ui.PushToast("Запущена аккуратная перезагрузка сейва (Гость отключится и переподключится)...");
+                SetPhase(ReloadPhase.HostWaitingNoticeFlush, $"{_activeOperationLabel}: уведомляю Гостя...");
+                _runtime.Ui.PushToast($"{_activeOperationLabel} (Гость отключится и переподключится)...");
+            }
+            else if (mode == GameModeType.MAIN_MENU)
+            {
+                SuppressDiskSaves = false;
+                _nextContinueAttemptAt = Time.unscaledTime + 0.15f;
+                SetPhase(ReloadPhase.HostReloadingAndContinuing, $"{_activeOperationLabel}: запуск Continue...");
+                _runtime.Ui.PushToast($"{_activeOperationLabel}...");
             }
             else
             {
                 SuppressDiskSaves = true;
-                SetPhase(ReloadPhase.HostExitingToMainMenu, "Выход в главное меню без перезаписи сейва...");
-                _runtime.Ui.PushToast("Запущена аккуратная перезагрузка сейва с диска...");
+                SetPhase(ReloadPhase.HostExitingToMainMenu, $"{_activeOperationLabel}: выход в меню без сохранения...");
+                _runtime.Ui.PushToast($"{_activeOperationLabel}...");
             }
 
-            _log.LogInfo($"[DevReload] Хост/Соло начинает чистую перезагрузку сейва (mode={mode}, gameType={_targetGameType}, profileGuid={_targetProfileGuid}).");
+            _log.LogInfo($"[DevReload] Хост/Соло начинает '{_activeOperationLabel}' (mode={mode}, gameType={_targetGameType}, profileGuid={_targetProfileGuid}).");
             return true;
         }
 
@@ -182,6 +336,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         public void Abort(string statusMessage = "")
         {
             SuppressDiskSaves = false;
+            _pendingSnapshotBytes = null;
             _phase = ReloadPhase.Idle;
             StatusText = statusMessage ?? string.Empty;
         }
@@ -231,8 +386,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (!_runtime.Net.IsPartnerConnected || Time.unscaledTime - _phaseEnteredAt >= 0.35f)
             {
-                SuppressDiskSaves = true;
-                SetPhase(ReloadPhase.HostExitingToMainMenu, "Выход в главное меню без перезаписи сейва...");
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                if (mode == GameModeType.MAIN_MENU)
+                {
+                    SuppressDiskSaves = false;
+                    _nextContinueAttemptAt = Time.unscaledTime + 0.25f;
+                    SetPhase(ReloadPhase.HostReloadingAndContinuing, $"{_activeOperationLabel}: загрузка профиля с диска...");
+                }
+                else
+                {
+                    SuppressDiskSaves = true;
+                    SetPhase(ReloadPhase.HostExitingToMainMenu, $"{_activeOperationLabel}: выход в главное меню без сохранения...");
+                }
             }
         }
 
@@ -286,6 +451,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 if (_continueAttempts == 0)
                 {
+                    if (_pendingSnapshotBytes != null)
+                    {
+                        byte[] snapBytes = _pendingSnapshotBytes;
+                        _pendingSnapshotBytes = null;
+                        if (!DevSaveSnapshotService.TryApplySnapshotToActiveProfile(
+                                snapBytes,
+                                _targetProfileGuid,
+                                _preserveProfileName,
+                                _log,
+                                out _,
+                                out string snapErr))
+                        {
+                            _runtime.Ui.PushToast($"Ошибка применения сейва: {snapErr}");
+                            Abort($"Ошибка: {snapErr}");
+                            return;
+                        }
+                    }
+
                     SaveSandboxPatch.ReloadProfileByGuid(_targetProfileGuid);
                 }
 
@@ -331,9 +514,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             SuppressDiskSaves = false;
             _phase = ReloadPhase.Idle;
-            StatusText = $"Сейв перезагружен ({loadedMode}) в {DateTime.Now:HH:mm:ss}";
-            _runtime.Ui.PushToast("Сейв аккуратно перезагружен с диска!");
-            _log.LogInfo($"[DevReload] Хост/Соло завершил чистую перезагрузку в режим {loadedMode}.");
+            StatusText = $"{_activeOperationLabel} — готово ({loadedMode}) в {DateTime.Now:HH:mm:ss}";
+            _runtime.Ui.PushToast($"{_activeOperationLabel}: готово!");
+            _log.LogInfo($"[DevReload] Хост/Соло завершил '{_activeOperationLabel}' в режим {loadedMode}.");
 
             if (_runtime.Net.IsHost && _runtime.Net.IsPartnerConnected)
             {

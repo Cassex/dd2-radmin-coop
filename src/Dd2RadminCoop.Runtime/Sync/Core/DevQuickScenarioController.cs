@@ -100,6 +100,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public bool StartNewGameFromValley()
         {
+            if (_runtime.Net.IsGuest)
+            {
+                _runtime.Ui.PushToast("Запуск новой игры доступен только Хосту или в оффлайне.");
+                return false;
+            }
+
+            if (_phase != ScenarioPhase.Idle || _runtime.CleanReload.IsAnyReloadInProgress)
+            {
+                return false;
+            }
+
+            // Overwrite active profile (with automatic backup in dev_backups/) from embedded read-only Valley template
+            if (_runtime.CleanReload.StartHostOrOfflineLoadEmbeddedValley("Начать с Долины (эталон «Darkest»)"))
+            {
+                StatusText = $"Загрузка эталона Долины в активный профиль ({DateTime.Now:HH:mm:ss})";
+                return true;
+            }
+
+            _log.LogWarning("[DevScenario] Вшитый эталон Долины недоступен — использую запасной авто-старт.");
             return BeginNewExpeditionFlow(autoAdvanceToValley: true);
         }
 

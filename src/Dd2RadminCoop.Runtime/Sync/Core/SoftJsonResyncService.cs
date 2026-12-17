@@ -8,6 +8,11 @@ using Assets.Code.Game;
 using Assets.Code.Item;
 using Assets.Code.Math;
 using Assets.Code.Run;
+using Assets.Code.UI;
+using Assets.Code.UI.Items;
+using Assets.Code.UI.Managers;
+using Assets.Code.UI.Screens;
+using Assets.Code.UI.Widgets;
 using Assets.Code.Utils;
 using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
@@ -27,6 +32,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private readonly Dictionary<string, string> _remoteDigests = new Dictionary<string, string>();
         private float _lastSoftPatchTime;
 
+        public static bool IsApplyingPatch { get; private set; }
         public int SoftResyncsApplied { get; private set; }
 
         public SoftJsonResyncService(CoopNetworkTransport net, ManualLogSource log)
@@ -241,6 +247,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (packet?.CompressedJsonPayload == null) return;
 
+            IsApplyingPatch = true;
             try
             {
                 string jsonText = SaveArchiveBundler.DecompressUtf8(packet.CompressedJsonPayload);
@@ -261,6 +268,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
                 }
 
+                var updatedActors = new List<ActorInstance>();
                 var actorsByGuid = new Dictionary<uint, ActorInstance>();
                 foreach (var a in GetAllSyncableActors())
                 {
@@ -274,17 +282,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         if (actorsByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
                         {
                             actor.LoadFromJson(actorData);
+                            updatedActors.Add(actor);
                         }
                     }
                 }
 
+                ItemInventory updatedInv = null;
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
                     if (root["playerInventory"] is JObject invObj)
                     {
                         var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
-                        inv?.LoadFromJson(invObj);
+                        if (inv != null)
+                        {
+                            inv.LoadFromJson(invObj);
+                            updatedInv = inv;
+                        }
                     }
 
                     if (root["stageCoach"] is JObject coachObj)
@@ -321,12 +335,105 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     ApplyRandomContainersJson(rngBundleObj);
                 }
 
+                RefreshAllOpenInventoryAndHeroUis(updatedActors, updatedInv);
+
                 SoftResyncsApplied++;
                 _log.LogInfo($"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied}).");
             }
             catch (Exception ex)
             {
                 _log.LogWarning($"[SoftResync] Не удалось применить мягкий патч: {ex}");
+            }
+            finally
+            {
+                IsApplyingPatch = false;
+            }
+        }
+
+        private static void RefreshAllOpenInventoryAndHeroUis(List<ActorInstance> updatedActors, ItemInventory updatedInv)
+        {
+            try
+            {
+                if (updatedActors != null)
+                {
+                    for (int i = 0; i < updatedActors.Count; i++)
+                    {
+                        try
+                        {
+                            updatedActors[i]?.RefreshStats();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                if (updatedInv != null)
+                {
+                    try
+                    {
+                        updatedInv.PostLoadFromJson();
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null)
+                {
+                    var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+                    try { cui.TryRefreshPlayerInventory(); } catch { }
+                    try { cui.RefreshStageCoachSheet(); } catch { }
+                }
+
+                foreach (var container in UnityEngine.Object.FindObjectsOfType<InventoryItemContainerBhv>())
+                {
+                    if (container == null || !container.isActiveAndEnabled) continue;
+                    try { container.MarkForRepopulate(); } catch { }
+                }
+
+                var populateSlots = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
+                if (populateSlots != null)
+                {
+                    foreach (var invUi in UnityEngine.Object.FindObjectsOfType<InventoryUiBhv>())
+                    {
+                        if (invUi == null || !invUi.isActiveAndEnabled) continue;
+                        try { populateSlots.Invoke(invUi, null); } catch { }
+                    }
+                }
+
+                var populateSheet = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
+                if (populateSheet != null)
+                {
+                    foreach (var sheet in UnityEngine.Object.FindObjectsOfType<CharacterSheetUiBhv>())
+                    {
+                        if (sheet == null || !sheet.isActiveAndEnabled) continue;
+                        try { populateSheet.Invoke(sheet, null); } catch { }
+                    }
+                }
+
+                var refreshCoachUi = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
+                if (refreshCoachUi != null)
+                {
+                    foreach (var scUi in UnityEngine.Object.FindObjectsOfType<StageCoachConfigUiBhv>())
+                    {
+                        if (scUi == null || !scUi.isActiveAndEnabled) continue;
+                        try { refreshCoachUi.Invoke(scUi, null); } catch { }
+                    }
+                }
+
+                var refreshCurrency = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
+                if (refreshCurrency != null)
+                {
+                    foreach (var cur in UnityEngine.Object.FindObjectsOfType<CurrencyContainerBhv>())
+                    {
+                        if (cur == null || !cur.isActiveAndEnabled) continue;
+                        try { refreshCurrency.Invoke(cur, null); } catch { }
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 

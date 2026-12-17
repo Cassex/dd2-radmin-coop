@@ -41,6 +41,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private static readonly AccessTools.FieldRef<StageCoachVehicleControlBhv, StageCoachInternalState> StateRef =
             AccessTools.FieldRefAccess<StageCoachVehicleControlBhv, StageCoachInternalState>("m_state");
 
+        private static readonly AccessTools.FieldRef<StageCoachInternalState, DrivingMode> DrivingModeRef =
+            AccessTools.FieldRefAccess<StageCoachInternalState, DrivingMode>("m_drivingMode");
+
+        private static readonly AccessTools.FieldRef<StageCoachInternalState, bool> InNarrationPanelRef =
+            AccessTools.FieldRefAccess<StageCoachInternalState, bool>("m_inNarrationPanel");
+
+        private static readonly AccessTools.FieldRef<StageCoachInternalState, bool> FastTravelBoostRef =
+            AccessTools.FieldRefAccess<StageCoachInternalState, bool>("m_fastTravelBoost");
+
         private static readonly AccessTools.FieldRef<StageCoachVehicleControlBhv, List<HorseBhv>> HorseBhvsRef =
             AccessTools.FieldRefAccess<StageCoachVehicleControlBhv, List<HorseBhv>>("m_HorseBhvs");
 
@@ -138,6 +147,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             bool amDriver = IsLocalPlayerDriver;
             _wasDriverLastTick = amDriver;
+            _lastAppliedCoachSeq = 0;
             if (amDriver)
             {
                 _targetCoachState = null;
@@ -158,6 +168,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 var state = StateRef(vehicle);
                 if (state != null)
                 {
+                    // Force NO_INPUT even if vanilla had GO_TO_TARGET, narration auto-drive, or fast-travel boost active,
+                    // so Passenger can NEVER ghost-drive forward into nodes/Inn on its own!
+                    DrivingModeRef(state) = DrivingMode.NO_INPUT;
+                    InNarrationPanelRef(state) = false;
+                    FastTravelBoostRef(state) = false;
                     state.SetInputAlwaysMoveForward(false);
                     state.SetSpeed(0f);
                     state.SetTurnSpeed(0f);
@@ -255,6 +270,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (mode != GameModeType.DRIVING)
             {
                 _targetCoachState = null;
+                _lastAppliedCoachSeq = 0;
                 return;
             }
 
@@ -337,11 +353,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             Rigidbody mainBody = MainBodyRef(vehicle);
             Transform rootTr = mainBody != null ? mainBody.transform : vehicle.transform;
             float dist = Vector3.Distance(rootTr.position, targetPos);
+            float rotDiff = Quaternion.Angle(rootTr.rotation, targetRot);
             float alpha = Mathf.Clamp01(Time.fixedDeltaTime * 18f);
-            bool teleported = dist > 5f;
+            bool teleported = dist > 6f;
 
-            // 1) Move kinematic root body (m_body: horses + camera anchor + road spline progress).
-            // IMPORTANT: m_body MUST remain isKinematic = true (vanilla DD2 prefab setting) so gravity never pulls it through the floor!
+            // 1) Move ONLY the kinematic root body (m_body: horses + camera anchor + road spline progress).
+            // CRITICAL: NEVER call MovePosition/position on m_coachRigidbody during normal driving!
+            // m_coachRigidbody is a dynamic Rigidbody tethered to m_body via a Physics Joint — vanilla DD2 lets
+            // the joint pull the wagon naturally behind m_body; manually moving m_coachRigidbody explodes the joint!
             if (mainBody != null)
             {
                 if (teleported)
@@ -351,7 +370,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     rootTr.SetPositionAndRotation(targetPos, targetRot);
                     CameraTargetsUpdatedRef(vehicle) = false;
                 }
-                else
+                else if (dist > 0.002f || rotDiff > 0.05f)
                 {
                     Vector3 nextPos = Vector3.Lerp(mainBody.position, targetPos, alpha);
                     Quaternion nextRot = Quaternion.Slerp(mainBody.rotation, targetRot, alpha);
@@ -366,61 +385,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     rootTr.SetPositionAndRotation(targetPos, targetRot);
                     CameraTargetsUpdatedRef(vehicle) = false;
                 }
-                else
+                else if (dist > 0.002f || rotDiff > 0.05f)
                 {
                     rootTr.position = Vector3.Lerp(rootTr.position, targetPos, alpha);
                     rootTr.rotation = Quaternion.Slerp(rootTr.rotation, targetRot, alpha);
                 }
             }
 
-            // 2) Keep trailing dynamic wagon (m_coachRigidbody) aligned on teleport or drift
-            if (t.HasWagon)
+            // 2) Only reset the tethered wagon cleanly via vanilla ResetWagon() on a true teleport or if the wagon detached (>4.5m).
+            Rigidbody coachBody = vehicle.VehicleRigidbody;
+            bool wagonDetached = coachBody != null
+                && coachBody != mainBody
+                && Vector3.Distance(rootTr.position, coachBody.transform.position) > 4.5f;
+
+            if (teleported || wagonDetached)
             {
-                Rigidbody coachBody = vehicle.VehicleRigidbody;
-                GameObject wagonObj = vehicle.GetCoachGObj();
-                Transform wagonTr = coachBody != null ? coachBody.transform : (wagonObj != null ? wagonObj.transform : null);
-                if (wagonTr != null && wagonTr != rootTr)
+                Physics.SyncTransforms();
+                if (coachBody != null && !coachBody.isKinematic)
                 {
-                    Vector3 wPos = new Vector3(t.WagonPosX, t.WagonPosY, t.WagonPosZ);
-                    Quaternion wRot = new Quaternion(t.WagonRotX, t.WagonRotY, t.WagonRotZ, t.WagonRotW);
-                    float wDist = Vector3.Distance(wagonTr.position, wPos);
-
-                    if (coachBody != null)
-                    {
-                        if (teleported || wDist > 3.5f)
-                        {
-                            coachBody.position = wPos;
-                            coachBody.rotation = wRot;
-                            wagonTr.SetPositionAndRotation(wPos, wRot);
-                            if (!coachBody.isKinematic)
-                            {
-                                coachBody.velocity = Vector3.zero;
-                                coachBody.angularVelocity = Vector3.zero;
-                            }
-                        }
-                        else if (wDist > 0.35f)
-                        {
-                            coachBody.MovePosition(Vector3.Lerp(coachBody.position, wPos, alpha * 0.6f));
-                            coachBody.MoveRotation(Quaternion.Slerp(coachBody.rotation, wRot, alpha * 0.6f));
-                        }
-                    }
-                    else
-                    {
-                        if (teleported || wDist > 3.5f)
-                        {
-                            wagonTr.SetPositionAndRotation(wPos, wRot);
-                        }
-                        else if (wDist > 0.35f)
-                        {
-                            wagonTr.position = Vector3.Lerp(wagonTr.position, wPos, alpha * 0.6f);
-                            wagonTr.rotation = Quaternion.Slerp(wagonTr.rotation, wRot, alpha * 0.6f);
-                        }
-                    }
+                    coachBody.velocity = Vector3.zero;
+                    coachBody.angularVelocity = Vector3.zero;
                 }
-            }
-
-            if (teleported)
-            {
+                vehicle.ResetWagon();
+                if (coachBody != null && !coachBody.isKinematic)
+                {
+                    coachBody.velocity = Vector3.zero;
+                    coachBody.angularVelocity = Vector3.zero;
+                }
                 Physics.SyncTransforms();
             }
 

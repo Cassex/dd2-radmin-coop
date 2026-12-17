@@ -35,6 +35,9 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _connTabScroll;
         private Vector2 _rulesTabScroll;
         private Vector2 _devTabScroll;
+        private string _devSaveNameInput = string.Empty;
+        private List<DevSaveSnapshotInfo> _cachedDevSnapshots = new List<DevSaveSnapshotInfo>();
+        private float _nextDevSnapshotsRefresh;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
         private GUIStyle _hudBoxStyle;
@@ -651,20 +654,19 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 bool busy = CorePlugin.IsAnyDevTransitionActive;
 
-                bool canReloadSave = !busy && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode);
-                GUI.enabled = canReloadSave;
+                // All save-loading buttons are unlocked from ANY screen (Main Menu, Road, Inn, Combat, Altar, Crossroads)
+                GUI.enabled = !busy;
                 if (GUILayout.Button("⟳ Перезагрузить сейв с диска (без сохранения)", GUILayout.Height(28f)))
                 {
                     CorePlugin.TriggerDevCleanSaveReload();
                 }
 
                 GUILayout.Space(4f);
-                GUI.enabled = !busy;
                 if (GUILayout.Button("▶ Новая игра (с самого начала после катсцены)", GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.StartNewGameAfterCutscene();
                 }
-                if (GUILayout.Button("▶ Новая игра с Долины (Акт 1, 4 базовых героя)", GUILayout.Height(28f)))
+                if (GUILayout.Button("▶ Начать с Долины (вшитый эталон «Darkest»)", GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.StartNewGameFromValley();
                 }
@@ -672,12 +674,71 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 if (net.IsHost && net.IsPartnerConnected)
                 {
-                    GUILayout.Label("В коопе при перезагрузке сейва или новой игре Гость сам отключится и переподключится на свежий забег.");
+                    GUILayout.Label("Работает с любого экрана. Перед перезаписью активного профиля делается автобэкап (dev_backups), Гость переподключается автоматически.");
                 }
                 else
                 {
-                    GUILayout.Label("Кнопки «Новая игра» работают с любого экрана и сразу сбрасывают текущий забег без подтверждения.");
+                    GUILayout.Label("Кнопки загрузки сейвов работают с любого экрана. Перед перезаписью активного профиля сохраняется автобэкап в dev_backups.");
                 }
+
+                GUILayout.Space(8f);
+                GUILayout.Label("Свои защищённые сейвы (Трактир, бои, точки теста)", _headerStyle);
+
+                GUI.enabled = !busy;
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Название:", GUILayout.Width(72f));
+                _devSaveNameInput = GUILayout.TextField(_devSaveNameInput, 48);
+                if (GUILayout.Button("Сохранить сейв", GUILayout.Width(125f), GUILayout.Height(24f)))
+                {
+                    if (DevSaveSnapshotService.TrySaveCurrentProfileAsSnapshot(_devSaveNameInput, CorePlugin.Logger, out string savedName, out string saveErr))
+                    {
+                        _devSaveNameInput = string.Empty;
+                        _nextDevSnapshotsRefresh = 0f;
+                        PushToast($"Сейв «{savedName}» сохранён в dev_saves!");
+                    }
+                    else
+                    {
+                        PushToast($"Ошибка сохранения сейва: {saveErr}");
+                    }
+                }
+                GUILayout.EndHorizontal();
+
+                if (Time.unscaledTime >= _nextDevSnapshotsRefresh)
+                {
+                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
+                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
+                }
+
+                if (_cachedDevSnapshots.Count == 0)
+                {
+                    GUILayout.Label("<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>", _hudLabelStyle);
+                }
+                else
+                {
+                    string deletePath = null;
+                    foreach (var snap in _cachedDevSnapshots)
+                    {
+                        GUILayout.BeginHorizontal("box");
+                        long kb = Math.Max(1L, snap.SizeBytes / 1024L);
+                        GUILayout.Label($"{snap.Name}  <color=#aaaaaa>({snap.LastWriteTime:dd.MM HH:mm}, {kb} КБ)</color>", _hudLabelStyle);
+                        if (GUILayout.Button("Загрузить", GUILayout.Width(86f)))
+                        {
+                            CorePlugin.CleanReload.StartHostOrOfflineLoadSnapshotFile(snap.FilePath, $"Загрузка сейва «{snap.Name}»");
+                        }
+                        if (GUILayout.Button("✕", GUILayout.Width(28f)))
+                        {
+                            deletePath = snap.FilePath;
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    if (!string.IsNullOrEmpty(deletePath))
+                    {
+                        DevSaveSnapshotService.DeleteSnapshot(deletePath, CorePlugin.Logger);
+                        _nextDevSnapshotsRefresh = 0f;
+                        PushToast("Сохранённый снимок удалён.");
+                    }
+                }
+                GUI.enabled = true;
 
                 GUILayout.Space(6f);
                 GUILayout.Label("Запуск событий в пути (синхронно Хосту и Гостю)", _headerStyle);

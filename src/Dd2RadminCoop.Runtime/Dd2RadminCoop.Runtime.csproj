@@ -14,6 +14,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="Resources\valley_start_template.zip" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Reference Include="BepInEx">
       <HintPath>$(DD2BepInExCoreDir)\BepInEx.dll</HintPath>
       <Private>false</Private>

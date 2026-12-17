@@ -5,6 +5,7 @@ using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Game;
 using Assets.Code.Inn.Presentation;
+using Assets.Code.Item;
 using Assets.Code.Story;
 using Assets.Code.Story.Events;
 using Assets.Code.UI;
@@ -52,6 +53,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private bool _applyingRemote;
         private int _actionSeq;
+        private float _pendingGearPatchAt = -1f;
 
         // Authoritative Story (Assistance / Hospital / Academic / Shrine) choice sync
         private StoryChoicesSyncPacket _pendingStoryChoices;
@@ -105,6 +107,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(CombatInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(GearInputPrefix), postfix: nameof(PostGearMutationPostfix));
             PatchIfFound(harmony, typeof(InventoryItemBhv), "Swap", postfix: nameof(PostGearMutationPostfix));
             PatchIfFound(harmony, typeof(RestItemSlotBhv), "OnItemInput", postfix: nameof(PostGearMutationPostfix));
+            PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "OnDiscardItem", postfix: nameof(PostGearMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "SwapItems", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "DoSafeSwapItems", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "DoSwapFromWithMaxQty", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "AddItemToSlot", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveSingleItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
 
             // Key Decisions: Encounters, Lairs, Loot, Biome Selection, Relationships, Embark
             MethodInfo genChoices = AccessTools.Method(typeof(StoryCalculation), "GenerateStoryChoices", Type.EmptyTypes);
@@ -132,6 +141,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(EmbarkUiBhv), "OnEmbark", prefix: nameof(FinalEmbarkGatePrefix));
         }
 
+        private void PatchAllOverloads(Harmony harmony, Type t, string method, string postfix)
+        {
+            if (t == null || string.IsNullOrEmpty(postfix)) return;
+            var hm = new HarmonyMethod(typeof(InnAndEconomySyncController), postfix);
+            foreach (MethodInfo mi in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            {
+                if (mi.Name != method) continue;
+                try
+                {
+                    harmony.Patch(mi, postfix: hm);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning($"[InnSync] Не удалось пропатчить {t.Name}.{method}: {ex.Message}");
+                }
+            }
+        }
+
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
         {
             if (t == null) return;
@@ -153,6 +180,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _storyChoicesAppliedForCurrentStory = false;
             _guestWaitingStoryChoicesSince = -1f;
             _pendingStorySelection = null;
+            _pendingGearPatchAt = -1f;
 
             if (newMode == GameModeType.INN || newMode == GameModeType.EMBARK)
             {
@@ -169,7 +197,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 _pendingStorySelection = null;
                 _pendingStoryChoices = null;
+                _pendingGearPatchAt = -1f;
                 return;
+            }
+
+            if (_pendingGearPatchAt > 0f && Time.unscaledTime >= _pendingGearPatchAt)
+            {
+                _pendingGearPatchAt = -1f;
+                if (!SoftJsonResyncService.IsApplyingPatch && !_applyingRemote)
+                {
+                    _softResync.BroadcastPeerGearPatch($"gear-{++_actionSeq}");
+                }
             }
 
             // Reset story sync flags once story finishes
@@ -944,8 +982,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private static void PostGearMutationPostfix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
-            inst._softResync.BroadcastPeerGearPatch($"gear-{++inst._actionSeq}");
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
+            inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
+        }
+
+        private static void PostInventoryDataMutationPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode != GameModeType.INN && mode != GameModeType.EMBARK && mode != GameModeType.DRIVING && mode != GameModeType.HERO_SELECT) return;
+            inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
         }
 
         private static void PostEconomyMutationPostfix()

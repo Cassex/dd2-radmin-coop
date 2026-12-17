@@ -4,8 +4,10 @@ using System.Reflection;
 using Assets.Code.Game;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
+using Assets.Code.UI.Managers;
 using Assets.Code.UI.Screens;
 using Assets.Code.UI.Widgets;
+using Assets.Code.Utils;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
@@ -41,6 +43,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         private readonly ManualLogSource _log;
 
         private bool _applyingRemote;
+        private int _suppressNestedHooks;
         private TabSwitchPacket _pendingExecution;
         private bool _pendingSendAckAfterExec;
         private float _pendingExecQueuedAt;
@@ -71,16 +74,39 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
         private void InstallPatches(Harmony harmony)
         {
-            PatchIfFound(harmony, typeof(SubScreenCollectionBhv), "ToggleSubScreenElement", prefix: nameof(ToggleSubScreenPrefix));
-            PatchIfFound(harmony, typeof(SubScreenCollectionBhv), "CloseSubScreenElement", prefix: nameof(CloseSubScreenPrefix));
-            PatchIfFound(harmony, typeof(StoreUiBhv), "HandleDoneButton", prefix: nameof(StoreClosePrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleCloseButton", prefix: nameof(HospitalClosePrefix));
-            PatchIfFound(harmony, typeof(InnUpgradeSkillsBhv), "OnClosePressed", prefix: nameof(TrainerClosePrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "ActivateTabAtIndex", prefix: nameof(HospitalSubTabPrefix));
-            PatchIfFound(harmony, typeof(PartyBrowserBhv), "OnBrowse", prefix: nameof(PartyBrowsePrefix));
+            PatchIfFound(harmony, typeof(SubScreenCollectionBhv), "ToggleSubScreenElement",
+                prefix: nameof(ToggleSubScreenPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(SubScreenCollectionBhv), "CloseSubScreenElement",
+                prefix: nameof(CloseSubScreenPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(StoreUiBhv), "HandleDoneButton",
+                prefix: nameof(StoreClosePrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleCloseButton",
+                prefix: nameof(HospitalClosePrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(InnUpgradeSkillsBhv), "OnClosePressed",
+                prefix: nameof(TrainerClosePrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "ActivateTabAtIndex",
+                prefix: nameof(HospitalSubTabPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(PartyBrowserBhv), "OnBrowse",
+                prefix: nameof(PartyBrowsePrefix), finalizer: nameof(NestedHookFinalizer));
+
+            // Inn-only CommonUiBhv overlays (Character Sheet, Stagecoach Sheet, Inventory) — NEVER mirrored during DRIVING!
+            PatchIfFound(harmony, typeof(CommonUiBhv), "ShowCharacterSheet",
+                prefix: nameof(ShowCharacterSheetPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "HideCharacterSheet",
+                prefix: nameof(HideCharacterSheetPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "SetActiveCharacterSheetActor",
+                prefix: nameof(SetActiveCharacterSheetActorPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "ToggleStageCoachSheet",
+                prefix: nameof(ToggleStageCoachSheetPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "HideStageCoachSheet",
+                prefix: nameof(HideStageCoachSheetPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "TogglePlayerInventory",
+                prefix: nameof(TogglePlayerInventoryPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "HidePlayerInventory",
+                prefix: nameof(HidePlayerInventoryPrefix), finalizer: nameof(NestedHookFinalizer));
         }
 
-        private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
+        private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null, string finalizer = null)
         {
             try
             {
@@ -93,7 +119,8 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                 harmony.Patch(
                     mi,
                     prefix: prefix != null ? new HarmonyMethod(typeof(WindowTabSyncController), prefix) : null,
-                    postfix: postfix != null ? new HarmonyMethod(typeof(WindowTabSyncController), postfix) : null);
+                    postfix: postfix != null ? new HarmonyMethod(typeof(WindowTabSyncController), postfix) : null,
+                    finalizer: finalizer != null ? new HarmonyMethod(typeof(WindowTabSyncController), finalizer) : null);
             }
             catch (Exception ex)
             {
@@ -370,6 +397,12 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
         private void ApplySubScreenCollectionSwitch(TabSwitchPacket pkt)
         {
+            // First handle Inn CommonUiBhv overlays (Character Sheet, Stagecoach Sheet, Player Inventory)
+            if (TryApplyInnCommonUiSwitch(pkt))
+            {
+                return;
+            }
+
             var collections = UnityEngine.Object.FindObjectsOfType<SubScreenCollectionBhv>();
             foreach (var col in collections)
             {
@@ -473,74 +506,262 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             return false;
         }
 
-        private static bool ToggleSubScreenPrefix(SubScreenCollectionBhv __instance, ISubscreenContent element)
+        private static bool IsInnOnlyMode()
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            return mode == GameModeType.INN || mode == GameModeType.EMBARK;
+        }
+
+        private static bool TryApplyInnCommonUiSwitch(TabSwitchPacket pkt)
+        {
+            if (pkt == null || string.IsNullOrEmpty(pkt.TargetKey)) return false;
+            if (!SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) || SingletonMonoBehaviour<CommonUiBhv>.Instance == null)
+            {
+                return pkt.TargetKey.StartsWith("Common", StringComparison.Ordinal);
+            }
+
+            var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+
+            if (pkt.TargetKey == "CommonCharacterSheet")
+            {
+                if (pkt.Action == TabSwitchAction.Close)
+                {
+                    if (cui.IsCharacterSheetOpen) cui.HideCharacterSheet();
+                }
+                else if (pkt.Action == TabSwitchAction.SelectActorOrSubTab)
+                {
+                    if (pkt.ActorGuid != 0)
+                    {
+                        if (cui.IsCharacterSheetOpen) cui.SetActiveCharacterSheetActor(pkt.ActorGuid);
+                        else cui.ShowCharacterSheet(null, pkt.ActorGuid, true, true, false, false);
+                    }
+                }
+                else
+                {
+                    CharacterSheetUiBhv.Tab? tab = pkt.SubIndex >= 0 ? (CharacterSheetUiBhv.Tab?)pkt.SubIndex : null;
+                    uint guid = pkt.ActorGuid;
+                    if (guid == 0)
+                    {
+                        var actors = SoftJsonResyncService.GetPartyActors();
+                        if (actors.Count > 0) guid = actors[0].ActorGuid;
+                    }
+                    if (guid != 0)
+                    {
+                        cui.ShowCharacterSheet(tab, guid, true, true, false, false);
+                    }
+                }
+                return true;
+            }
+
+            if (pkt.TargetKey == "CommonStageCoachSheet")
+            {
+                if (pkt.Action == TabSwitchAction.Close)
+                {
+                    if (cui.IsStageCoachSheetActive) cui.HideStageCoachSheet();
+                }
+                else
+                {
+                    cui.ToggleStageCoachSheet(null);
+                }
+                return true;
+            }
+
+            if (pkt.TargetKey == "CommonPlayerInventory")
+            {
+                if (pkt.Action == TabSwitchAction.Close)
+                {
+                    if (cui.IsInventoryActive) cui.HidePlayerInventory(false, false);
+                }
+                else
+                {
+                    cui.TogglePlayerInventory();
+                }
+                return true;
+            }
+
+            return false;
+        }
+
+        private static bool BeginGuardedSwitch(
+            WindowTabSyncController inst,
+            TabSwitchScope scope,
+            TabSwitchAction action,
+            string targetKey,
+            int subIndex,
+            uint actorGuid,
+            out bool __state)
+        {
+            __state = false;
+            bool runLocally = inst.InitiateLocalSwitch(scope, action, targetKey, subIndex, actorGuid);
+            if (runLocally)
+            {
+                inst._suppressNestedHooks++;
+                __state = true;
+            }
+            return runLocally;
+        }
+
+        private static void NestedHookFinalizer(bool __state)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive() || element == null) return true;
+            if (__state && inst != null && inst._suppressNestedHooks > 0)
+            {
+                inst._suppressNestedHooks--;
+            }
+        }
+
+        private static bool ToggleSubScreenPrefix(SubScreenCollectionBhv __instance, ISubscreenContent element, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || element == null) return true;
             if (!IsSyncableSubScreenMode(out var scope)) return true;
 
             string key = BuildElementKey(element);
-            return inst.InitiateLocalSwitch(scope, TabSwitchAction.ToggleOrOpen, key, element.ChildIndex, 0u);
+            return BeginGuardedSwitch(inst, scope, TabSwitchAction.ToggleOrOpen, key, element.ChildIndex, 0u, out __state);
         }
 
-        private static bool CloseSubScreenPrefix(SubScreenCollectionBhv __instance, SubScreenElementBhv toggleSubscreenElement)
+        private static bool CloseSubScreenPrefix(SubScreenCollectionBhv __instance, SubScreenElementBhv toggleSubscreenElement, out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive() || toggleSubscreenElement == null) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || toggleSubscreenElement == null) return true;
             if (!IsSyncableSubScreenMode(out var scope)) return true;
 
             string key = BuildElementKey(toggleSubscreenElement);
             int childIdx = ((ISubscreenContent)toggleSubscreenElement).ChildIndex;
-            return inst.InitiateLocalSwitch(scope, TabSwitchAction.Close, key, childIdx, 0u);
+            return BeginGuardedSwitch(inst, scope, TabSwitchAction.Close, key, childIdx, 0u, out __state);
         }
 
-        private static bool StoreClosePrefix()
+        private static bool StoreClosePrefix(out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive()) return true;
-            return inst.InitiateLocalSwitch(TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "StoreUiBhv", 0, 0u);
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "StoreUiBhv", 0, 0u, out __state);
         }
 
-        private static bool HospitalClosePrefix()
+        private static bool HospitalClosePrefix(out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive()) return true;
-            return inst.InitiateLocalSwitch(TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "HospitalScreenBhv", 0, 0u);
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "HospitalScreenBhv", 0, 0u, out __state);
         }
 
-        private static bool TrainerClosePrefix()
+        private static bool TrainerClosePrefix(out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive()) return true;
-            return inst.InitiateLocalSwitch(TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "InnUpgradeSkillsBhv", 0, 0u);
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "InnUpgradeSkillsBhv", 0, 0u, out __state);
         }
 
-        private static bool HospitalSubTabPrefix(int newIndex)
+        private static bool HospitalSubTabPrefix(int newIndex, out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive()) return true;
-            return inst.InitiateLocalSwitch(TabSwitchScope.HospitalSubTab, TabSwitchAction.SelectActorOrSubTab, "HospitalTab", newIndex, 0u);
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.HospitalSubTab, TabSwitchAction.SelectActorOrSubTab, "HospitalTab", newIndex, 0u, out __state);
         }
 
-        private static bool PartyBrowsePrefix(uint newActorGuid)
+        private static bool PartyBrowsePrefix(uint newActorGuid, out bool __state)
         {
+            __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst.IsFullSyncActive() || newActorGuid == 0) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || newActorGuid == 0) return true;
 
-            // Only sync hero cycling inside Trainer or Hospital (NOT Character Sheet during DRIVING!)
             var trainer = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
             if (trainer != null && trainer.isActiveAndEnabled && trainer.gameObject.activeInHierarchy)
             {
-                return inst.InitiateLocalSwitch(TabSwitchScope.TrainerHero, TabSwitchAction.SelectActorOrSubTab, "TrainerHero", 0, newActorGuid);
+                return BeginGuardedSwitch(inst, TabSwitchScope.TrainerHero, TabSwitchAction.SelectActorOrSubTab, "TrainerHero", 0, newActorGuid, out __state);
             }
 
             var hospital = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
             if (hospital != null && hospital.isActiveAndEnabled && hospital.gameObject.activeInHierarchy)
             {
-                return inst.InitiateLocalSwitch(TabSwitchScope.HospitalHero, TabSwitchAction.SelectActorOrSubTab, "HospitalHero", 0, newActorGuid);
+                return BeginGuardedSwitch(inst, TabSwitchScope.HospitalHero, TabSwitchAction.SelectActorOrSubTab, "HospitalHero", 0, newActorGuid, out __state);
+            }
+
+            if (IsInnOnlyMode())
+            {
+                var sheet = UnityEngine.Object.FindObjectOfType<CharacterSheetUiBhv>();
+                if (sheet != null && sheet.isActiveAndEnabled && sheet.gameObject.activeInHierarchy)
+                {
+                    return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, newActorGuid, out __state);
+                }
             }
 
             return true;
+        }
+
+        private static bool ShowCharacterSheetPrefix(CharacterSheetUiBhv.Tab? tab, uint actorGuid, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            int tabIdx = tab.HasValue ? (int)tab.Value : -1;
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonCharacterSheet", tabIdx, actorGuid, out __state);
+        }
+
+        private static bool HideCharacterSheetPrefix(out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsCharacterSheetOpen)
+            {
+                return true;
+            }
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonCharacterSheet", -1, 0u, out __state);
+        }
+
+        private static bool SetActiveCharacterSheetActorPrefix(uint actorGuid, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode() || actorGuid == 0) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, actorGuid, out __state);
+        }
+
+        private static bool ToggleStageCoachSheetPrefix(out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonStageCoachSheet", 0, 0u, out __state);
+        }
+
+        private static bool HideStageCoachSheetPrefix(out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsStageCoachSheetActive)
+            {
+                return true;
+            }
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonStageCoachSheet", 0, 0u, out __state);
+        }
+
+        private static bool TogglePlayerInventoryPrefix(out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonPlayerInventory", 0, 0u, out __state);
+        }
+
+        private static bool HidePlayerInventoryPrefix(out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsInventoryActive)
+            {
+                return true;
+            }
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonPlayerInventory", 0, 0u, out __state);
         }
 
         private void EnsureOverlayAssets()
