@@ -32,6 +32,8 @@ namespace Dd2RadminCoop.Plugin.UI
         private string _nameInput = "Игрок";
         private string _detectedRadminIp = "не обнаружен";
         private float _nextIpRefresh;
+        private Vector2 _connTabScroll;
+        private Vector2 _rulesTabScroll;
         private Vector2 _devTabScroll;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
@@ -225,6 +227,13 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 if (_menuOpen)
                 {
+                    float maxW = Mathf.Max(480f, Screen.width - 24f);
+                    float maxH = Mathf.Max(360f, Screen.height - 24f);
+                    _windowRect.width = Mathf.Min(600f, maxW);
+                    _windowRect.height = Mathf.Min(540f, maxH);
+                    _windowRect.x = Mathf.Clamp(_windowRect.x, 8f, Mathf.Max(8f, Screen.width - _windowRect.width - 8f));
+                    _windowRect.y = Mathf.Clamp(_windowRect.y, 8f, Mathf.Max(8f, Screen.height - _windowRect.height - 8f));
+
                     _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
                         $"DD2 Radmin Co-op v{Dd2RadminCoopRuntime.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
                 }
@@ -385,6 +394,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private void DrawConnectionTab()
         {
             var net = CorePlugin.Net;
+            _connTabScroll = GUILayout.BeginScrollView(_connTabScroll);
 
             GUILayout.Label("Ваш профиль и адрес в Radmin VPN", _headerStyle);
             GUILayout.Label($"Обнаруженный IP Radmin VPN (26.x.x.x): { _detectedRadminIp }");
@@ -478,6 +488,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUILayout.Space(8f);
             GUILayout.Label("Подсказка: на любых выборах (развилки, события, товары, навыки, цели в бою) правая кнопка мыши (ПКМ) ставит пинг напарнику.");
+            GUILayout.EndScrollView();
         }
 
         private void DrawRulesAndControlsTab()
@@ -485,6 +496,7 @@ namespace Dd2RadminCoop.Plugin.UI
             var net = CorePlugin.Net;
             var rules = CorePlugin.Rules;
             bool canEditRules = !net.IsGuest; // Offline or Host can configure rules
+            _rulesTabScroll = GUILayout.BeginScrollView(_rulesTabScroll);
 
             GUILayout.Label("Оперативное управление в игре", _headerStyle);
 
@@ -571,6 +583,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     _selectedTab = 1;
                 }
             }
+            GUILayout.EndScrollView();
         }
 
         private void DrawDeveloperTab()
