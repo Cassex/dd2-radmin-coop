@@ -97,6 +97,44 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
         }
 
+        public static void ExportCarryover(Dictionary<string, object> bag)
+        {
+            if (bag == null) return;
+            bag["SandboxActive"] = _sandboxActive;
+            bag["SandboxOrigDefault"] = _originalDefaultPath ?? string.Empty;
+            bag["SandboxOrigBackup"] = _originalBackupPath ?? string.Empty;
+            bag["SandboxOrigProfileGuid"] = _originalPersonalProfileGuid;
+        }
+
+        public static void RestoreCarryover(Dictionary<string, object> bag)
+        {
+            if (bag == null) return;
+            bool wasActive = bag.TryGetValue("SandboxActive", out object activeObj) && activeObj is bool b && b;
+            if (!wasActive) return;
+
+            _originalDefaultPath = bag.TryGetValue("SandboxOrigDefault", out object d) ? d as string : null;
+            _originalBackupPath = bag.TryGetValue("SandboxOrigBackup", out object bk) ? bk as string : null;
+            _originalPersonalProfileGuid = bag.TryGetValue("SandboxOrigProfileGuid", out object g) && g is uint guid ? guid : 0u;
+
+            try
+            {
+                if (!string.IsNullOrEmpty(GuestSandboxRoot))
+                {
+                    Directory.CreateDirectory(GuestSandboxRoot);
+                    Directory.CreateDirectory(GuestSandboxRoot + "/SaveFiles");
+                    Directory.CreateDirectory(GuestSandboxRoot + "/SaveFilesBackup");
+                    SetRunSaveLocationPath(RunSaveLocation.DEFAULT, GuestSandboxRoot);
+                    SetRunSaveLocationPath(RunSaveLocation.BACKUP, GuestSandboxRoot + "/SaveFilesBackup");
+                }
+                _sandboxActive = true;
+                _log?.LogInfo($"[Sandbox] Песочница гостя сохранена после hot-reload (личные сейвы изолированы): {GuestSandboxRoot}");
+            }
+            catch (Exception ex)
+            {
+                _log?.LogWarning($"[Sandbox] Ошибка восстановления состояния песочницы после hot-reload: {ex}");
+            }
+        }
+
         public static void ReloadProfileByGuid(uint targetProfileGuid)
         {
             if (!ProfileBhv.HasInstance(false) || ProfileBhv.Instance == null) return;

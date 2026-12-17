@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 4;
+        public const int ProtocolVersion = 5;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -66,7 +66,9 @@ namespace Dd2RadminCoop.Core.Protocol
         TabSwitchRequest = 80,
         TabSwitchCommit = 81,
         TabSwitchAck = 82,
-        TabSwitchRelease = 83
+        TabSwitchRelease = 83,
+
+        DevCleanReloadNotice = 90
     }
 
     public enum UiContextIcon : byte
@@ -602,6 +604,27 @@ namespace Dd2RadminCoop.Core.Protocol
                 ContextTag = r.GetString(),
                 StateHashHex = r.GetString(),
                 CompressedJsonPayload = r.GetBytesWithLength()
+            };
+        }
+    }
+
+    public sealed class DevCleanReloadNoticePacket
+    {
+        public float ReconnectDelaySeconds { get; set; } = 2.5f;
+        public string Reason { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(ReconnectDelaySeconds);
+            w.Put(Reason ?? string.Empty);
+        }
+
+        public static DevCleanReloadNoticePacket Read(NetDataReader r)
+        {
+            return new DevCleanReloadNoticePacket
+            {
+                ReconnectDelaySeconds = r.GetFloat(),
+                Reason = r.GetString()
             };
         }
     }

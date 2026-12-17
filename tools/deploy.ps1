@@ -1,6 +1,7 @@
 ﻿param(
     [string]$Configuration = "Release",
-    [string]$GameDir = "D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II"
+    [string]$GameDir = "D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II",
+    [switch]$HotReload
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,23 +23,52 @@ if ($LASTEXITCODE -ne 0) { throw "dotnet test failed with exit code $LASTEXITCOD
 $pluginsDir = Join-Path $GameDir "BepInEx\plugins"
 $disabledDir = Join-Path $GameDir "BepInEx\plugins_disabled"
 $legacyModDir = Join-Path $pluginsDir "Dd2Coop"
+$targetDir = Join-Path $pluginsDir "Dd2RadminCoop"
+$runtimeDir = Join-Path $targetDir "runtime"
 
-if (Test-Path -LiteralPath $legacyModDir) {
-    Write-Host "[3/3] Archiving legacy Dd2Coop 0.1.0 to plugins_disabled\Dd2Coop..." -ForegroundColor Yellow
-    New-Item -ItemType Directory -Force -Path $disabledDir | Out-Null
-    $archivedTarget = Join-Path $disabledDir "Dd2Coop"
-    if (Test-Path -LiteralPath $archivedTarget) {
-        Remove-Item -LiteralPath $archivedTarget -Recurse -Force
+New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+
+$pluginOut = Join-Path $repoRoot "src\Dd2RadminCoop.Plugin\bin\$Configuration\netstandard2.1"
+$runtimeOut = Join-Path $repoRoot "src\Dd2RadminCoop.Runtime\bin\$Configuration\netstandard2.1"
+
+if (-not $HotReload) {
+    if (Test-Path -LiteralPath $legacyModDir) {
+        Write-Host "[3/3] Archiving legacy Dd2Coop 0.1.0 to plugins_disabled\Dd2Coop..." -ForegroundColor Yellow
+        New-Item -ItemType Directory -Force -Path $disabledDir | Out-Null
+        $archivedTarget = Join-Path $disabledDir "Dd2Coop"
+        if (Test-Path -LiteralPath $archivedTarget) {
+            Remove-Item -LiteralPath $archivedTarget -Recurse -Force
+        }
+        Move-Item -LiteralPath $legacyModDir -Destination $archivedTarget
     }
-    Move-Item -LiteralPath $legacyModDir -Destination $archivedTarget
+
+    # Remove stale top-level Core.dll from pre-bootstrapper installs so Mono never resolves it from disk
+    $staleTopCore = Join-Path $targetDir "Dd2RadminCoop.Core.dll"
+    if (Test-Path -LiteralPath $staleTopCore) {
+        Remove-Item -LiteralPath $staleTopCore -Force
+    }
+
+    Copy-Item -LiteralPath (Join-Path $pluginOut "Dd2RadminCoop.Plugin.dll") -Destination $targetDir -Force
+}
+else {
+    Write-Host "[3/3] Hot-reload deploy: updating runtime DLLs without touching locked Bootstrapper..." -ForegroundColor Yellow
 }
 
-$targetDir = Join-Path $pluginsDir "Dd2RadminCoop"
-New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $runtimeOut "Dd2RadminCoop.Core.dll") -Destination $runtimeDir -Force
+Copy-Item -LiteralPath (Join-Path $runtimeOut "Dd2RadminCoop.Runtime.dll") -Destination $runtimeDir -Force
 
-$buildOut = Join-Path $repoRoot "src\Dd2RadminCoop.Plugin\bin\$Configuration\netstandard2.1"
-Copy-Item -LiteralPath (Join-Path $buildOut "Dd2RadminCoop.Core.dll") -Destination $targetDir -Force
-Copy-Item -LiteralPath (Join-Path $buildOut "Dd2RadminCoop.Plugin.dll") -Destination $targetDir -Force
+# Atomically update hotreload.stamp AFTER both DLLs are written
+$stampValue = "$([DateTime]::UtcNow.ToString('O'))|$([Guid]::NewGuid().ToString('N'))"
+$stampPath = Join-Path $runtimeDir "hotreload.stamp"
+[System.IO.File]::WriteAllText($stampPath, $stampValue, (New-Object System.Text.UTF8Encoding($false)))
 
-Write-Host "Deployed successfully to: $targetDir" -ForegroundColor Green
-Get-ChildItem -LiteralPath $targetDir | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize
+if ($HotReload) {
+    Write-Host "Hot-reload payload deployed to: $runtimeDir" -ForegroundColor Green
+    Write-Host "Running DD2 windows with Dev Mode + Auto-Reload will reload automatically." -ForegroundColor Cyan
+}
+else {
+    Write-Host "Deployed successfully to: $targetDir (runtime in $runtimeDir)" -ForegroundColor Green
+}
+
+Get-ChildItem -LiteralPath $targetDir -Recurse -File | Select-Object Name, Length, LastWriteTime | Format-Table -AutoSize

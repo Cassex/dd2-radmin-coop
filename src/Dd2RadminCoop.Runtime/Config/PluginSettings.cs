@@ -24,6 +24,9 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<int> DefaultVoteTimeoutSeconds { get; }
         public ConfigEntry<string> DefaultGuestSlots { get; }
 
+        public ConfigEntry<bool> DeveloperMode { get; }
+        public ConfigEntry<bool> AutoHotReloadOnBuild { get; }
+
         public PluginSettings(ConfigFile config)
         {
             PlayerName = config.Bind("Сессия", "ИмяИгрока", "Игрок",
@@ -59,6 +62,11 @@ namespace Dd2RadminCoop.Plugin.Config
                 "Сколько секунд длится голосование до броска монетки 50/50 при споре.");
             DefaultGuestSlots = config.Bind("ПравилаХоста", "СлотыГероевГостя", "3,4",
                 "Какие 2 слота на Перекрёстке принадлежат Гостю (нумерация 1..4, по умолчанию 3,4).");
+
+            DeveloperMode = config.Bind("Разработчик", "РежимРазработчика", false,
+                "Включает вкладку «3. Разработчик» в окне F8 (hot-reload кода и аккуратная перезагрузка сейва у Хоста).");
+            AutoHotReloadOnBuild = config.Bind("Разработчик", "АвтоHotReloadПриСборке", true,
+                "При включённом режиме разработчика автоматически перезагружает код после запуска deploy.ps1 -HotReload.");
         }
 
         public SessionRules CreateInitialRules()

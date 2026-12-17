@@ -347,9 +347,9 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV4_StoryChoicesAndCombatRng_RoundTrip()
+        public void ProtocolV5_StoryChoicesCombatRngAndDevReload_RoundTrip()
         {
-            Assert.Equal(4, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(5, ProtocolConstants.ProtocolVersion);
 
             var story = new StoryChoicesSyncPacket
             {
@@ -387,6 +387,17 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.Equal(2, decodedCmd.Round);
             Assert.Equal(3, decodedCmd.Turn);
             Assert.Equal(new byte[] { 9, 8, 7 }, decodedCmd.RngBundleCompressed);
+
+            var devReload = new DevCleanReloadNoticePacket
+            {
+                ReconnectDelaySeconds = 2.75f,
+                Reason = "dev-clean-save-reload"
+            };
+            var dw = new LiteNetLib.Utils.NetDataWriter();
+            devReload.Write(dw);
+            var decodedDev = DevCleanReloadNoticePacket.Read(new LiteNetLib.Utils.NetDataReader(dw.CopyData()));
+            Assert.Equal(2.75f, decodedDev.ReconnectDelaySeconds, 3);
+            Assert.Equal("dev-clean-save-reload", decodedDev.Reason);
         }
     }
 }
