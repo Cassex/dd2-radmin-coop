@@ -234,7 +234,7 @@ namespace Dd2RadminCoop.Plugin.UI
             float x = Screen.width - w - 14f;
             float y = 12f;
 
-            GUILayout.BeginArea(new Rect(x, y, w, 240f));
+            GUILayout.BeginArea(new Rect(x, y, w, 275f));
             GUILayout.BeginVertical(_hudBoxStyle);
 
             string roleText = net.Role switch
@@ -309,6 +309,17 @@ namespace Dd2RadminCoop.Plugin.UI
                 {
                     GUILayout.Label("<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>");
                 }
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("⟳ Синхр."))
+                {
+                    CorePlugin.TriggerForceSync(fullCheckpoint: false);
+                }
+                if (GUILayout.Button("⟳ Ресинк сейва"))
+                {
+                    CorePlugin.TriggerForceSync(fullCheckpoint: true);
+                }
+                GUILayout.EndHorizontal();
             }
 
             GUILayout.EndVertical();

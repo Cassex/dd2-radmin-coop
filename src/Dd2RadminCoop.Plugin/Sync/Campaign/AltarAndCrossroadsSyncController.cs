@@ -9,6 +9,7 @@ using Assets.Code.Campaign;
 using Assets.Code.Game;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
+using Assets.Code.UI.HeroSelect;
 using BepInEx.Logging;
 using HarmonyLib;
 using Dd2RadminCoop.Core.Domain;
@@ -69,7 +70,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(AltarExitPrefix));
 
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
-                prefix: nameof(SetHeroSelectionPrefix));
+                prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "AddToFirstPossibleSlot",
+                prefix: nameof(AddToFirstPossibleSlotPrefix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "SwapActorGuidsAtRosterIndexes",
+                prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterIndex",
+                prefix: nameof(ClearRosterIndexPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterSlotWithActorGuid",
+                prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "OnRandomCompositionButton",
+                postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
             TryPatch(harmony, typeof(EventHeroSelectPathChange), "Trigger",
@@ -162,6 +173,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                             _barrier.SetReady(pkt.SenderPeerId, false);
                             _pushToast($"Напарник выбрал героя в слот #{pkt.SlotIndex + 1}");
                         }
+                        break;
+                    }
+
+                    case CampaignActionType.CrossroadsFullRosterSync:
+                    {
+                        ApplyRemoteCrossroadsFullRoster(pkt.StringArg1);
                         break;
                     }
 
@@ -547,6 +564,155 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 StringArg1 = bossId
             }.Write);
             return true;
+        }
+
+        public void BroadcastCurrentCrossroadsRoster()
+        {
+            if (!_net.IsPartnerConnected) return;
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs == null) return;
+
+            List<uint> selected = SelectedActorGuidsRef(hs);
+            if (selected == null || selected.Count == 0) return;
+
+            string encoded = string.Join(",", selected.Select(g => g.ToString()));
+            _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = _net.LocalPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.CrossroadsFullRosterSync,
+                StringArg1 = encoded
+            }.Write);
+            CaptureCurrentCrossroadsOwnership();
+        }
+
+        private void ApplyRemoteCrossroadsFullRoster(string encodedGuids)
+        {
+            if (string.IsNullOrWhiteSpace(encodedGuids)) return;
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs == null) return;
+
+            string[] parts = encodedGuids.Split(',');
+            var target = new uint[parts.Length];
+            for (int i = 0; i < parts.Length; i++)
+            {
+                uint.TryParse(parts[i].Trim(), out target[i]);
+            }
+
+            List<uint> current = SelectedActorGuidsRef(hs);
+            int count = Math.Min(target.Length, current != null ? current.Count : target.Length);
+
+            // First clear any slots whose hero moved or was removed so SetHeroSelection won't collide on duplicate guid
+            for (int i = 0; i < count; i++)
+            {
+                if (current != null && current[i] != 0 && current[i] != target[i])
+                {
+                    AccessTools.Method(typeof(HeroSelectBhv), "ClearRosterIndex")?.Invoke(hs, new object[] { i });
+                }
+            }
+
+            // Now populate exact target heroes into exact slots
+            for (int i = 0; i < count; i++)
+            {
+                if (target[i] != 0 && (current == null || current[i] != target[i]))
+                {
+                    hs.SetHeroSelection(target[i], i, playNarration: false);
+                }
+            }
+
+            CaptureCurrentCrossroadsOwnership();
+        }
+
+        private static bool AddToFirstPossibleSlotPrefix(HeroSelectBhv __instance, uint actorGuid, ref bool __result)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            var rules = inst._getRules();
+            List<uint> current = SelectedActorGuidsRef(__instance);
+            if (current == null) return true;
+
+            // Find first empty slot owned by the local player
+            int myEmptySlot = -1;
+            for (int i = 0; i < current.Count; i++)
+            {
+                if (current[i] == 0 && rules.GetSlotOwner(i) == inst._net.LocalPeerId)
+                {
+                    myEmptySlot = i;
+                    break;
+                }
+            }
+
+            if (myEmptySlot < 0)
+            {
+                inst._pushToast("Оба ваших слота заняты! Кликните по своему слоту для замены героя.");
+                __result = false;
+                return false;
+            }
+
+            __instance.SetHeroSelection(actorGuid, myEmptySlot, playNarration: true);
+            __result = true;
+            return false;
+        }
+
+        private static bool SwapActorGuidsPrefix(HeroSelectBhv __instance, HeroSelectActorUIBhv rosterSlot1, HeroSelectActorUIBhv rosterSlot2)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (rosterSlot1 == null || rosterSlot2 == null) return true;
+
+            var rules = inst._getRules();
+            int idx1 = rosterSlot1.RosterIndex;
+            int idx2 = rosterSlot2.RosterIndex;
+
+            if (rules.GetSlotOwner(idx1) != inst._net.LocalPeerId || rules.GetSlotOwner(idx2) != inst._net.LocalPeerId)
+            {
+                inst._pushToast("Нельзя переносить героя в чужой слот на Перекрёстке!");
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool ClearRosterIndexPrefix(int index)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            var rules = inst._getRules();
+            if (rules.GetSlotOwner(index) != inst._net.LocalPeerId)
+            {
+                inst._pushToast("Нельзя убирать героя из чужого слота!");
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool ClearRosterWithGuidPrefix(HeroSelectBhv __instance, uint actorGuid)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            List<uint> current = SelectedActorGuidsRef(__instance);
+            if (current != null)
+            {
+                int idx = current.IndexOf(actorGuid);
+                if (idx >= 0 && inst._getRules().GetSlotOwner(idx) != inst._net.LocalPeerId)
+                {
+                    inst._pushToast("Нельзя убирать героя напарника!");
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void CrossroadsRosterChangedPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
+            inst.BroadcastCurrentCrossroadsRoster();
         }
 
         private static bool SetHeroSelectionPrefix(HeroSelectBhv __instance, uint replaceActorGuid, int index)

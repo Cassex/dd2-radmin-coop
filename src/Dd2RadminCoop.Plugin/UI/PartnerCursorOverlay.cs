@@ -221,11 +221,18 @@ namespace Dd2RadminCoop.Plugin.UI
                 return;
             }
 
-            if (IsActiveInScene<AcademicViewUiBhv>())
+            try
             {
-                icon = UiContextIcon.AcademicView;
-                isLocalOverlay = true;
-                return;
+                var academic = UnityEngine.Object.FindObjectOfType<AcademicViewUiBhv>();
+                if (academic != null && academic.IsActive)
+                {
+                    icon = UiContextIcon.AcademicView;
+                    isLocalOverlay = true;
+                    return;
+                }
+            }
+            catch
+            {
             }
 
             bool isDriving = mode == GameModeType.DRIVING;

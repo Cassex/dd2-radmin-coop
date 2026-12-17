@@ -9,6 +9,7 @@ using Assets.Code.Item;
 using Assets.Code.Math;
 using Assets.Code.Run;
 using Assets.Code.Utils;
+using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
@@ -149,8 +150,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
 
                 var actorsArr = new JArray();
-                foreach (var actor in GetPartyActors())
+                var seenGuids = new HashSet<uint>();
+                foreach (var actor in GetAllSyncableActors())
                 {
+                    if (actor == null || !seenGuids.Add(actor.ActorGuid)) continue;
                     JToken actorJson = actor.SaveToJson();
                     if (actorJson != null)
                     {
@@ -258,13 +261,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
                 }
 
-                var partyByGuid = GetPartyActors().ToDictionary(a => a.ActorGuid, a => a);
+                var actorsByGuid = new Dictionary<uint, ActorInstance>();
+                foreach (var a in GetAllSyncableActors())
+                {
+                    if (a != null) actorsByGuid[a.ActorGuid] = a;
+                }
                 if (root["actors"] is JArray actorsArr)
                 {
                     foreach (JToken entry in actorsArr)
                     {
                         uint guid = entry.Value<uint>("guid");
-                        if (partyByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
+                        if (actorsByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
                         {
                             actor.LoadFromJson(actorData);
                         }
@@ -341,29 +348,86 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
         }
 
+        public static List<ActorInstance> GetAllSyncableActors()
+        {
+            var result = new List<ActorInstance>();
+            var seen = new HashSet<uint>();
+
+            foreach (var a in GetPartyActors())
+            {
+                if (a != null && seen.Add(a.ActorGuid)) result.Add(a);
+            }
+
+            try
+            {
+                if (CombatBhv.HasInstance(false) && CombatBhv.Instance != null)
+                {
+                    var battle = Traverse.Create(CombatBhv.Instance).Field("m_Battle").GetValue<Battle>();
+                    var teams = battle != null ? Traverse.Create(battle).Field("m_BattleTeams").GetValue<BattleTeams>() : null;
+                    if (teams != null)
+                    {
+                        for (int ti = 0; ti < 2; ti++)
+                        {
+                            Team team = teams.GetTeam(ti);
+                            if (team?.Actors == null) continue;
+                            foreach (var a in team.Actors)
+                            {
+                                if (a != null && seen.Add(a.ActorGuid)) result.Add(a);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            return result;
+        }
+
+        private static RandomContainer GetSavedRandomContainer()
+        {
+            return Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue<RandomContainer>()
+                   ?? Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue<RandomContainer>();
+        }
+
+        private static RandomContainer GetUnsavedRandomContainer()
+        {
+            return Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue<RandomContainer>()
+                   ?? Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue<RandomContainer>();
+        }
+
         public static JObject CaptureRandomContainersJson()
         {
             var result = new JObject();
             try
             {
-                var saveMethod = AccessTools.Method(typeof(RandomContainer), "SaveToJson");
-                if (saveMethod == null) return result;
-
-                object savedInst = Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue()
-                                   ?? Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
+                var saveCurrent = AccessTools.Method(typeof(RandomContainer), "SaveCurrentState");
+                RandomContainer savedInst = GetSavedRandomContainer();
                 if (savedInst != null)
                 {
-                    JToken savedToken = saveMethod.Invoke(savedInst, null) as JToken;
+                    saveCurrent?.Invoke(savedInst, null);
+                    JToken savedToken = JsonSerializationUtils.PerFieldToJson(savedInst);
                     if (savedToken != null) result["saved"] = savedToken;
                 }
 
-                object unsavedInst = Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue()
-                                     ?? Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue();
+                RandomContainer unsavedInst = GetUnsavedRandomContainer();
                 if (unsavedInst != null)
                 {
-                    JToken unsavedToken = saveMethod.Invoke(unsavedInst, null) as JToken;
+                    saveCurrent?.Invoke(unsavedInst, null);
+                    JToken unsavedToken = JsonSerializationUtils.PerFieldToJson(unsavedInst);
                     if (unsavedToken != null) result["unsaved"] = unsavedToken;
                 }
+
+                // Serialize raw UnityEngine.Random.State (s0..s3) bit-exactly without needing JSONSerializeModule
+                object boxedState = UnityEngine.Random.state;
+                var stateObj = new JObject();
+                foreach (string fn in new[] { "s0", "s1", "s2", "s3" })
+                {
+                    var fi = AccessTools.Field(typeof(UnityEngine.Random.State), fn);
+                    if (fi != null) stateObj[fn] = (int)fi.GetValue(boxedState);
+                }
+                if (stateObj.Count == 4) result["unityState"] = stateObj;
             }
             catch
             {
@@ -376,31 +440,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (rngBundle == null) return;
             try
             {
-                var loadMethod = AccessTools.Method(typeof(RandomContainer), "LoadFromJson");
-                if (loadMethod == null) return;
+                var curContainerField = AccessTools.Field(typeof(RandomContainer), "m_currentStateIdentifierContainer");
 
-                if (rngBundle["saved"] is JObject savedObj)
+                RandomContainer savedInst = GetSavedRandomContainer();
+                if (rngBundle["saved"] is JObject savedObj && savedInst != null)
                 {
-                    object savedInst = Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue()
-                                       ?? Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue();
-                    if (savedInst != null)
-                    {
-                        var pars = loadMethod.GetParameters();
-                        object[] args = pars.Length == 2 ? new object[] { savedObj, true } : new object[] { savedObj };
-                        loadMethod.Invoke(savedInst, args);
-                    }
+                    JsonSerializationUtils.PerFieldApplyTo(savedInst, savedObj);
+                    curContainerField?.SetValue(savedInst, null);
                 }
 
-                if (rngBundle["unsaved"] is JObject unsavedObj)
+                RandomContainer unsavedInst = GetUnsavedRandomContainer();
+                if (rngBundle["unsaved"] is JObject unsavedObj && unsavedInst != null)
                 {
-                    object unsavedInst = Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue()
-                                         ?? Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue();
-                    if (unsavedInst != null)
+                    JsonSerializationUtils.PerFieldApplyTo(unsavedInst, unsavedObj);
+                    curContainerField?.SetValue(unsavedInst, null);
+                }
+
+                if (rngBundle["unityState"] is JObject stateObj && stateObj.Count == 4)
+                {
+                    object boxedState = UnityEngine.Random.state;
+                    foreach (string fn in new[] { "s0", "s1", "s2", "s3" })
                     {
-                        var pars = loadMethod.GetParameters();
-                        object[] args = pars.Length == 2 ? new object[] { unsavedObj, true } : new object[] { unsavedObj };
-                        loadMethod.Invoke(unsavedInst, args);
+                        var fi = AccessTools.Field(typeof(UnityEngine.Random.State), fn);
+                        if (fi != null && stateObj[fn] != null)
+                        {
+                            fi.SetValue(boxedState, stateObj.Value<int>(fn));
+                        }
                     }
+                    UnityEngine.Random.state = (UnityEngine.Random.State)boxedState;
                 }
             }
             catch

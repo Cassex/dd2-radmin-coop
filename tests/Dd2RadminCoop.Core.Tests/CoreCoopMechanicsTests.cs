@@ -345,5 +345,48 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(receivedOrder.IsRequestToHost);
             Assert.Equal(new uint[] { 104, 102, 101, 103 }, receivedOrder.OrderedActorGuids);
         }
+
+        [Fact]
+        public void ProtocolV4_StoryChoicesAndCombatRng_RoundTrip()
+        {
+            Assert.Equal(4, ProtocolConstants.ProtocolVersion);
+
+            var story = new StoryChoicesSyncPacket
+            {
+                ActorGuids = new uint[] { 101, 104 },
+                ChoiceIds = new[] { "aid_give_flame", "aid_rob_them" },
+                RngBundleCompressed = new byte[] { 1, 2, 3, 4, 5 }
+            };
+            var sw = new LiteNetLib.Utils.NetDataWriter();
+            story.Write(sw);
+            var decodedStory = StoryChoicesSyncPacket.Read(new LiteNetLib.Utils.NetDataReader(sw.CopyData()));
+            Assert.Equal(new uint[] { 101, 104 }, decodedStory.ActorGuids);
+            Assert.Equal(new[] { "aid_give_flame", "aid_rob_them" }, decodedStory.ChoiceIds);
+            Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, decodedStory.RngBundleCompressed);
+
+            var cmd = new CombatCommandPacket
+            {
+                SequenceId = 55,
+                SenderPeerId = SessionRules.GuestPeerId,
+                ActionType = CombatActionType.UseSkillOrItem,
+                PerformerGuid = 102,
+                TargetGuid = 501,
+                SkillId = "pick_to_the_face",
+                Round = 2,
+                Turn = 3,
+                RngBundleCompressed = new byte[] { 9, 8, 7 }
+            };
+            var cw = new LiteNetLib.Utils.NetDataWriter();
+            cmd.Write(cw);
+            var decodedCmd = CombatCommandPacket.Read(new LiteNetLib.Utils.NetDataReader(cw.CopyData()));
+            Assert.Equal(55, decodedCmd.SequenceId);
+            Assert.Equal(CombatActionType.UseSkillOrItem, decodedCmd.ActionType);
+            Assert.Equal(102u, decodedCmd.PerformerGuid);
+            Assert.Equal(501u, decodedCmd.TargetGuid);
+            Assert.Equal("pick_to_the_face", decodedCmd.SkillId);
+            Assert.Equal(2, decodedCmd.Round);
+            Assert.Equal(3, decodedCmd.Turn);
+            Assert.Equal(new byte[] { 9, 8, 7 }, decodedCmd.RngBundleCompressed);
+        }
     }
 }

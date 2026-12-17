@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 3;
+        public const int ProtocolVersion = 4;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -37,6 +37,7 @@ namespace Dd2RadminCoop.Core.Protocol
 
         StateDigestReport = 20,
         SoftJsonStatePatch = 21,
+        ForceSyncRequest = 22,
 
         PingMarker = 30,
         VoteOpened = 31,
@@ -55,10 +56,12 @@ namespace Dd2RadminCoop.Core.Protocol
         CombatCommand = 60,
         CombatScenarioSync = 61,
         CombatTurnOrderSync = 62,
+        CombatTurnRngSync = 63,
         InnAndEconomyCommand = 70,
         SpendApprovalRequested = 71,
         SpendApprovalResolved = 72,
         HospitalServiceCommand = 73,
+        StoryChoicesSync = 74,
 
         TabSwitchRequest = 80,
         TabSwitchCommit = 81,
@@ -252,6 +255,43 @@ namespace Dd2RadminCoop.Core.Protocol
         }
     }
 
+    public sealed class StoryChoicesSyncPacket
+    {
+        public uint[] ActorGuids { get; set; } = Array.Empty<uint>();
+        public string[] ChoiceIds { get; set; } = Array.Empty<string>();
+        public byte[] RngBundleCompressed { get; set; } = Array.Empty<byte>();
+
+        public void Write(NetDataWriter w)
+        {
+            int len = Math.Min(ActorGuids?.Length ?? 0, ChoiceIds?.Length ?? 0);
+            w.Put((byte)Math.Min(16, len));
+            for (int i = 0; i < Math.Min(16, len); i++)
+            {
+                w.Put(ActorGuids[i]);
+                w.Put(ChoiceIds[i] ?? string.Empty);
+            }
+            w.PutBytesWithLength(RngBundleCompressed ?? Array.Empty<byte>());
+        }
+
+        public static StoryChoicesSyncPacket Read(NetDataReader r)
+        {
+            byte len = r.GetByte();
+            var guids = new uint[len];
+            var ids = new string[len];
+            for (int i = 0; i < len; i++)
+            {
+                guids[i] = r.GetUInt();
+                ids[i] = r.GetString();
+            }
+            return new StoryChoicesSyncPacket
+            {
+                ActorGuids = guids,
+                ChoiceIds = ids,
+                RngBundleCompressed = r.GetBytesWithLength()
+            };
+        }
+    }
+
     public enum PingTargetKind : byte
     {
         RoadForkOption = 1,
@@ -394,6 +434,7 @@ namespace Dd2RadminCoop.Core.Protocol
         public string SkillId { get; set; }
         public int Round { get; set; }
         public int Turn { get; set; }
+        public byte[] RngBundleCompressed { get; set; }
 
         public void Write(NetDataWriter w)
         {
@@ -405,6 +446,7 @@ namespace Dd2RadminCoop.Core.Protocol
             w.Put(SkillId ?? string.Empty);
             w.Put(Round);
             w.Put(Turn);
+            w.PutBytesWithLength(RngBundleCompressed ?? Array.Empty<byte>());
         }
 
         public static CombatCommandPacket Read(NetDataReader r)
@@ -418,7 +460,8 @@ namespace Dd2RadminCoop.Core.Protocol
                 TargetGuid = r.GetUInt(),
                 SkillId = r.GetString(),
                 Round = r.GetInt(),
-                Turn = r.GetInt()
+                Turn = r.GetInt(),
+                RngBundleCompressed = r.GetBytesWithLength()
             };
         }
     }
@@ -432,7 +475,8 @@ namespace Dd2RadminCoop.Core.Protocol
         CrossroadsToggleSkillEquipped = 5,
         CrossroadsRenameHero = 6,
         CrossroadsConfirmEmbark = 7,
-        AltarConfirmEmbark = 8
+        AltarConfirmEmbark = 8,
+        CrossroadsFullRosterSync = 9
     }
 
     public sealed class CampaignCommandPacket

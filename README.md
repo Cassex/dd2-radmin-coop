@@ -2,7 +2,7 @@
 
 Кооперативный мод на **2 игроков (2 + 2 героя)** для **Darkest Dungeon II (`v2.04.85095`)** на базе **BepInEx 5**, **HarmonyX** и **LiteNetLib (UDP)**. Предназначен для стабильного совместного прохождения режима **Экспедиций (Confessions)** через виртуальную локальную сеть **Radmin VPN (`26.x.x.x`)** или обычную LAN без вылетов в главное меню и риска повредить личные сохранения Гостя.
 
-- **Актуальная версия мода:** `v1.2.0`
+- **Актуальная версия мода:** `v1.2.1`
 - **Поддерживаемая версия игры:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
 - **Репозиторий и релизы:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
 
@@ -50,7 +50,7 @@
 
 `DD2 Radmin Co-op` написан с нуля и **полностью заменяет** ранний прототип `DD2 Co-op Online` (`Dd2Coop v0.1.0`):
 
-| Механика | `Dd2Coop v0.1.0` (Nexus #286) | `DD2 Radmin Co-op v1.2.0` |
+| Механика | `Dd2Coop v0.1.0` (Nexus #286) | `DD2 Radmin Co-op v1.2.1` |
 |---|---|---|
 | **Вождение дилижанса** | Постоянные рассинхроны при ручном вождении и тиках бантера, вылеты в главное меню | Физику считает активный водитель (стрим `20 Гц`), дрейф пассажира отключён + передача руля **`F7`** |
 | **Восстановление состояния** | Выход в главное меню и перекачка всего сейва при любом расхождении | **Мягкий JSON-ресинк** на месте без выхода из сцены + Watchdog-автодогон |
@@ -72,7 +72,7 @@
 | **Движок и целевая сборка игры** | Unity (Mono, Windows x64), `Darkest Dungeon II` (`IronCrown.dll`, `UnityEngine.*`, `Unity.InputSystem`, `Unity.TextMeshPro`) |
 | **Фреймворк моддинга** | [BepInEx 5](https://github.com/BepInEx/BepInEx) (`5.4.23.x`, win_x64), [HarmonyX](https://github.com/BepInEx/HarmonyX) (`0Harmony.dll`) |
 | **Сетевой транспорт** | [LiteNetLib](https://github.com/RevenantX/LiteNetLib) `v1.0.1-1` (UDP, 4 канала доставки; встроен из исходников в `third_party/LiteNetLib`) + UDP LAN/Radmin broadcast discovery |
-| **Сериализация и синхронизация** | `Newtonsoft.Json` (мягкие `JObject`-патчи), бинарный протокол v3 (`NetDataWriter`/`NetDataReader`), чанковая пересылка архивов сейвов, FNV-1a хэширование состояния |
+| **Сериализация и синхронизация** | `Newtonsoft.Json` (мягкие `JObject`-патчи), бинарный протокол v4 (`NetDataWriter`/`NetDataReader`), чанковая пересылка архивов сейвов, FNV-1a хэширование состояния |
 | **Интерфейс и ввод** | Unity `IMGUI` (окно настроек `F8`, HUD-оверлей, указатель напарника + иконка вкладки, оверлей барьера вкладок, тосты, ПКМ-пинги) + `Unity.InputSystem` |
 | **Тестирование и деплой** | `xUnit 2.9.2`, `Microsoft.NET.Test.Sdk 17.11.1`, PowerShell (`tools/deploy.ps1`) |
 

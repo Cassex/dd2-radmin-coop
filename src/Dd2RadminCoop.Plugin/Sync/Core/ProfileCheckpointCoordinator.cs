@@ -4,6 +4,7 @@ using System.Linq;
 using Assets.Code.Game;
 using Assets.Code.Map;
 using Assets.Code.Profile;
+using Assets.Code.Story;
 using Assets.Code.UI.Controllers;
 using Assets.Code.UI.Managers;
 using Assets.Code.Utils;
@@ -27,12 +28,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private bool _hostPendingSend;
         private string _hostPendingReason;
         private float _hostSaveTriggeredAt;
+        private float _hostLastCheckpointSentAt = -999f;
         private bool _hostSaveTriggered;
 
         private SaveBundleMetadata _guestPendingMeta;
         private byte[] _guestPendingBundle;
         private bool _guestWaitingMainMenuToContinue;
         private float _guestNextContinueAttempt;
+        private float _guestLastReturnToMenuAt = -999f;
+        private int _guestPendingLoadedAckCheckpointId;
 
         public int CurrentCheckpointId { get; private set; }
         public string LastTransferStatus { get; private set; } = string.Empty;
@@ -82,6 +86,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         public void RequestHostCheckpointTransfer(string reason)
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            if (_hostPendingSend || Time.unscaledTime - _hostLastCheckpointSentAt < 2.5f) return;
             _hostPendingSend = true;
             _hostPendingReason = reason ?? "sync";
             _hostSaveTriggered = false;
@@ -95,6 +100,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _guestPendingMeta = null;
             _guestPendingBundle = null;
             _guestWaitingMainMenuToContinue = false;
+            _guestLastReturnToMenuAt = -999f;
+            _guestPendingLoadedAckCheckpointId = 0;
             IsGuestSyncedInRun = false;
             LastTransferStatus = string.Empty;
         }
@@ -187,6 +194,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
 
                 _net.StreamSaveBundle(meta, compressed);
+                _hostLastCheckpointSentAt = Time.unscaledTime;
                 LastTransferStatus = $"Сейв #{cpId} отправлен ({compressed.Length / 1024} КБ)";
             }
             catch (Exception ex)
@@ -218,7 +226,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 if (mode != GameModeType.MAIN_MENU)
                 {
-                    ReturnToMainMenuCleanly();
+                    // Throttle ReturnToMainMenu so we never spam it 60x/sec while scene transition is starting
+                    if (Time.unscaledTime - _guestLastReturnToMenuAt >= 3.0f)
+                    {
+                        _guestLastReturnToMenuAt = Time.unscaledTime;
+                        ReturnToMainMenuCleanly();
+                    }
                     return;
                 }
 
@@ -259,12 +272,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (started)
                     {
                         _guestWaitingMainMenuToContinue = false;
-                        IsGuestSyncedInRun = true;
-                        LastTransferStatus = "Синхронизировано с Хостом";
-                        _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(CurrentCheckpointId));
-                        CheckpointApplied?.Invoke();
+                        _guestPendingLoadedAckCheckpointId = CurrentCheckpointId;
+                        LastTransferStatus = "Загрузка сцены Хоста...";
                     }
                 }
+                return;
+            }
+
+            // Send SaveTransferLoadedAck only AFTER Guest has actually finished loading into the playable scene!
+            if (_guestPendingLoadedAckCheckpointId > 0 && IsInPlayableCampaignMode(mode))
+            {
+                int cpId = _guestPendingLoadedAckCheckpointId;
+                _guestPendingLoadedAckCheckpointId = 0;
+                IsGuestSyncedInRun = true;
+                LastTransferStatus = "Синхронизировано с Хостом";
+                _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(cpId));
+                CheckpointApplied?.Invoke();
+                _log.LogInfo($"[Checkpoint] Гость завершил загрузку сцены ({mode}) и отправил ACK для чекпоинта #{cpId}.");
             }
         }
 
@@ -272,6 +296,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             try
             {
+                // Close any active Assistance / Story modal so it doesn't block returning to Main Menu
+                Type storyBhvType = HarmonyLib.AccessTools.TypeByName("Assets.Code.Story.StoryBhv");
+                if (storyBhvType != null)
+                {
+                    object storyInst = UnityEngine.Object.FindObjectOfType(storyBhvType);
+                    if (storyInst != null && HarmonyLib.Traverse.Create(storyInst).Method("IsRunning").GetValue<bool>())
+                    {
+                        HarmonyLib.Traverse.Create(storyInst).Method("EndStory").GetValue();
+                    }
+                }
+
                 if (MapMgrBhv.HasInstance(false) && MapMgrBhv.Instance != null)
                 {
                     MapMgrBhv.Instance.ReturnToMainMenu();

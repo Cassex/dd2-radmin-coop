@@ -24,7 +24,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.0";
+        public const string PluginVersion = "1.2.1";
 
         public static Dd2RadminCoopPlugin Instance { get; private set; }
 
@@ -88,6 +88,7 @@ namespace Dd2RadminCoop.Plugin
             SaveSandboxPatch.Install(HarmonyInstance, Logger);
             DeterministicRngPatch.Install(HarmonyInstance, Logger);
             PauseSuppressionPatch.Install(HarmonyInstance, Logger);
+            LoadingSafetyPatch.Install(HarmonyInstance, Logger);
 
             SoftResync = new SoftJsonResyncService(Net, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
@@ -200,6 +201,47 @@ namespace Dd2RadminCoop.Plugin
         {
             if (!Net.IsPartnerConnected) return;
             Net.SendReliable(PacketType.SessionRulesSync, Rules.Write);
+        }
+
+        public void TriggerForceSync(bool fullCheckpoint)
+        {
+            if (!Net.IsPartnerConnected) return;
+
+            if (Net.IsGuest)
+            {
+                Net.SendReliable(PacketType.ForceSyncRequest, w => w.Put(fullCheckpoint));
+                Ui.PushToast(fullCheckpoint
+                    ? "Запрос полной синхронизации сейва отправлен Хосту..."
+                    : "Запрос принудительной синхронизации отправлен Хосту...");
+                return;
+            }
+
+            ExecuteForceSyncOnHost(fullCheckpoint);
+        }
+
+        private void ExecuteForceSyncOnHost(bool fullCheckpoint)
+        {
+            if (!Net.IsHost || !Net.IsPartnerConnected) return;
+
+            if (fullCheckpoint)
+            {
+                Checkpoints.RequestHostCheckpointTransfer("force-sync-hud");
+                Ui.PushToast("Запущена принудительная синхронизация (полный сейв)...");
+                return;
+            }
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            BroadcastSessionRules();
+            if (mode == GameModeType.HERO_SELECT)
+            {
+                CampaignSync.BroadcastCurrentCrossroadsRoster();
+            }
+            if (mode == GameModeType.COMBAT)
+            {
+                CombatSync.BroadcastCurrentCombatSnapshot();
+            }
+            SoftResync.BroadcastAuthoritativeSoftPatch("force-sync-hud");
+            Ui.PushToast("Принудительная синхронизация отправлена напарнику!");
         }
 
         public void ToggleLocalAfkDelegation()
@@ -327,6 +369,7 @@ namespace Dd2RadminCoop.Plugin
             Checkpoints.Tick(Rules);
             RoadSync.Tick(mode);
             CombatSync.Tick(mode);
+            InnSync.Tick();
             TabSync.Tick();
             CursorOverlay.Tick(mode);
             Pings.TickInput();
@@ -338,6 +381,11 @@ namespace Dd2RadminCoop.Plugin
             Arbiter.Reset();
             Votes.Cancel();
             Pings.ClearAll();
+
+            if (next == GameModeType.MAIN_MENU)
+            {
+                CombatSync.ResetCombatSyncState();
+            }
 
             TabSync.OnModeChanged(next);
             CampaignSync.OnModeChanged(next);
@@ -491,6 +539,17 @@ namespace Dd2RadminCoop.Plugin
                     SoftResync.ApplyIncomingSoftPatch(SoftJsonStatePatchPacket.Read(reader));
                     break;
 
+                case PacketType.ForceSyncRequest:
+                {
+                    bool fullCp = reader.GetBool();
+                    if (Net.IsHost)
+                    {
+                        Ui.PushToast($"{Net.PartnerName} запросил принудительную синхронизацию");
+                        ExecuteForceSyncOnHost(fullCp);
+                    }
+                    break;
+                }
+
                 case PacketType.PingMarker:
                     Pings.OnRemotePingReceived(PingMarkerPacket.Read(reader));
                     break;
@@ -563,12 +622,26 @@ namespace Dd2RadminCoop.Plugin
                     break;
                 }
 
+                case PacketType.CombatTurnRngSync:
+                {
+                    int round = reader.GetInt();
+                    int turn = reader.GetInt();
+                    uint actorGuid = reader.GetUInt();
+                    byte[] payload = reader.GetBytesWithLength();
+                    CombatSync.OnCombatTurnRngSyncReceived(round, turn, actorGuid, payload);
+                    break;
+                }
+
                 case PacketType.InnAndEconomyCommand:
                     InnSync.ApplyIncomingCommand(InnEconomyCommandPacket.Read(reader));
                     break;
 
                 case PacketType.HospitalServiceCommand:
                     InnSync.ApplyIncomingHospitalCommand(HospitalServicePacket.Read(reader));
+                    break;
+
+                case PacketType.StoryChoicesSync:
+                    InnSync.OnStoryChoicesSyncReceived(StoryChoicesSyncPacket.Read(reader));
                     break;
 
                 case PacketType.TabSwitchRequest:

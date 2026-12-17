@@ -5,6 +5,8 @@ using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Game;
 using Assets.Code.Inn.Presentation;
+using Assets.Code.Story;
+using Assets.Code.Story.Events;
 using Assets.Code.UI;
 using Assets.Code.UI.Controllers;
 using Assets.Code.UI.Items;
@@ -14,10 +16,12 @@ using Assets.Code.UI.Story;
 using Assets.Code.UI.Widgets;
 using BepInEx.Logging;
 using HarmonyLib;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
+using Dd2RadminCoop.Core.Serialization;
 using Dd2RadminCoop.Plugin.Sync.Combat;
 using Dd2RadminCoop.Plugin.Sync.Core;
 
@@ -26,6 +30,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
     public sealed class InnAndEconomySyncController
     {
         public static InnAndEconomySyncController Instance { get; private set; }
+
+        private static readonly AccessTools.FieldRef<StoryCalculation, Dictionary<uint, StoryChoiceDefinition>> StoryChoicesMapRef =
+            AccessTools.FieldRefAccess<StoryCalculation, Dictionary<uint, StoryChoiceDefinition>>("m_StoryChoices");
+
+        private static readonly AccessTools.FieldRef<StoryStateMachine, StoryCalculation> StorySmCalcRef =
+            AccessTools.FieldRefAccess<StoryStateMachine, StoryCalculation>("m_StoryCalculation");
+
+        private static readonly AccessTools.FieldRef<StoryStateMachine, StoryState> StorySmStateRef =
+            AccessTools.FieldRefAccess<StoryStateMachine, StoryState>("m_CurrentState");
 
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
@@ -39,6 +52,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private bool _applyingRemote;
         private int _actionSeq;
+
+        // Authoritative Story (Assistance / Hospital / Academic / Shrine) choice sync
+        private StoryChoicesSyncPacket _pendingStoryChoices;
+        private bool _storyChoicesAppliedForCurrentStory;
+        private float _guestWaitingStoryChoicesSince = -1f;
+        private InnEconomyCommandPacket _pendingStorySelection;
+        private float _pendingStorySelectionQueuedAt;
 
         public InnAndEconomySyncController(
             Harmony harmony,
@@ -87,6 +107,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(RestItemSlotBhv), "OnItemInput", postfix: nameof(PostGearMutationPostfix));
 
             // Key Decisions: Encounters, Lairs, Loot, Biome Selection, Relationships, Embark
+            MethodInfo genChoices = AccessTools.Method(typeof(StoryCalculation), "GenerateStoryChoices", Type.EmptyTypes);
+            if (genChoices != null)
+            {
+                harmony.Patch(genChoices, postfix: new HarmonyMethod(typeof(InnAndEconomySyncController), nameof(GenerateStoryChoicesPostfix)));
+            }
+            PatchIfFound(harmony, typeof(StoryStateMachine), "Update", prefix: nameof(StoryStateMachineUpdatePrefix));
             PatchIfFound(harmony, typeof(StoryChoiceButtonBhv), "OnChoiceSelected", prefix: nameof(StoryChoicePrefix));
             PatchIfFound(harmony, typeof(DungeonConfirmationDialogBhv), "OnConfirm", prefix: nameof(LairConfirmPrefix));
             PatchIfFound(harmony, typeof(DungeonConfirmationDialogBhv), "OnDecline", prefix: nameof(LairDeclinePrefix));
@@ -123,12 +149,70 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         public void OnModeChanged(GameModeType newMode)
         {
+            _pendingStoryChoices = null;
+            _storyChoicesAppliedForCurrentStory = false;
+            _guestWaitingStoryChoicesSince = -1f;
+            _pendingStorySelection = null;
+
             if (newMode == GameModeType.INN || newMode == GameModeType.EMBARK)
             {
                 if (_barrier.CurrentStage != BarrierStage.InnEmbark)
                 {
                     _barrier.BeginStage(BarrierStage.InnEmbark);
                 }
+            }
+        }
+
+        public void Tick()
+        {
+            if (!_net.IsPartnerConnected)
+            {
+                _pendingStorySelection = null;
+                _pendingStoryChoices = null;
+                return;
+            }
+
+            // Reset story sync flags once story finishes
+            if (_storyChoicesAppliedForCurrentStory && !IsStoryCurrentlyRunning())
+            {
+                _storyChoicesAppliedForCurrentStory = false;
+                _guestWaitingStoryChoicesSince = -1f;
+            }
+
+            // Retry deferred StoryChoiceSelect once Guest's StoryScreenBhv & StoryChoiceButtonBhv have spawned
+            if (_pendingStorySelection != null)
+            {
+                if (Time.unscaledTime - _pendingStorySelectionQueuedAt > 6.0f)
+                {
+                    _pendingStorySelection = null;
+                }
+                else if (TryApplyStoryChoiceSelectionNow(_pendingStorySelection.SlotIndex, _pendingStorySelection.ActorGuid))
+                {
+                    _pendingStorySelection = null;
+                }
+            }
+        }
+
+        public void OnStoryChoicesSyncReceived(StoryChoicesSyncPacket pkt)
+        {
+            if (!_net.IsGuest || pkt == null) return;
+            _pendingStoryChoices = pkt;
+            _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
+        }
+
+        private static bool IsStoryCurrentlyRunning()
+        {
+            try
+            {
+                Type storyBhvType = AccessTools.TypeByName("Assets.Code.Story.StoryBhv");
+                if (storyBhvType == null) return false;
+                object inst = UnityEngine.Object.FindObjectOfType(storyBhvType);
+                if (inst == null) return false;
+                return Traverse.Create(inst).Method("IsRunning").GetValue<bool>();
+            }
+            catch
+            {
+                return false;
             }
         }
 
@@ -503,31 +587,192 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private void ApplyStoryChoiceSelection(int buttonIndex, uint actorGuid)
         {
+            if (!TryApplyStoryChoiceSelectionNow(buttonIndex, actorGuid))
+            {
+                // Guest's Story screen hasn't spawned buttons yet (arrived slightly later than Host) -> queue & apply automatically!
+                _pendingStorySelection = new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.StoryChoiceSelect,
+                    SlotIndex = buttonIndex,
+                    ActorGuid = actorGuid
+                };
+                _pendingStorySelectionQueuedAt = Time.unscaledTime;
+                _log.LogInfo($"[InnSync] Выбор события (actorGuid={actorGuid}, idx={buttonIndex}) поставлен в очередь до открытия экрана у Гостя.");
+            }
+        }
+
+        private bool TryApplyStoryChoiceSelectionNow(int buttonIndex, uint actorGuid)
+        {
             var buttons = UnityEngine.Object.FindObjectsOfType<StoryChoiceButtonBhv>()
+                .Where(b => b != null && b.isActiveAndEnabled)
                 .OrderBy(b => b.transform.GetSiblingIndex())
                 .ToArray();
 
+            if (buttons.Length == 0) return false;
+
+            // Match by exact ActorGuid FIRST (immune to ordering differences!)
             StoryChoiceButtonBhv chosen = null;
-            if (buttonIndex >= 0 && buttonIndex < buttons.Length)
-            {
-                chosen = buttons[buttonIndex];
-            }
-            else if (actorGuid != 0)
+            if (actorGuid != 0)
             {
                 chosen = buttons.FirstOrDefault(b => Traverse.Create(b).Field("m_ActorGuid").GetValue<uint>() == actorGuid);
             }
+            if (chosen == null && buttonIndex >= 0 && buttonIndex < buttons.Length)
+            {
+                chosen = buttons[buttonIndex];
+            }
 
-            if (chosen != null)
+            if (chosen == null) return false;
+
+            _applyingRemote = true;
+            try
             {
                 uint chosenGuid = Traverse.Create(chosen).Field("m_ActorGuid").GetValue<uint>();
-                string storyType = Traverse.Create(chosen).Field("m_StoryType").GetValue()?.ToString() ?? string.Empty;
-                if (storyType.IndexOf("HeroStory", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                    storyType.IndexOf("Shrine", StringComparison.OrdinalIgnoreCase) >= 0)
+                StoryType storyType = Traverse.Create(chosen).Field("m_StoryType").GetValue<StoryType>();
+                string storyTypeStr = storyType?.ToString() ?? string.Empty;
+                if (storyTypeStr.IndexOf("HeroStory", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    storyTypeStr.IndexOf("Shrine", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
                     _combatAndShrine.BeginHeroShrineForActor(chosenGuid);
                 }
-                AccessTools.Method(typeof(StoryChoiceButtonBhv), "OnChoiceSelected")?.Invoke(chosen, null);
+
+                bool hoverable = Traverse.Create(chosen).Property("Hoverable").GetValue<bool>();
+                if (hoverable)
+                {
+                    AccessTools.Method(typeof(StoryChoiceButtonBhv), "OnChoiceSelected")?.Invoke(chosen, null);
+                }
+                else if (storyType != null && chosenGuid != 0)
+                {
+                    // Fallback: fire EventSelectStoryChoice directly so Guest NEVER gets stuck on an Assistance screen
+                    EventSelectStoryChoice.Trigger(storyType, chosenGuid);
+                }
+                return true;
             }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private static void GenerateStoryChoicesPostfix(StoryCalculation __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || !inst._net.IsHost || __instance == null) return;
+
+            try
+            {
+                var map = StoryChoicesMapRef(__instance);
+                if (map == null || map.Count == 0) return;
+
+                var guids = new List<uint>(map.Count);
+                var ids = new List<string>(map.Count);
+                foreach (var kv in map)
+                {
+                    if (kv.Value == null) continue;
+                    string defId = Traverse.Create(kv.Value).Field("m_Id").GetValue<string>();
+                    if (!string.IsNullOrEmpty(defId))
+                    {
+                        guids.Add(kv.Key);
+                        ids.Add(defId);
+                    }
+                }
+
+                byte[] rngBytes = Array.Empty<byte>();
+                try
+                {
+                    JObject rngObj = SoftJsonResyncService.CaptureRandomContainersJson();
+                    rngBytes = SaveArchiveBundler.CompressUtf8(rngObj.ToString(Newtonsoft.Json.Formatting.None));
+                }
+                catch
+                {
+                }
+
+                inst._net.SendReliable(PacketType.StoryChoicesSync, new StoryChoicesSyncPacket
+                {
+                    ActorGuids = guids.ToArray(),
+                    ChoiceIds = ids.ToArray(),
+                    RngBundleCompressed = rngBytes
+                }.Write);
+                inst._log.LogInfo($"[InnSync] Отправлены точные варианты события Хоста ({guids.Count} героев).");
+            }
+            catch (Exception ex)
+            {
+                inst._log.LogWarning($"[InnSync] Ошибка отправки StoryChoicesSync: {ex.Message}");
+            }
+        }
+
+        private static bool StoryStateMachineUpdatePrefix(StoryStateMachine __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || !inst._net.IsGuest || __instance == null) return true;
+
+            try
+            {
+                StoryState state = StorySmStateRef(__instance);
+                if (state == StoryState.START && !inst._storyChoicesAppliedForCurrentStory)
+                {
+                    if (inst._pendingStoryChoices != null)
+                    {
+                        ApplyHostStoryChoicesToCalc(StorySmCalcRef(__instance), inst._pendingStoryChoices, inst._log);
+                        inst._pendingStoryChoices = null;
+                        inst._storyChoicesAppliedForCurrentStory = true;
+                        inst._guestWaitingStoryChoicesSince = -1f;
+                        return true;
+                    }
+
+                    if (inst._guestWaitingStoryChoicesSince < 0f)
+                    {
+                        inst._guestWaitingStoryChoicesSince = Time.unscaledTime;
+                    }
+
+                    if (Time.unscaledTime - inst._guestWaitingStoryChoicesSince < 1.5f)
+                    {
+                        return false; // Wait briefly for Host's exact hero choices before entering StoryState.CHOOSE
+                    }
+
+                    inst._storyChoicesAppliedForCurrentStory = true;
+                    inst._guestWaitingStoryChoicesSince = -1f;
+                }
+            }
+            catch
+            {
+            }
+
+            return true;
+        }
+
+        private static void ApplyHostStoryChoicesToCalc(StoryCalculation calc, StoryChoicesSyncPacket pkt, ManualLogSource log)
+        {
+            if (calc == null || pkt == null) return;
+
+            if (pkt.RngBundleCompressed != null && pkt.RngBundleCompressed.Length > 0)
+            {
+                try
+                {
+                    string json = SaveArchiveBundler.DecompressUtf8(pkt.RngBundleCompressed);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        SoftJsonResyncService.ApplyRandomContainersJson(JObject.Parse(json));
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            var map = StoryChoicesMapRef(calc);
+            var lib = LibraryStoryChoice.LibraryStoryChoiceInstance;
+            if (map == null || lib == null || pkt.ActorGuids == null || pkt.ChoiceIds == null) return;
+
+            map.Clear();
+            int len = Math.Min(pkt.ActorGuids.Length, pkt.ChoiceIds.Length);
+            for (int i = 0; i < len; i++)
+            {
+                if (lib.TryGetLibraryElement(pkt.ChoiceIds[i], out StoryChoiceDefinition def) && def != null)
+                {
+                    map[pkt.ActorGuids[i]] = def;
+                }
+            }
+            log.LogInfo($"[InnSync] Применены точные варианты события Хоста ({map.Count} героев) до открытия UI выбора.");
         }
 
         private bool DispatchFirstWinsAction(InnEconomyCommandPacket pkt, bool isEconomyAction, bool isEmbarkAction)

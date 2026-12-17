@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Configuration = "Release",
     [string]$GameDir = "D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II"
 )
