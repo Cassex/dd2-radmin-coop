@@ -23,10 +23,15 @@ namespace Dd2RadminCoop.Plugin.UI
         public Dd2RadminCoopRuntime CorePlugin { get; }
         public bool IsMenuOpen => _menuOpen;
         public int SelectedTab => _selectedTab;
+        private bool CanAccessDeveloperMenu => CorePlugin != null && !CorePlugin.Net.IsGuest;
 
         private bool _menuOpen;
         private int _selectedTab;
         private Rect _windowRect = new Rect(40f, 40f, 600f, 560f);
+        private bool _hudCollapsed;
+        private Vector2 _hudPos = new Vector2(-1f, 12f);
+        private bool _hudDragging;
+        private Vector2 _hudDragOffset;
         private string _ipInput = "26.0.0.1";
         private string _portInput = "26952";
         private string _nameInput = "Игрок";
@@ -73,7 +78,7 @@ namespace Dd2RadminCoop.Plugin.UI
         public void RestoreMenuState(bool isOpen, int selectedTab)
         {
             _menuOpen = isOpen;
-            bool devEnabled = CorePlugin?.Settings?.DeveloperMode?.Value ?? false;
+            bool devEnabled = CanAccessDeveloperMenu && (CorePlugin?.Settings?.DeveloperMode?.Value ?? false);
             _selectedTab = (selectedTab == 2 && !devEnabled) ? 1 : Mathf.Clamp(selectedTab, 0, devEnabled ? 2 : 1);
         }
 
@@ -91,6 +96,8 @@ namespace Dd2RadminCoop.Plugin.UI
             _nameInput = settings.PlayerName.Value;
             _ipInput = settings.LastHostAddress.Value;
             _portInput = settings.GamePort.Value.ToString();
+            _hudCollapsed = settings.HudCollapsed.Value;
+            _hudPos = new Vector2(settings.HudPosX.Value, settings.HudPosY.Value);
             RefreshDetectedRadminIp();
         }
 
@@ -298,7 +305,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 TransportRole.ConnectedGuest => $"<color=#6ec6f7>ГОСТЬ</color> | у {net.PartnerName} ({net.PartnerPingMs} мс)",
                 _ => $"<color=#bbbbbb>Оффлайн</color> ({CorePlugin.Settings.MenuHotkey.Value} — кооп-меню)"
             };
-            _hudLineTitle = $"<b>DD2 Radmin Co-op</b> — {roleText}";
+            _hudLineTitle = $"<color=#888888>⋮⋮</color> <b>DD2 Co-op</b> — {roleText}";
 
             string transferStatus = CorePlugin.Checkpoints.LastTransferStatus;
             _hudLineStatus = (!string.IsNullOrEmpty(transferStatus) && net.Role != TransportRole.Offline)
@@ -361,9 +368,9 @@ namespace Dd2RadminCoop.Plugin.UI
         {
             var ev = Event.current;
             bool isRepaint = ev == null || ev.type == EventType.Repaint;
-            bool isMouse = ev != null && (ev.type == EventType.MouseDown || ev.type == EventType.MouseUp);
+            bool isMouse = ev != null && (ev.type == EventType.MouseDown || ev.type == EventType.MouseUp || ev.type == EventType.MouseDrag);
 
-            // Fixed-Rect HUD: skip Layout/Key/Move passes completely when no mouse click or repaint!
+            // Fixed-Rect HUD: skip Layout/Key/Move passes completely when no mouse interaction or repaint!
             if (!isRepaint && !isMouse) return;
 
             RefreshHudCacheIfNeeded();
@@ -374,32 +381,87 @@ namespace Dd2RadminCoop.Plugin.UI
             const float rowH = 21f;
             const float btnH = 24f;
             const float gap = 3f;
+            const float collapseBtnW = 22f;
+            const float collapseBtnH = 20f;
 
             float contentW = w - padX * 2f;
             float totalH = padY * 2f + rowH; // Title row
-            if (!string.IsNullOrEmpty(_hudLineStatus)) totalH += rowH + gap;
-            if (!string.IsNullOrEmpty(_hudLineMode)) totalH += rowH + gap;
-            if (!string.IsNullOrEmpty(_hudLineContext)) totalH += (_hudShowDriverBtn ? btnH : rowH) + gap;
-            if (!string.IsNullOrEmpty(_hudLinePartnerReady)) totalH += rowH + gap;
-            if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel)) totalH += btnH + gap;
-            if (_hudShowAfkLine) totalH += rowH + gap;
-            if (_hudShowSyncButtons) totalH += btnH + gap;
+            if (!_hudCollapsed)
+            {
+                if (!string.IsNullOrEmpty(_hudLineStatus)) totalH += rowH + gap;
+                if (!string.IsNullOrEmpty(_hudLineMode)) totalH += rowH + gap;
+                if (!string.IsNullOrEmpty(_hudLineContext)) totalH += (_hudShowDriverBtn ? btnH : rowH) + gap;
+                if (!string.IsNullOrEmpty(_hudLinePartnerReady)) totalH += rowH + gap;
+                if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel)) totalH += btnH + gap;
+                if (_hudShowAfkLine) totalH += rowH + gap;
+                if (_hudShowSyncButtons) totalH += btnH + gap;
+            }
 
-            float x = Screen.width - w - 14f;
-            float y = 12f;
+            if (_hudPos.x < 0f)
+            {
+                _hudPos.x = Screen.width - w - 14f;
+                _hudPos.y = 12f;
+            }
+
+            _hudPos.x = Mathf.Clamp(_hudPos.x, 4f, Mathf.Max(4f, Screen.width - w - 4f));
+            _hudPos.y = Mathf.Clamp(_hudPos.y, 4f, Mathf.Max(4f, Screen.height - totalH - 4f));
+
+            float x = _hudPos.x;
+            float y = _hudPos.y;
+            float curX = x + padX;
+            float curY = y + padY;
+
+            Rect collapseRect = new Rect(x + w - padX - collapseBtnW, curY - 1f, collapseBtnW, collapseBtnH);
+            Rect dragRect = new Rect(x, y, w - padX - collapseBtnW - 4f, padY * 2f + rowH);
+
+            if (ev != null)
+            {
+                if (ev.type == EventType.MouseDown && ev.button == 0 && dragRect.Contains(ev.mousePosition))
+                {
+                    _hudDragging = true;
+                    _hudDragOffset = ev.mousePosition - _hudPos;
+                    ev.Use();
+                }
+                else if (ev.type == EventType.MouseDrag && _hudDragging)
+                {
+                    _hudPos = ev.mousePosition - _hudDragOffset;
+                    _hudPos.x = Mathf.Clamp(_hudPos.x, 4f, Mathf.Max(4f, Screen.width - w - 4f));
+                    _hudPos.y = Mathf.Clamp(_hudPos.y, 4f, Mathf.Max(4f, Screen.height - totalH - 4f));
+                    x = _hudPos.x;
+                    y = _hudPos.y;
+                    curX = x + padX;
+                    curY = y + padY;
+                    collapseRect = new Rect(x + w - padX - collapseBtnW, curY - 1f, collapseBtnW, collapseBtnH);
+                    ev.Use();
+                }
+                else if (ev.type == EventType.MouseUp && _hudDragging)
+                {
+                    _hudDragging = false;
+                    CorePlugin.Settings.HudPosX.Value = _hudPos.x;
+                    CorePlugin.Settings.HudPosY.Value = _hudPos.y;
+                    ev.Use();
+                }
+            }
 
             if (isRepaint)
             {
                 GUI.Box(new Rect(x, y, w, totalH), GUIContent.none, _hudBoxStyle);
             }
 
-            float curX = x + padX;
-            float curY = y + padY;
-
             if (isRepaint)
             {
-                GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineTitle, _hudSmallLabelStyle);
+                GUI.Label(new Rect(curX, curY, contentW - collapseBtnW - 4f, rowH), _hudLineTitle, _hudSmallLabelStyle);
             }
+
+            if (GUI.Button(collapseRect, _hudCollapsed ? "+" : "−"))
+            {
+                _hudCollapsed = !_hudCollapsed;
+                CorePlugin.Settings.HudCollapsed.Value = _hudCollapsed;
+                return;
+            }
+
+            if (_hudCollapsed) return;
+
             curY += rowH + gap;
 
             if (!string.IsNullOrEmpty(_hudLineStatus))
@@ -489,7 +551,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void DrawMainMenuWindow(int windowId)
         {
-            bool devEnabled = CorePlugin.Settings.DeveloperMode.Value;
+            bool devEnabled = CanAccessDeveloperMenu && CorePlugin.Settings.DeveloperMode.Value;
             if (!devEnabled && _selectedTab == 2)
             {
                 _selectedTab = 1;
@@ -693,21 +755,24 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             bool showHud = GUILayout.Toggle(CorePlugin.Settings.ShowHudOverlay.Value,
-                " Показывать компактный HUD-оверлей в углу экрана");
+                " Показывать компактный HUD-оверлей (можно двигать за заголовок и сворачивать)");
             if (showHud != CorePlugin.Settings.ShowHudOverlay.Value)
             {
                 CorePlugin.Settings.ShowHudOverlay.Value = showHud;
             }
 
-            bool devMode = GUILayout.Toggle(CorePlugin.Settings.DeveloperMode.Value,
-                " Режим разработчика (открывает вкладку «3. Разработчик» в F8 и подробный diag-лог)");
-            if (devMode != CorePlugin.Settings.DeveloperMode.Value)
+            if (CanAccessDeveloperMenu)
             {
-                CorePlugin.Settings.DeveloperMode.Value = devMode;
-                CoopDiagLog.SetEnabled(devMode);
-                if (!devMode && _selectedTab == 2)
+                bool devMode = GUILayout.Toggle(CorePlugin.Settings.DeveloperMode.Value,
+                    " Режим разработчика (открывает вкладку «3. Разработчик» в F8 и подробный diag-лог)");
+                if (devMode != CorePlugin.Settings.DeveloperMode.Value)
                 {
-                    _selectedTab = 1;
+                    CorePlugin.Settings.DeveloperMode.Value = devMode;
+                    CoopDiagLog.SetEnabled(devMode);
+                    if (!devMode && _selectedTab == 2)
+                    {
+                        _selectedTab = 1;
+                    }
                 }
             }
             GUILayout.EndScrollView();
@@ -715,6 +780,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void DrawDeveloperTab()
         {
+            if (!CanAccessDeveloperMenu) return;
             var net = CorePlugin.Net;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
 

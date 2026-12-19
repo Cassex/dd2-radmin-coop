@@ -698,6 +698,16 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             var inst = Instance;
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || newActorGuid == 0) return true;
 
+            // When opening Mastery Trainer / Hospital itself, DD2 auto-fires PartyBrowserBhv.OnBrowse for the initial hero
+            // while the parent InnSubScreen barrier is still active — let it run locally instead of dropping it!
+            if (inst._coordinator.IsBarrierActive
+                && inst._coordinator.LastCommittedPacket != null
+                && inst._coordinator.LastCommittedPacket.Scope != TabSwitchScope.TrainerHero
+                && inst._coordinator.LastCommittedPacket.Scope != TabSwitchScope.HospitalHero)
+            {
+                return true;
+            }
+
             var trainer = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
             if (trainer != null && trainer.isActiveAndEnabled && trainer.gameObject.activeInHierarchy)
             {
@@ -806,6 +816,8 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            var gm = Singleton<GameModeMgr>.Instance;
+            if ((gm != null && gm.IsChangingState()) || inst._coordinator.IsBarrierActive) return;
             CoopDiagLog.Write("TAB_CLOSE_HOOK", "CharacterSheetUiBhv.OnScreenCloseStart()");
             inst.InitiateLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonCharacterSheet", -1, 0u);
         }
@@ -814,6 +826,8 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            var gm = Singleton<GameModeMgr>.Instance;
+            if ((gm != null && gm.IsChangingState()) || inst._coordinator.IsBarrierActive) return;
             CoopDiagLog.Write("TAB_CLOSE_HOOK", "InventoryUiBhv.OnScreenCloseStart()");
             inst.InitiateLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonPlayerInventory", 0, 0u);
         }

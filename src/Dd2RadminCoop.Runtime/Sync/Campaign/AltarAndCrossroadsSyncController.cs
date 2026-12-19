@@ -96,6 +96,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(ConfirmRosterSelectionPrefix));
             TryPatch(harmony, typeof(EventHeroSelectPathChange), "Trigger",
                 prefix: nameof(HeroPathChangePrefix));
+            TryPatch(harmony, typeof(CharacterSheetSkillButtonBhv), "OnClick",
+                prefix: nameof(CharacterSheetSkillButtonOnClickPrefix));
+            TryPatch(harmony, typeof(LoadoutSelectBhv), "OnClickSubmit",
+                prefix: nameof(LoadoutSelectSubmitPrefix));
             TryPatch(harmony, typeof(EventActorChangeSkillEquipped), "Trigger",
                 prefix: nameof(ChangeSkillEquippedPrefix));
             TryPatch(harmony, typeof(EventSelectBoss), "Trigger",
@@ -231,6 +235,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         {
                             EventActorChangeSkillEquipped.Trigger(pkt.ActorGuid, pkt.StringArg1, pkt.BoolArg, refreshStats: true);
                         }
+
+                        RefreshOpenSkillButtonsUi();
                         CoopDiagLog.Write("SKILL_EQUIP_APPLY", $"actor={pkt.ActorGuid} skill={pkt.StringArg1} equipped={pkt.BoolArg} foundActor={actor != null}");
                         break;
                     }
@@ -1112,23 +1118,101 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
+        private void EnsureOwnershipLoadedForMode(GameModeType mode)
+        {
+            if (mode == GameModeType.HERO_SELECT)
+            {
+                CaptureCurrentCrossroadsOwnership();
+                return;
+            }
+
+            if (_ownership.Map.Count == 0)
+            {
+                var partyGuids = SoftJsonResyncService.GetPartyActors().Select(a => a.ActorGuid).ToArray();
+                if (partyGuids.Length > 0)
+                {
+                    _ownership.AssignFromPartyOrder(partyGuids, _getRules());
+                }
+            }
+        }
+
+        private static void RefreshOpenSkillButtonsUi()
+        {
+            try
+            {
+                foreach (var sel in UnityEngine.Object.FindObjectsOfType<SkillSelectionBhv>())
+                {
+                    if (sel == null || !sel.isActiveAndEnabled) continue;
+                    try { sel.RefreshButtons(); } catch { }
+                }
+
+                foreach (var btn in UnityEngine.Object.FindObjectsOfType<CharacterSheetSkillButtonBhv>())
+                {
+                    if (btn == null || !btn.isActiveAndEnabled) continue;
+                    try { btn.Refresh(); } catch { }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static bool CharacterSheetSkillButtonOnClickPrefix(CharacterSheetSkillButtonBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected || __instance == null)
+            {
+                return true;
+            }
+
+            ActorInstance actor = Traverse.Create(__instance).Property("ActorInstance").GetValue<ActorInstance>();
+            if (actor == null || actor.ActorGuid == 0) return true;
+
+            uint actorGuid = actor.ActorGuid;
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            inst.EnsureOwnershipLoadedForMode(mode);
+
+            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            {
+                inst._pushToast("Навыки этого героя выбирает его владелец!");
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool LoadoutSelectSubmitPrefix(LoadoutSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            var actor = Traverse.Create(__instance).Field("m_actorInstance").GetValue<ActorInstance>();
+            if (actor == null || actor.ActorGuid == 0) return true;
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            inst.EnsureOwnershipLoadedForMode(mode);
+
+            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actor.ActorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            {
+                inst._pushToast("Наборы навыков этого героя меняет его владелец!");
+                return false;
+            }
+
+            return true;
+        }
+
         private static bool ChangeSkillEquippedPrefix(uint actorGuid, string skillId, bool isEquipped)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return true;
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-            if (mode == GameModeType.HERO_SELECT)
-            {
-                inst.CaptureCurrentCrossroadsOwnership();
-            }
+            inst.EnsureOwnershipLoadedForMode(mode);
 
-            // In DRIVING or INN or FullSyncMode, allow skill equip changes to sync smoothly; on Crossroads enforce slot ownership
-            if (mode == GameModeType.HERO_SELECT && actorGuid != 0 &&
-                !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            // Only broadcast skill changes for heroes controlled by the local player (prevents internal init noise from overwriting partner's heroes)
+            if (actorGuid != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
             {
-                inst._pushToast("Навыки этого героя на Перекрёстке выбирает его владелец!");
-                return false;
+                return true;
             }
 
             CoopDiagLog.Write("SKILL_EQUIP_OUT", $"mode={mode} actor={actorGuid} skill={skillId} equipped={isEquipped}");

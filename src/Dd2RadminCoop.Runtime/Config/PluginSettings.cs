@@ -14,6 +14,9 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<KeyCode> MenuHotkey { get; }
         public ConfigEntry<KeyCode> PassWheelHotkey { get; }
         public ConfigEntry<bool> ShowHudOverlay { get; }
+        public ConfigEntry<bool> HudCollapsed { get; }
+        public ConfigEntry<float> HudPosX { get; }
+        public ConfigEntry<float> HudPosY { get; }
         public ConfigEntry<bool> ShowPartnerCursor { get; }
         public ConfigEntry<int> DisconnectTimeoutMs { get; }
 
@@ -44,6 +47,12 @@ namespace Dd2RadminCoop.Plugin.Config
                 "Быстрая клавиша передачи или возврата управления дилижансом.");
             ShowHudOverlay = config.Bind("Интерфейс", "ПоказыватьHUD", true,
                 "Отображать компактную панель пинга, режима, водителя и статуса.");
+            HudCollapsed = config.Bind("Интерфейс", "СвернутьHUD", false,
+                "Свернуто ли мини-меню HUD в компактную строку.");
+            HudPosX = config.Bind("Интерфейс", "ПозицияHUD_X", -1f,
+                "Позиция мини-меню HUD по горизонтали (-1 = правый верхний угол по умолчанию).");
+            HudPosY = config.Bind("Интерфейс", "ПозицияHUD_Y", 12f,
+                "Позиция мини-меню HUD по вертикали.");
             ShowPartnerCursor = config.Bind("Интерфейс", "ПоказыватьУказательНапарника", true,
                 "Отображать курсор напарника и иконку его открытой вкладки на экране.");
             DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,

@@ -4,12 +4,18 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 using Assets.Code.Actor;
+using Assets.Code.Actor.Events;
+using Assets.Code.Affinity;
 using Assets.Code.Combat;
+using Assets.Code.Data;
 using Assets.Code.Game;
 using Assets.Code.Item;
+using Assets.Code.Item.Events;
 using Assets.Code.Math;
+using Assets.Code.Memory;
 using Assets.Code.Roster;
 using Assets.Code.Run;
+using Assets.Code.Trinket;
 using Assets.Code.UI;
 using Assets.Code.UI.Items;
 using Assets.Code.UI.Managers;
@@ -40,11 +46,41 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static readonly AccessTools.FieldRef<GameTypeMgr, RunValues> RunValuesRef =
             AccessTools.FieldRefAccess<GameTypeMgr, RunValues>("m_RunValues");
 
+        private static readonly AccessTools.FieldRef<GameTypeMgr, AffinityManager> AffinityMgrRef =
+            AccessTools.FieldRefAccess<GameTypeMgr, AffinityManager>("m_AffinityManager");
+
         private static readonly AccessTools.FieldRef<CombatBhv, Battle> CombatBattleRef =
             AccessTools.FieldRefAccess<CombatBhv, Battle>("m_Battle");
 
         private static readonly AccessTools.FieldRef<Battle, BattleTeams> BattleTeamsRef =
             AccessTools.FieldRefAccess<Battle, BattleTeams>("m_BattleTeams");
+
+        private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory> CoachGeneralSlotsRef =
+            AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory>("m_generalSlots");
+
+        private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory> CoachTrophySlotsRef =
+            AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory>("m_trophySlots");
+
+        private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory> CoachPetSlotsRef =
+            AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory>("m_petSlots");
+
+        private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory> CoachFlameSlotsRef =
+            AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory>("m_flameSlots");
+
+        private static readonly AccessTools.FieldRef<ActorInstance, TrinketItemInventory> ActorTrinketInvRef =
+            AccessTools.FieldRefAccess<ActorInstance, TrinketItemInventory>("m_TrinketInventory");
+
+        private static readonly AccessTools.FieldRef<ActorInstance, MemoryItemInventory> ActorMemoryInvRef =
+            AccessTools.FieldRefAccess<ActorInstance, MemoryItemInventory>("m_MemoryInventory");
+
+        private static readonly AccessTools.FieldRef<TrinketItemInventory, DataContainer> TrinketSetDataContainerRef =
+            AccessTools.FieldRefAccess<TrinketItemInventory, DataContainer>("m_TrinketSetDataContainer");
+
+        private static readonly AccessTools.FieldRef<ActorInstance, float> ActorHpFieldRef =
+            AccessTools.FieldRefAccess<ActorInstance, float>("m_Hp");
+
+        private static readonly AccessTools.FieldRef<ActorInstance, float> ActorPrevHpMaxFieldRef =
+            AccessTools.FieldRefAccess<ActorInstance, float>("m_PreviousHpMax");
 
         private static readonly PropertyInfo SavedRcProp = AccessTools.Property(typeof(RandomContainer), "s_Saved");
         private static readonly FieldInfo SavedRcField = AccessTools.Field(typeof(RandomContainer), "s_SavedInstance");
@@ -62,14 +98,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             AccessTools.Field(typeof(UnityEngine.Random.State), "s3")
         };
 
-        private static readonly string[] TrackedRunValueKeys = { "gold", "relics", "baubles", "mastery", "torch" };
-        private static readonly PropertyInfo ItemIdProp = AccessTools.Property(typeof(ItemInstance), "ItemId");
-        private static readonly FieldInfo ItemIdField = AccessTools.Field(typeof(ItemInstance), "m_ItemId");
-        private static readonly PropertyInfo ItemQtyProp = AccessTools.Property(typeof(ItemInstance), "Quantity");
+        private static readonly string[] TrackedRunValueKeys =
+        {
+            "torch",
+            "hero_upgrade_points",
+            "stage_coach_wheels",
+            "stage_coach_armor",
+            "doom",
+            "escalation"
+        };
 
         private static readonly MethodInfo InvUiPopulateSlotsMethod = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
         private static readonly MethodInfo CharSheetPopulateMethod = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
         private static readonly MethodInfo StageCoachRefreshMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
+        private static readonly MethodInfo StageCoachRefreshStatsMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "RefreshStats");
+        private static readonly MethodInfo StageCoachUiStatsUpdateMethod = AccessTools.Method(typeof(StageCoachUiStatsBhv), "UpdateStats");
+        private static readonly MethodInfo TrainerUpdatePointsMethod = AccessTools.Method(typeof(InnUpgradeSkillsBhv), "UpdateSkillPointLabel");
         private static readonly MethodInfo CurrencyRefreshMethod = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
 
         private readonly CoopNetworkTransport _net;
@@ -137,6 +181,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             {
                                 sb.Append(":dot=").Append(StateHasher.ComputeHex(aj["DotContainer"].ToString(Newtonsoft.Json.Formatting.None)));
                             }
+                            if (aj["BuffContainer"] != null)
+                            {
+                                sb.Append(":buf=").Append(StateHasher.ComputeHex(aj["BuffContainer"].ToString(Newtonsoft.Json.Formatting.None)));
+                            }
                         }
                     }
                     catch
@@ -157,6 +205,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     {
                         sb.Append("|bag=");
                         AppendInventorySummary(sb, inv);
+                    }
+
+                    var rv = gt != null ? RunValuesRef(gt) : null;
+                    if (rv != null)
+                    {
+                        if (rv.GetIsValueTypeActive(RunValueType.STAGE_COACH_WHEELS))
+                            sb.Append("|wh=").Append(Math.Round(rv.GetValue(RunValueType.STAGE_COACH_WHEELS), 1));
+                        if (rv.GetIsValueTypeActive(RunValueType.STAGE_COACH_ARMOR))
+                            sb.Append("|ar=").Append(Math.Round(rv.GetValue(RunValueType.STAGE_COACH_ARMOR), 1));
+                        if (rv.GetIsValueTypeActive(RunValueType.HERO_UPGRADE_POINTS))
+                            sb.Append("|mp=").Append(Math.Round(rv.GetValue(RunValueType.HERO_UPGRADE_POINTS), 1));
                     }
                 }
                 catch
@@ -279,6 +338,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             }
                             root["runValues"] = valuesObj;
                         }
+
+                        var affinityMgr = AffinityMgrRef(gt);
+                        if (affinityMgr != null)
+                        {
+                            JToken affJson = affinityMgr.SaveToJson();
+                            if (affJson != null) root["affinityManager"] = affJson;
+                        }
                     }
                 }
 
@@ -341,6 +407,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
 
                 var updatedActors = new List<ActorInstance>();
+                var loadedHpByActor = new Dictionary<ActorInstance, float>();
                 var actorsByGuid = new Dictionary<uint, ActorInstance>();
                 foreach (var a in GetAllSyncableActors())
                 {
@@ -371,6 +438,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         if (actorsByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
                         {
                             actor.LoadFromJson(actorData);
+                            RebuildActorItemDataContainers(actor);
+                            loadedHpByActor[actor] = ActorHpFieldRef(actor);
                             updatedActors.Add(actor);
                         }
                     }
@@ -393,7 +462,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (root["stageCoach"] is JObject coachObj)
                     {
                         var coach = StageCoachRef(gt);
-                        coach?.LoadFromJson(coachObj);
+                        if (coach != null)
+                        {
+                            // CRITICAL: StageCoach.LoadFromJson calls DataItemInventory.PostLoadFromJson() on all 4 slot inventories,
+                            // which blindly calls m_DataContainer.AddChild() WITHOUT clearing existing children first.
+                            // Clearing them here prevents equipped Pets/Trophies/Flames/Stagecoach items from stacking Max HP & stats on every resync!
+                            ClearStageCoachSlotDataContainers(coach);
+                            coach.LoadFromJson(coachObj);
+                        }
                     }
 
                     if (!isPeerGearPatch && root["runValues"] is JObject rvObj)
@@ -417,14 +493,40 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             }
                         }
                     }
+
+                    if (!isPeerGearPatch && root["affinityManager"] is JObject affObj)
+                    {
+                        var affinityMgr = AffinityMgrRef(gt);
+                        if (affinityMgr != null)
+                        {
+                            try
+                            {
+                                affinityMgr.LoadFromJson(affObj);
+                            }
+                            catch (Exception ex)
+                            {
+                                _log.LogWarning($"[SoftResync] Предупреждение при синхронизации отношений: {ex.Message}");
+                            }
+                        }
+                    }
                 }
 
                 if (!isPeerGearPatch && root["rngBundle"] is JObject rngBundleObj)
                 {
-                    ApplyRandomContainersJson(rngBundleObj);
+                    bool isCombatDigestPatch = !string.IsNullOrEmpty(packet.ContextTag)
+                        && packet.ContextTag.StartsWith("combat-", StringComparison.Ordinal);
+                    bool unsafeMidTurnOverwrite = isCombatDigestPatch
+                        && CombatBhv.HasInstance(false)
+                        && CombatBhv.Instance != null
+                        && CombatBhv.Instance.CurrentBattleState != BattleState.IN_TURN_SELECT;
+
+                    if (!unsafeMidTurnOverwrite)
+                    {
+                        ApplyRandomContainersJson(rngBundleObj);
+                    }
                 }
 
-                RefreshAllOpenInventoryAndHeroUis(updatedActors, updatedInv);
+                RefreshAllOpenInventoryAndHeroUis(updatedActors, loadedHpByActor, updatedInv);
 
                 SoftResyncsApplied++;
                 _log.LogInfo($"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied}).");
@@ -439,7 +541,57 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
         }
 
-        private static void RefreshAllOpenInventoryAndHeroUis(List<ActorInstance> updatedActors, ItemInventory updatedInv)
+        private static void ClearStageCoachSlotDataContainers(Assets.Code.Game.StageCoach.StageCoach coach)
+        {
+            try
+            {
+                CoachGeneralSlotsRef(coach)?.GetDataContainerRef()?.Clear();
+                CoachTrophySlotsRef(coach)?.GetDataContainerRef()?.Clear();
+                CoachPetSlotsRef(coach)?.GetDataContainerRef()?.Clear();
+                CoachFlameSlotsRef(coach)?.GetDataContainerRef()?.Clear();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RebuildActorItemDataContainers(ActorInstance actor)
+        {
+            if (actor == null) return;
+            try
+            {
+                var trinketInv = ActorTrinketInvRef(actor);
+                if (trinketInv != null)
+                {
+                    DataContainer dc = trinketInv.GetDataContainerRef();
+                    DataContainer setDc = TrinketSetDataContainerRef(trinketInv);
+                    if (dc != null)
+                    {
+                        dc.Clear();
+                        if (setDc != null)
+                        {
+                            dc.AddChild(setDc);
+                        }
+                    }
+                    trinketInv.PostLoadFromJson();
+                }
+
+                var memoryInv = ActorMemoryInvRef(actor);
+                if (memoryInv != null)
+                {
+                    memoryInv.GetDataContainerRef()?.Clear();
+                    memoryInv.PostLoadFromJson();
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RefreshAllOpenInventoryAndHeroUis(
+            List<ActorInstance> updatedActors,
+            Dictionary<ActorInstance, float> loadedHpByActor,
+            ItemInventory updatedInv)
         {
             try
             {
@@ -447,9 +599,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     for (int i = 0; i < updatedActors.Count; i++)
                     {
+                        var actor = updatedActors[i];
+                        if (actor == null) continue;
                         try
                         {
-                            updatedActors[i]?.RefreshStats();
+                            actor.RefreshStats();
+                            // Preserve exact HP loaded from JSON: m_PreviousHpMax is [DontSerializeToJsonAttribute],
+                            // so RefreshStats() could otherwise scale m_Hp when food/trinket/coach Max HP changed.
+                            if (loadedHpByActor != null && loadedHpByActor.TryGetValue(actor, out float loadedHp))
+                            {
+                                float maxHp = actor.CurrentHpMax;
+                                float targetHp = UnityEngine.Mathf.Clamp(loadedHp, 0f, maxHp);
+                                bool hpChanged = UnityEngine.Mathf.Abs(ActorHpFieldRef(actor) - targetHp) > 0.01f;
+                                ActorHpFieldRef(actor) = targetHp;
+                                ActorPrevHpMaxFieldRef(actor) = maxHp;
+                                if (hpChanged)
+                                {
+                                    EventActorStatsRefreshed.Trigger(actor.ActorGuid);
+                                }
+                            }
                         }
                         catch
                         {
@@ -531,12 +699,31 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                if (StageCoachRefreshMethod != null)
+                if (StageCoachRefreshMethod != null || StageCoachRefreshStatsMethod != null)
                 {
                     foreach (var scUi in UnityEngine.Object.FindObjectsOfType<StageCoachConfigUiBhv>())
                     {
                         if (scUi == null || !scUi.isActiveAndEnabled) continue;
-                        try { StageCoachRefreshMethod.Invoke(scUi, null); } catch { }
+                        try { StageCoachRefreshMethod?.Invoke(scUi, null); } catch { }
+                        try { StageCoachRefreshStatsMethod?.Invoke(scUi, null); } catch { }
+                    }
+                }
+
+                if (StageCoachUiStatsUpdateMethod != null)
+                {
+                    foreach (var statsUi in UnityEngine.Object.FindObjectsOfType<StageCoachUiStatsBhv>())
+                    {
+                        if (statsUi == null || !statsUi.isActiveAndEnabled) continue;
+                        try { StageCoachUiStatsUpdateMethod.Invoke(statsUi, null); } catch { }
+                    }
+                }
+
+                if (TrainerUpdatePointsMethod != null)
+                {
+                    foreach (var trainer in UnityEngine.Object.FindObjectsOfType<InnUpgradeSkillsBhv>())
+                    {
+                        if (trainer == null || !trainer.isActiveAndEnabled) continue;
+                        try { TrainerUpdatePointsMethod.Invoke(trainer, null); } catch { }
                     }
                 }
 
@@ -548,6 +735,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         try { CurrencyRefreshMethod.Invoke(cur, null); } catch { }
                     }
                 }
+
+                try { EventUpdatePlayerCurrency.Trigger(); } catch { }
             }
             catch
             {
@@ -710,10 +899,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             foreach (var item in inv.GetItems())
             {
                 if (item == null) continue;
-                string id = (ItemIdProp?.GetValue(item) as string)
-                            ?? (ItemIdField?.GetValue(item) as string)
-                            ?? item.ToString();
-                int qty = ItemQtyProp != null ? (int)ItemQtyProp.GetValue(item) : 0;
+                int qty = item.GetQty();
+                if (qty <= 0) continue;
+                string id = item.GetItemDefinition()?.m_id ?? item.ToString();
                 sb.Append(';').Append(id).Append('x').Append(qty);
             }
         }

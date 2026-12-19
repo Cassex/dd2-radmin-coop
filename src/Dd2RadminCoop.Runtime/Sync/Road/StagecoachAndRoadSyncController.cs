@@ -7,6 +7,7 @@ using Assets.Code.Game;
 using Assets.Code.Game.Physics;
 using Assets.Code.Game.StageCoach;
 using Assets.Code.Map.Events;
+using Assets.Code.Map.Generation.Row;
 using Assets.Code.Map.RoadEvents;
 using Assets.Code.UI;
 using Assets.Code.UI.Banter;
@@ -64,6 +65,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
 
+        private const string IntersectionSyntheticId = "__INTERSECTION__";
+
+        private static readonly AccessTools.FieldRef<TriggerIntersectionBhv, IntersectionState> IntersectionCurrentStateRef =
+            AccessTools.FieldRefAccess<TriggerIntersectionBhv, IntersectionState>("m_CurrentState");
+
+        private static readonly AccessTools.FieldRef<TriggerIntersectionBhv, List<RoadIndicatorUIBhv>> IntersectionPreviewIconsRef =
+            AccessTools.FieldRefAccess<TriggerIntersectionBhv, List<RoadIndicatorUIBhv>>("m_PreviewIcons");
+
+        private static readonly MethodInfo RoadIndicatorOnClickMethod =
+            AccessTools.Method(typeof(RoadIndicatorUIBhv), "OnClick");
+
         private static readonly MethodInfo RunInteractionSequenceMethod =
             AccessTools.Method(typeof(RoadEventBhv), "RunInteractionSequence");
 
@@ -77,6 +89,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private float _nextDrivingSimScanTime;
         private StageCoachVehicleControlBhv _cachedVehicle;
         private float _nextVehicleScanTime;
+
+        private readonly HashSet<int> _intersectionEventIds = new HashSet<int>();
+        private readonly HashSet<int> _nonIntersectionEventIds = new HashSet<int>();
+        private int? _pendingForkOptionIndex;
+        private float _pendingForkOptionQueuedAt;
 
         private bool _applyingForkDecision;
         private bool _applyingPartyOrder;
@@ -122,7 +139,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             PatchIfFound(harmony, typeof(StageCoachVehicleControlBhv), "get_IsPlayerInputEnabled",
                 postfix: nameof(IsPlayerInputEnabledPostfix));
             PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "OnClick", prefix: nameof(RoadIndicatorClickPrefix));
-            PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "HandleInputSelection", prefix: nameof(RoadIndicatorInputPrefix));
             PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
@@ -216,9 +232,72 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             _targetCoachState = pkt;
         }
 
+        private bool IsIntersectionRoadEvent(RoadEventBhv ev)
+        {
+            if (ev == null) return false;
+            int id = ev.GetInstanceID();
+            if (_intersectionEventIds.Contains(id)) return true;
+            if (_nonIntersectionEventIds.Contains(id)) return false;
+
+            bool isIntersection = ev.GetComponentInChildren<TriggerIntersectionBhv>(true) != null;
+            if (isIntersection) _intersectionEventIds.Add(id);
+            else _nonIntersectionEventIds.Add(id);
+            return isIntersection;
+        }
+
+        public void BroadcastActiveIntersectionIfAny()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+
+            try
+            {
+                foreach (var trig in UnityEngine.Object.FindObjectsOfType<TriggerIntersectionBhv>())
+                {
+                    if (trig == null) continue;
+                    IntersectionState state = IntersectionCurrentStateRef(trig);
+                    bool stateActive = state == IntersectionState.ENTER
+                        || state == IntersectionState.SLOW_DOWN
+                        || state == IntersectionState.CHOICE_SELECTED;
+
+                    bool anyIconActive = false;
+                    var icons = IntersectionPreviewIconsRef(trig);
+                    if (icons != null)
+                    {
+                        for (int i = 0; i < icons.Count; i++)
+                        {
+                            if (icons[i] != null && icons[i].gameObject.activeInHierarchy)
+                            {
+                                anyIconActive = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!stateActive && !anyIconActive) continue;
+
+                    var parentEv = trig.GetComponentInParent<RoadEventBhv>();
+                    Vector3 pos = parentEv != null ? parentEv.transform.position : trig.transform.position;
+                    _net.SendReliable(PacketType.RoadEventTriggered, w =>
+                    {
+                        w.Put(IntersectionSyntheticId);
+                        w.Put(pos.x);
+                        w.Put(pos.z);
+                    });
+                    _log.LogInfo($"[RoadSync] Отправлена синхронизация активной развилки Гостю (state={state}, pos={pos.x:F1},{pos.z:F1}).");
+                    return;
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Ошибка BroadcastActiveIntersectionIfAny: {ex.Message}");
+            }
+        }
+
         public void OnRoadEventPacketReceived(string roadEventId, float posX, float posZ)
         {
-            if (IsLocalPlayerDriver || string.IsNullOrEmpty(roadEventId)) return;
+            if (string.IsNullOrEmpty(roadEventId)) return;
+            bool isIntersection = string.Equals(roadEventId, IntersectionSyntheticId, StringComparison.Ordinal);
+            if (!isIntersection && IsLocalPlayerDriver) return;
 
             try
             {
@@ -228,7 +307,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
                 foreach (var ev in UnityEngine.Object.FindObjectsOfType<RoadEventBhv>())
                 {
-                    if (ev == null || !string.Equals(ev.RoadEventId, roadEventId, StringComparison.Ordinal)) continue;
+                    if (ev == null) continue;
+                    if (isIntersection)
+                    {
+                        if (!IsIntersectionRoadEvent(ev)) continue;
+                    }
+                    else
+                    {
+                        if (!string.Equals(ev.RoadEventId, roadEventId, StringComparison.Ordinal)) continue;
+                    }
+
                     float d = Vector2.Distance(new Vector2(ev.transform.position.x, ev.transform.position.z), new Vector2(refPos.x, refPos.z));
                     if (d < bestDist)
                     {
@@ -237,12 +325,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
                 }
 
-                if (best != null && RunInteractionSequenceMethod != null)
+                if (best == null || (isIntersection && bestDist > 30f)) return;
+
+                if (best.GetTriggerState() == TriggerState.None && RunInteractionSequenceMethod != null)
                 {
                     _forcingRoadEvent = true;
                     try
                     {
                         Collider col = FirstColliderRef(best);
+                        if (col == null && _cachedVehicle != null)
+                        {
+                            col = _cachedVehicle.GetComponentInChildren<Collider>();
+                        }
                         var routine = RunInteractionSequenceMethod.Invoke(best, new object[] { col }) as System.Collections.IEnumerator;
                         if (routine != null)
                         {
@@ -252,6 +346,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     finally
                     {
                         _forcingRoadEvent = false;
+                    }
+                }
+                else if (isIntersection)
+                {
+                    // Fallback for checkpoint load: if RoadEventBhv state isn't None but preview icons never showed, trigger Execute() directly
+                    var trig = best.GetComponentInChildren<TriggerIntersectionBhv>(true);
+                    if (trig != null)
+                    {
+                        var icons = IntersectionPreviewIconsRef(trig);
+                        bool anyIconActive = false;
+                        if (icons != null)
+                        {
+                            for (int i = 0; i < icons.Count; i++)
+                            {
+                                if (icons[i] != null && icons[i].gameObject.activeInHierarchy)
+                                {
+                                    anyIconActive = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        IntersectionState st = IntersectionCurrentStateRef(trig);
+                        if (!anyIconActive && st != IntersectionState.EXIT && st != IntersectionState.CHOICE_RESULT)
+                        {
+                            trig.Execute();
+                        }
                     }
                 }
             }
@@ -269,16 +390,32 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 _lastAppliedCoachSeq = 0;
                 _cachedVehicle = null;
                 _cachedDrivingSim = null;
+                _intersectionEventIds.Clear();
+                _nonIntersectionEventIds.Clear();
+                _pendingForkOptionIndex = null;
                 return;
             }
 
             if (!_net.IsPartnerConnected)
             {
                 RestoreLocalDrivingIfBlocked();
+                _pendingForkOptionIndex = null;
                 return;
             }
 
             float now = Time.unscaledTime;
+
+            if (_pendingForkOptionIndex.HasValue)
+            {
+                if (now - _pendingForkOptionQueuedAt > 3.5f)
+                {
+                    _pendingForkOptionIndex = null;
+                }
+                else if (TryApplyForkSelectionNow(_pendingForkOptionIndex.Value))
+                {
+                    _pendingForkOptionIndex = null;
+                }
+            }
 
             // Disable autonomous banter/stress drift timer on Guest; Host is authoritative
             if (_net.IsGuest)
@@ -623,23 +760,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private void ApplyForkSelectionInGame(int winningOptionIndex)
         {
+            if (!TryApplyForkSelectionNow(winningOptionIndex))
+            {
+                _pendingForkOptionIndex = winningOptionIndex;
+                _pendingForkOptionQueuedAt = Time.unscaledTime;
+                _log.LogInfo($"[RoadSync] Выбор развилки #{winningOptionIndex} поставлен в очередь до появления иконок развилки.");
+            }
+        }
+
+        private bool TryApplyForkSelectionNow(int winningOptionIndex)
+        {
             _applyingForkDecision = true;
             try
             {
                 foreach (var indicator in UnityEngine.Object.FindObjectsOfType<RoadIndicatorUIBhv>())
                 {
-                    if (indicator != null && OptionIndexRef(indicator) == winningOptionIndex)
+                    if (indicator == null || !indicator.isActiveAndEnabled) continue;
+                    if (OptionIndexRef(indicator) == winningOptionIndex)
                     {
-                        MethodInfo click = AccessTools.Method(typeof(RoadIndicatorUIBhv), "OnClick")
-                                           ?? AccessTools.Method(typeof(RoadIndicatorUIBhv), "InputSelectionHeld");
-                        click?.Invoke(indicator, null);
-                        break;
+                        RoadIndicatorOnClickMethod?.Invoke(indicator, null);
+                        return true;
                     }
                 }
+                return false;
             }
             catch (Exception ex)
             {
                 _log.LogWarning($"[RoadSync] Не удалось применить выбор развилки #{winningOptionIndex}: {ex.Message}");
+                return false;
             }
             finally
             {
@@ -694,11 +842,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             return false;
         }
 
-        private static bool RoadIndicatorInputPrefix(RoadIndicatorUIBhv __instance)
-        {
-            return RoadIndicatorClickPrefix(__instance);
-        }
-
         private static void OnReachedNodePostfix()
         {
             var inst = Instance;
@@ -712,7 +855,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             var inst = Instance;
             if (inst == null || !inst._net.IsPartnerConnected) return true;
-            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent;
+            // Always allow intersection RoadEventBhv (contains TriggerIntersectionBhv) to run on Passenger
+            // so road fork choices (RoadIndicatorUIBhv) always appear for both players!
+            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || inst.IsIntersectionRoadEvent(__instance);
         }
 
         private static void RoadEventSequencePrefix(RoadEventBhv __instance)
@@ -721,10 +866,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (inst == null || !inst._net.IsPartnerConnected || inst._forcingRoadEvent) return;
             if (inst.IsLocalPlayerDriver && __instance != null)
             {
+                string eventKey = !string.IsNullOrEmpty(__instance.RoadEventId)
+                    ? __instance.RoadEventId
+                    : (inst.IsIntersectionRoadEvent(__instance) ? IntersectionSyntheticId : string.Empty);
+
+                if (string.IsNullOrEmpty(eventKey)) return;
+
                 Vector3 pos = __instance.transform.position;
                 inst._net.SendReliable(PacketType.RoadEventTriggered, w =>
                 {
-                    w.Put(__instance.RoadEventId ?? string.Empty);
+                    w.Put(eventKey);
                     w.Put(pos.x);
                     w.Put(pos.z);
                 });

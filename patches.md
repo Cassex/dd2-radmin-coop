@@ -6,6 +6,33 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.3` (протокол `v6`, крупный пакет исправлений синхронизации кампании, боя, Трактира и HUD)
+Комплексное устранение рассинхронов по итогам полного прохождения экспедиции до босса Горы и разбора парных логов Хоста/Гостя:
+
+- **Бой, многоволновое Логово и защита RNG (`CombatAndShrineSyncController`, `SoftJsonResyncService`):**
+  - В тег боевого дайджеста добавлена сигнатура текущей волны врагов (`combat-e{enemySig}-r{round}-t{turn}`), что устраняет ложные срабатывания дайджестов из прошлых боёв/волн; при смене волны в Логове сбрасывается счётчик `_lastAppliedTurnOrderRound` с сохранением уже пришедших пакетов новой волны.
+  - Боевые мягкие патчи (`combat-*`) больше не перезаписывают `RandomContainer` вне фазы `BattleState.IN_TURN_SELECT` (исправлен рассинхрон выбора скилла ИИ врагов на входе в `START_TURN`).
+  - Исправлено обновление полосы очерёдности ходов (`BattleInfoUiBhv.QueryTurnOrder` + `RefreshTurnOrderPortraits`) и хэш инвентаря (`ItemInstance.GetItemDefinition()?.m_id` и `GetQty()` — убраны стартовые предупреждения HarmonyX).
+- **Еда в Трактире и устранение бага с ростом Max HP (`SoftJsonResyncService`, `InnAndEconomySyncController`):**
+  - Исправлено дублирование статов экипировки дилижанса/безделушек/воспоминаний при повторном `LoadFromJson` (очистка `m_DataContainer` перед `PostLoadFromJson` и сохранение `m_Hp`/`m_PreviousHpMax` после `RefreshStats()`, добавлен `BuffContainer` в дайджест).
+  - Добавлена авторитетная синхронизация предметов отдыха и еды в Трактире (`RestWidgetBhv.LockStagedItem`) с передачей pre-RNG от Хоста.
+- **Навыки, Тренер (Школа закалки), Пути и владение героями (`AltarAndCrossroadsSyncController`, `InnAndEconomySyncController`):**
+  - Заблокировано изменение навыков, сборок (loadout), Путей и улучшений у чужих героев во всех режимах; исправлена двусторонняя синхронизация экипировки навыков Гостя на Хоста и обновление UI кнопок.
+  - Синхронизированы трата очков мастерства (`UpgradeSkillButton.UpgradeSkill`), кнопка «Сбросить» (`InnUpgradeSkillsBhv.OnResetPressed`) и смена Пути (`PurchasePathChange`).
+- **Отношения, прочность колёс/брони, имена и косметика (`InnAndEconomySyncController`, `SoftJsonResyncService`):**
+  - Добавлена синхронизация `AffinityManager`, отправка `pre-embark-sync` перед выездом из Трактира и синхронизация кнопок отношений (`EmbarkRelationshipBtnBhv.OnRelationshipButtonPressed`).
+  - Исправлены ключи `TrackedRunValueKeys` (`stage_coach_wheels`, `stage_coach_armor`, `hero_upgrade_points`, `torch`, `doom`, `escalation`) и добавлена синхронизация починки колёс/брони (`RunValueTransactionButtonBhv.OnClick`) и изменений `RunValues.SetValue`.
+  - Добавлена синхронизация переименования героев (`EventHeroNameChanged`), дилижанса (`StageCoachConfigUiBhv.OnEditNameComplete`) и косметики героев (палитры и наборы оружия через `EventActorChangedCosmetics`).
+- **Победа над боссом Горы, подсчёт свечей и развилки дорог (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
+  - Синхронизированы кнопка «Продолжить» после победы над боссом Горы и при подсчёте свечей (`GameOverScreenWidgetBhv`, `DoomResetScreenWidgetBhv`, `TorchCompletionWidgetBhv`), пропуск финального ролика (`VideoPlayerControllerBhv.OnEndCinematic`) и завершение экспедиции (`AbandonRun`).
+  - Исправлена синхронизация развилок дорог (`TriggerIntersectionBhv`, постановка выбора развилки в очередь до появления иконок и догон активной развилки).
+- **Барьер вкладок и интерфейс (`WindowTabSyncController`, `CoopUiController`, `PluginSettings`):**
+  - Устранены ложные `TAB_DROP_BARRIER` при автовыборе первого героя во время открытия экрана Трактира и при автозакрытии окон на выезде (`InnEmbarkConfirm`).
+  - Вкладка «Разработчик» полностью скрыта и заблокирована для Гостя.
+  - Мини-HUD стал перетаскиваемым и сворачиваемым с сохранением позиции и состояния в конфиге (`HudCollapsed`, `HudPosX`, `HudPosY`).
+
+---
+
 ### `v1.2.2` (протокол `v6`, крупная оптимизация FPS, памяти и устранение фризов)
 Глубокая оптимизация производительности рантайма, сетевого ядра и IMGUI-интерфейса (без изменения сетевого протокола и игровой логики):
 

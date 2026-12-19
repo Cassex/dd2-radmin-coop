@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.2";
+        public const string PluginVersion = "1.2.3";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -483,6 +483,11 @@ namespace Dd2RadminCoop.Plugin
             {
                 CombatSync.BroadcastCurrentCombatSnapshot();
             }
+            if (mode == GameModeType.DRIVING)
+            {
+                InnSync.BroadcastActiveStoryIfRunning();
+                RoadSync.BroadcastActiveIntersectionIfAny();
+            }
             SoftResync.BroadcastAuthoritativeSoftPatch("force-sync-hud");
             Ui.PushToast("Принудительная синхронизация отправлена напарнику!");
         }
@@ -867,6 +872,7 @@ namespace Dd2RadminCoop.Plugin
                         else if (curMode == GameModeType.DRIVING)
                         {
                             InnSync.BroadcastActiveStoryIfRunning();
+                            RoadSync.BroadcastActiveIntersectionIfAny();
                         }
                         else if (curMode == GameModeType.HERO_SELECT)
                         {

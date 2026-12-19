@@ -41,6 +41,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static readonly AccessTools.FieldRef<BattleStateMachine, BattleTurnOrder> BsmTurnOrderRef =
             AccessTools.FieldRefAccess<BattleStateMachine, BattleTurnOrder>("m_BattleTurnOrder");
 
+        private static readonly MethodInfo QueryTurnOrderMethod =
+            AccessTools.Method(typeof(BattleInfoUiBhv), "QueryTurnOrder", new[] { typeof(bool) });
+
+        private static readonly MethodInfo RefreshTurnOrderPortraitsMethod =
+            AccessTools.Method(typeof(BattleInfoUiBhv), "RefreshTurnOrderPortraits", Type.EmptyTypes);
+
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
         private readonly FirstWinsArbiter _arbiter;
@@ -54,6 +60,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private int _localSeq;
         private int _lastVerifiedRound = -1;
         private int _lastVerifiedTurn = -1;
+        private uint _lastCombatEnemySig;
         private float _lastBlockedToastAt;
 
         // Host-authoritative CombatScenario & BattleTurnOrder state for Guest
@@ -158,6 +165,60 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastHostStartTurnRngCompressed = null;
             _lastVerifiedRound = -1;
             _lastVerifiedTurn = -1;
+            _lastCombatEnemySig = 0;
+            _softResync?.Reset();
+        }
+
+        private void ResetWaveSyncState(bool clearPendingIncoming = true)
+        {
+            _incomingQueue.Clear();
+            if (clearPendingIncoming)
+            {
+                _pendingTurnOrderByRound.Clear();
+                _pendingTurnOrderRngByRound.Clear();
+                _pendingTurnRngByKey.Clear();
+            }
+            _lastAppliedTurnOrderRound = -1;
+            _guestWaitingTurnOrderSince = -1f;
+            _guestWaitingTurnOrderRound = -1;
+            _lastAppliedTurnRngRound = -1;
+            _lastAppliedTurnRngTurn = -1;
+            _lastAppliedTurnRngActorGuid = 0;
+            _guestWaitingEnemyRngSince = -1f;
+            _guestWaitingEnemyRngKey = string.Empty;
+            _lastHostStartTurnRound = -1;
+            _lastHostStartTurnTurn = -1;
+            _lastHostStartTurnActorGuid = 0;
+            _lastHostStartTurnRngCompressed = null;
+            _lastVerifiedRound = -1;
+            _lastVerifiedTurn = -1;
+            _lastCombatEnemySig = 0;
+            _softResync?.Reset();
+        }
+
+        private static uint GetCombatEnemySignature(CombatBhv combat)
+        {
+            if (combat == null) return 0u;
+            try
+            {
+                Battle battle = BattleFieldRef(combat);
+                BattleTeams teams = battle != null ? BattleTeamsFieldRef(battle) : null;
+                Team enemyTeam = teams?.GetTeam(BattleTeams.ENEMY_TEAM_INDEX);
+                if (enemyTeam?.Actors == null) return 0u;
+                uint minGuid = uint.MaxValue;
+                foreach (var a in enemyTeam.Actors)
+                {
+                    if (a != null && a.ActorGuid != 0 && a.ActorGuid < minGuid)
+                    {
+                        minGuid = a.ActorGuid;
+                    }
+                }
+                return minGuid == uint.MaxValue ? 0u : minGuid;
+            }
+            catch
+            {
+                return 0u;
+            }
         }
 
         public void BeginHeroShrineForActor(uint heroActorGuid)
@@ -335,10 +396,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             if (mode != GameModeType.COMBAT && mode != GameModeType.HERO_STORY_INTRO)
             {
-                _incomingQueue.Clear();
-                _lastVerifiedRound = -1;
-                _lastVerifiedTurn = -1;
-                _lastAppliedTurnOrderRound = -1;
+                if (_lastVerifiedRound != -1 || _lastAppliedTurnOrderRound != -1 || _lastCombatEnemySig != 0)
+                {
+                    ResetWaveSyncState();
+                }
+                else
+                {
+                    _incomingQueue.Clear();
+                }
                 if (mode == GameModeType.DRIVING || mode == GameModeType.INN || mode == GameModeType.MAIN_MENU)
                 {
                     ClearHeroShrineContext();
@@ -351,6 +416,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             var combat = CombatBhv.Instance;
             int round = combat.CurrentRound;
             int turn = combat.CurrentTurn;
+            uint enemySig = GetCombatEnemySignature(combat);
+
+            // Detect multi-wave transitions (e.g. Lair Wave 1 -> Wave 2 -> Wave 3) where mode stays COMBAT
+            if (enemySig != 0 && _lastCombatEnemySig != 0 && enemySig != _lastCombatEnemySig)
+            {
+                _log.LogInfo($"[CombatSync] Обнаружена новая волна боя (enemySig {_lastCombatEnemySig} -> {enemySig}) — сброс буферов раунда и дайджестов.");
+                _lastVerifiedRound = -1;
+                _lastVerifiedTurn = -1;
+                _softResync.Reset();
+            }
+            if (enemySig != 0)
+            {
+                _lastCombatEnemySig = enemySig;
+            }
 
             if (combat.CurrentBattleState == BattleState.IN_TURN_SELECT && (round != _lastVerifiedRound || turn != _lastVerifiedTurn))
             {
@@ -360,9 +439,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 if (CoopDiagLog.IsEnabled)
                 {
                     uint curActor = combat.GetCurrentActorGuid();
-                    CoopDiagLog.Write("IN_TURN_SELECT", $"r={round} t={turn} actor={curActor} isHero={IsHeroTeamActor(combat, curActor)} {CoopDiagLog.BuildRngSummary()} all={CoopDiagLog.BuildActorsSummary(SoftJsonResyncService.GetAllSyncableActors())}");
+                    CoopDiagLog.Write("IN_TURN_SELECT", $"e={enemySig} r={round} t={turn} actor={curActor} isHero={IsHeroTeamActor(combat, curActor)} {CoopDiagLog.BuildRngSummary()} all={CoopDiagLog.BuildActorsSummary(SoftJsonResyncService.GetAllSyncableActors())}");
                 }
-                _softResync.ReportAndVerifyState($"combat-r{round}-t{turn}");
+                // Include enemySig so digests from a previous battle or Lair wave can NEVER collide with a new battle!
+                _softResync.ReportAndVerifyState($"combat-e{enemySig}-r{round}-t{turn}");
             }
 
             if (_incomingQueue.Count == 0) return;
@@ -494,10 +574,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 _guestWaitingTurnOrderSince = -1f;
                 _guestWaitingTurnOrderRound = -1;
 
-                // Refresh UI turn-order display if present
+                // Refresh UI turn-order list and portrait bar if present
                 foreach (var ui in UnityEngine.Object.FindObjectsOfType<BattleInfoUiBhv>())
                 {
-                    Traverse.Create(ui).Method("RefreshTurnOrder").GetValue();
+                    if (ui == null || !ui.isActiveAndEnabled) continue;
+                    try
+                    {
+                        QueryTurnOrderMethod?.Invoke(ui, new object[] { true });
+                        RefreshTurnOrderPortraitsMethod?.Invoke(ui, null);
+                    }
+                    catch { }
                 }
 
                 if (CoopDiagLog.IsEnabled)
@@ -662,6 +748,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 return true;
             }
+
+            // Fresh battle or new multi-wave Lair wave: reset round/turn/digest state (preserve any already-arrived Wave TurnOrder/TurnRng packets on Guest!)
+            inst.ResetWaveSyncState(clearPendingIncoming: inst._net.IsHost);
 
             if (inst._net.IsHost)
             {
