@@ -217,8 +217,6 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 EnsureStyles();
 
-                CorePlugin.Pings.DrawOnGui();
-
                 if (CorePlugin.Settings.ShowHudOverlay.Value)
                 {
                     DrawHudCorner();
@@ -286,7 +284,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (mode == GameModeType.HERO_SELECT)
                 {
                     string guestSlots = $"{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}";
-                    GUILayout.Label($"Слоты Гостя на Перекрёстке: <b>#{guestSlots}</b> (ПКМ — пинг)");
+                    GUILayout.Label($"Слоты Гостя на Перекрёстке: <b>#{guestSlots}</b>");
                 }
                 else if (mode == GameModeType.DRIVING)
                 {
@@ -304,7 +302,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     string turnOwner = CorePlugin.CombatSync.GetCurrentTurnOwnerLabel();
                     if (!string.IsNullOrEmpty(turnOwner))
                     {
-                        GUILayout.Label($"Бой: <b>{turnOwner}</b>  (ПКМ — пинг)");
+                        GUILayout.Label($"Бой: <b>{turnOwner}</b>");
                     }
                 }
 
@@ -489,8 +487,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 GUILayout.EndVertical();
             }
 
-            GUILayout.Space(8f);
-            GUILayout.Label("Подсказка: на любых выборах (развилки, события, товары, навыки, цели в бою) правая кнопка мыши (ПКМ) ставит пинг напарнику.");
             GUILayout.EndScrollView();
         }
 

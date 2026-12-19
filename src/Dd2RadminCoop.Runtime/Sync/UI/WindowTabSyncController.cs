@@ -96,6 +96,8 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                 prefix: nameof(HideCharacterSheetPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(CommonUiBhv), "SetActiveCharacterSheetActor",
                 prefix: nameof(SetActiveCharacterSheetActorPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CharacterSheetUiBhv), "TrySwitchToNewActor",
+                prefix: nameof(CharacterSheetSwitchActorPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(CommonUiBhv), "ToggleStageCoachSheet",
                 prefix: nameof(ToggleStageCoachSheetPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(CommonUiBhv), "HideStageCoachSheet",
@@ -104,6 +106,12 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                 prefix: nameof(TogglePlayerInventoryPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(CommonUiBhv), "HidePlayerInventory",
                 prefix: nameof(HidePlayerInventoryPrefix), finalizer: nameof(NestedHookFinalizer));
+
+            // Catch ALL close paths (X button, C/I hotkey, Esc, outside click, ScreenStack pop)
+            PatchIfFound(harmony, typeof(CharacterSheetUiBhv), "OnScreenCloseStart",
+                postfix: nameof(CharacterSheetCloseStartPostfix));
+            PatchIfFound(harmony, typeof(InventoryUiBhv), "OnScreenCloseStart",
+                postfix: nameof(InventoryCloseStartPostfix));
         }
 
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null, string finalizer = null)
@@ -174,6 +182,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             if (_coordinator.TickTimeout(Time.unscaledTime, out uint timedOutSeq))
             {
                 _log.LogWarning($"[TabSync] Таймаут барьера вкладки #{timedOutSeq} (3.0 с) — снимаю блокировку.");
+                CoopDiagLog.Write("TAB_TIMEOUT", $"seq={timedOutSeq}");
                 _pushToast("Таймаут синхронизации вкладки — проверяю состояние...");
 
                 if (_net.IsHost)
@@ -190,6 +199,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
             if (_coordinator.TryAcceptGuestRequestOnHost(req, Time.unscaledTime, out var commit))
             {
+                CoopDiagLog.Write("TAB_REQ_OK", $"seq={commit.TabSeq} scope={commit.Scope} action={commit.Action} key={commit.TargetKey} sub={commit.SubIndex} actor={commit.ActorGuid}");
                 _net.SendReliable(PacketType.TabSwitchCommit, commit.Write);
                 QueueLocalExecution(commit, sendAckAfter: false);
             }
@@ -197,6 +207,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             {
                 // Race condition: Host wins! Re-send Host's committed tab so Guest converges immediately.
                 var hostWin = _coordinator.LastCommittedPacket;
+                CoopDiagLog.Write("TAB_REQ_REJECT", $"reqKey={req.TargetKey} reqAction={req.Action} hostWinSeq={_coordinator.LastCommittedSeq} hostWinKey={hostWin?.TargetKey}");
                 if (hostWin != null)
                 {
                     _net.SendReliable(PacketType.TabSwitchCommit, hostWin.Write);
@@ -219,11 +230,13 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
             if (_coordinator.ApplyCommitOnGuest(commit, Time.unscaledTime))
             {
+                CoopDiagLog.Write("TAB_COMMIT_IN", $"seq={commit.TabSeq} scope={commit.Scope} action={commit.Action} key={commit.TargetKey} sub={commit.SubIndex} actor={commit.ActorGuid}");
                 QueueLocalExecution(commit, sendAckAfter: true);
             }
             else
             {
                 // Already at or past this seq; still ACK so Host doesn't wait
+                CoopDiagLog.Write("TAB_COMMIT_SKIP", $"seq={commit.TabSeq} action={commit.Action} key={commit.TargetKey} (already at/past seq)");
                 _net.SendReliable(PacketType.TabSwitchAck, w => w.Put(commit.TabSeq));
                 _coordinator.ApplyReleaseOnGuest(commit.TabSeq);
             }
@@ -282,17 +295,20 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             if (_coordinator.IsBarrierActive)
             {
+                CoopDiagLog.Write("TAB_DROP_BARRIER", $"scope={scope} action={action} key={targetKey} sub={subIndex} actor={actorGuid} status='{_coordinator.StatusText}'");
                 return false;
             }
 
             if (_net.IsHost)
             {
                 var commit = _coordinator.BeginHostLocalSwitch(scope, action, targetKey, subIndex, actorGuid, Time.unscaledTime);
+                CoopDiagLog.Write("TAB_SEND", $"HOST seq={commit.TabSeq} scope={scope} action={action} key={targetKey} sub={subIndex} actor={actorGuid}");
                 _net.SendReliable(PacketType.TabSwitchCommit, commit.Write);
                 return true; // Host executes immediately while waiting for Guest ACK
             }
 
             var req = _coordinator.BeginGuestLocalRequest(scope, action, targetKey, subIndex, actorGuid, Time.unscaledTime);
+            CoopDiagLog.Write("TAB_SEND", $"GUEST req scope={scope} action={action} key={targetKey} sub={subIndex} actor={actorGuid}");
             _net.SendReliable(PacketType.TabSwitchRequest, req.Write);
             return false; // Guest waits for Host TabSwitchCommit so both converge on the same seq
         }
@@ -335,6 +351,10 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                     case TabSwitchScope.InnSubScreen:
                     {
                         ApplySubScreenCollectionSwitch(pkt);
+                        if (pkt.Scope == TabSwitchScope.AltarSubScreen && pkt.Action == TabSwitchAction.Close)
+                        {
+                            TryRefreshAltarButtons();
+                        }
                         break;
                     }
 
@@ -509,7 +529,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         private static bool IsInnOnlyMode()
         {
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-            return mode == GameModeType.INN || mode == GameModeType.EMBARK;
+            return mode == GameModeType.INN || mode == GameModeType.EMBARK || mode == GameModeType.HERO_SELECT;
         }
 
         private static bool TryApplyInnCommonUiSwitch(TabSwitchPacket pkt)
@@ -524,6 +544,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
             if (pkt.TargetKey == "CommonCharacterSheet")
             {
+                CoopDiagLog.Write("TAB_EXEC_COMMON", $"key=CommonCharacterSheet action={pkt.Action} isOpen={cui.IsCharacterSheetOpen} sub={pkt.SubIndex} actor={pkt.ActorGuid}");
                 if (pkt.Action == TabSwitchAction.Close)
                 {
                     if (cui.IsCharacterSheetOpen) cui.HideCharacterSheet();
@@ -711,6 +732,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsCharacterSheetOpen)
             {
+                CoopDiagLog.Write("TAB_SKIP", "HideCharacterSheet skipped: IsCharacterSheetOpen=False");
                 return true;
             }
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonCharacterSheet", -1, 0u, out __state);
@@ -722,6 +744,14 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             var inst = Instance;
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode() || actorGuid == 0) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, actorGuid, out __state);
+        }
+
+        private static bool CharacterSheetSwitchActorPrefix(uint newActorGuid, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode() || newActorGuid == 0) return true;
+            return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, newActorGuid, out __state);
         }
 
         private static bool ToggleStageCoachSheetPrefix(out bool __state)
@@ -739,6 +769,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsStageCoachSheetActive)
             {
+                CoopDiagLog.Write("TAB_SKIP", "HideStageCoachSheet skipped: IsStageCoachSheetActive=False");
                 return true;
             }
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonStageCoachSheet", 0, 0u, out __state);
@@ -759,9 +790,43 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsInventoryActive)
             {
+                CoopDiagLog.Write("TAB_SKIP", "HidePlayerInventory skipped: IsInventoryActive=False");
                 return true;
             }
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonPlayerInventory", 0, 0u, out __state);
+        }
+
+        private static void CharacterSheetCloseStartPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            CoopDiagLog.Write("TAB_CLOSE_HOOK", "CharacterSheetUiBhv.OnScreenCloseStart()");
+            inst.InitiateLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonCharacterSheet", -1, 0u);
+        }
+
+        private static void InventoryCloseStartPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            CoopDiagLog.Write("TAB_CLOSE_HOOK", "InventoryUiBhv.OnScreenCloseStart()");
+            inst.InitiateLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.Close, "CommonPlayerInventory", 0, 0u);
+        }
+
+        private static void TryRefreshAltarButtons()
+        {
+            try
+            {
+                var altarUi = UnityEngine.Object.FindObjectOfType<AltarOfHopeUiBhv>();
+                if (altarUi != null)
+                {
+                    AccessTools.Method(typeof(AltarOfHopeUiBhv), "CheckToEnableSubScreenButtons")?.Invoke(altarUi, new object[] { false });
+                    CoopDiagLog.Write("ALTAR_UI_REFRESH", "Invoked CheckToEnableSubScreenButtons(false) after remote close");
+                }
+            }
+            catch (Exception ex)
+            {
+                CoopDiagLog.Write("ALTAR_UI_REFRESH", $"err={ex.Message}");
+            }
         }
 
         private void EnsureOverlayAssets()

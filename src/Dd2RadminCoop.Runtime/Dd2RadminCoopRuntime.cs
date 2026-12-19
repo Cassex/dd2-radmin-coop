@@ -104,6 +104,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Settings = new PluginSettings(Config);
+            CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE");
             Rules = Settings.CreateInitialRules();
             Ownership = new HeroOwnershipRegistry();
             Arbiter = new FirstWinsArbiter();
@@ -210,17 +211,19 @@ namespace Dd2RadminCoop.Plugin
             var bag = new Dictionary<string, object>(StringComparer.Ordinal);
             try
             {
-                string role = Net.IsHost ? "Host" : (Net.IsGuest || Net.Role == TransportRole.Connecting ? "Guest" : "Offline");
+                string role = Net.IsHost ? "Host" : (Net.IsGuest || Net.Role == TransportRole.Connecting || !string.IsNullOrEmpty(_hotReloadGuestReconnectIp) ? "Guest" : "Offline");
                 GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                string curModeName = curMode != null ? curMode.ToString() : string.Empty;
+                bool preserveSkip = Net.IsPartnerConnected || (_hotReloadSkipCheckpointUntil > 0f && Time.unscaledTime < _hotReloadSkipCheckpointUntil);
 
                 bag["Role"] = role;
-                bag["WasPartnerConnected"] = Net.IsPartnerConnected;
+                bag["WasPartnerConnected"] = preserveSkip;
                 bag["GamePort"] = Settings.GamePort.Value;
-                bag["HostIp"] = Settings.LastHostAddress.Value ?? string.Empty;
+                bag["HostIp"] = !string.IsNullOrEmpty(_hotReloadGuestReconnectIp) ? _hotReloadGuestReconnectIp : (Settings.LastHostAddress.Value ?? string.Empty);
                 bag["MenuOpen"] = Ui != null && Ui.IsMenuOpen;
                 bag["SelectedTab"] = Ui != null ? Ui.SelectedTab : 0;
-                bag["GameModeName"] = curMode != null ? curMode.ToString() : string.Empty;
-                bag["PartnerModeName"] = _partnerModeName ?? string.Empty;
+                bag["GameModeName"] = curModeName;
+                bag["PartnerModeName"] = !string.IsNullOrEmpty(_partnerModeName) ? _partnerModeName : (preserveSkip ? _hotReloadExpectedMode : string.Empty);
                 bag["DeterministicRngActive"] = DeterministicRngPatch.IsCoopDeterministicActive;
                 bag["ActiveRunSeed"] = DeterministicRngPatch.ActiveRunSeed;
 
@@ -255,6 +258,7 @@ namespace Dd2RadminCoop.Plugin
                 Discovery?.Dispose();
                 HarmonyInstance?.UnpatchSelf();
                 Ui?.DisposeResources();
+                CoopDiagLog.CloseForReload();
                 Instance = null;
             }
             catch (Exception ex)
@@ -322,7 +326,7 @@ namespace Dd2RadminCoop.Plugin
                     StartHostingSession(port, silentToast: true);
                     if (wasConnected && !string.IsNullOrEmpty(savedMode) && savedMode == savedPartnerMode)
                     {
-                        _hotReloadSkipCheckpointUntil = Time.unscaledTime + 15f;
+                        _hotReloadSkipCheckpointUntil = Time.unscaledTime + 25f;
                         _hotReloadExpectedMode = savedMode;
                     }
                     Ui.PushToast($"Hot Reload #{HotReloadGeneration} выполнен — комната Хоста переоткрыта (порт {port}).");
@@ -331,7 +335,7 @@ namespace Dd2RadminCoop.Plugin
                 {
                     _hotReloadGuestReconnectIp = hostIp;
                     _hotReloadGuestReconnectPort = port;
-                    _hotReloadGuestReconnectAt = Time.unscaledTime + 0.75f;
+                    _hotReloadGuestReconnectAt = Time.unscaledTime + 0.25f;
                     _hotReloadGuestReconnectAttempts = 0;
                     Ui.PushToast($"Hot Reload #{HotReloadGeneration} выполнен — авто-переподключение к {hostIp}:{port}...");
                 }
@@ -614,7 +618,6 @@ namespace Dd2RadminCoop.Plugin
             InnSync.Tick();
             TabSync.Tick();
             CursorOverlay.Tick(mode);
-            Pings.TickInput();
             Ui.TickUi();
         }
 
@@ -633,12 +636,12 @@ namespace Dd2RadminCoop.Plugin
 
             if (Net.Role == TransportRole.Connecting)
             {
-                _hotReloadGuestReconnectAt = Time.unscaledTime + 1.2f;
+                _hotReloadGuestReconnectAt = Time.unscaledTime + 0.5f;
                 return;
             }
 
             _hotReloadGuestReconnectAttempts++;
-            if (_hotReloadGuestReconnectAttempts > 12)
+            if (_hotReloadGuestReconnectAttempts > 25)
             {
                 _hotReloadGuestReconnectIp = string.Empty;
                 _hotReloadGuestReconnectAt = -1f;
@@ -647,13 +650,15 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Logger.LogInfo($"[HotReload] Гость авто-переподключается к {_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort} (попытка #{_hotReloadGuestReconnectAttempts})...");
+            CoopDiagLog.Write("HOTRELOAD_RECONNECT", $"attempt={_hotReloadGuestReconnectAttempts} target={_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort}");
             JoinHostSession(_hotReloadGuestReconnectIp, _hotReloadGuestReconnectPort, silentToast: true);
-            _hotReloadGuestReconnectAt = Time.unscaledTime + 1.4f;
+            _hotReloadGuestReconnectAt = Time.unscaledTime + 0.6f;
         }
 
         private void OnGameModeChanged(GameModeType prev, GameModeType next)
         {
             Logger.LogInfo($"[Mode] Переход режима: {prev} -> {next}");
+            CoopDiagLog.Write("MODE", $"{prev} -> {next} (runInBg={Application.runInBackground}, timeScale={Time.timeScale:F2})");
             Arbiter.Reset();
             Votes.Cancel();
             Pings.ClearAll();
@@ -682,6 +687,8 @@ namespace Dd2RadminCoop.Plugin
 
         private void OnPartnerConnected()
         {
+            CoopDiagLog.SetRole(Net.IsHost ? "HOST" : "GUEST");
+            CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms");
             _partnerModeName = string.Empty;
             _modeMismatchSince = -1f;
             _hotReloadGuestReconnectIp = string.Empty;
@@ -842,6 +849,19 @@ namespace Dd2RadminCoop.Plugin
                     if (Net.IsHost)
                     {
                         SoftResync.BroadcastAuthoritativeSoftPatch($"post-cp-{cp}-rng");
+                        GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                        if (curMode == GameModeType.COMBAT)
+                        {
+                            CombatSync.BroadcastCurrentCombatSnapshot();
+                        }
+                        else if (curMode == GameModeType.DRIVING)
+                        {
+                            InnSync.BroadcastActiveStoryIfRunning();
+                        }
+                        else if (curMode == GameModeType.HERO_SELECT)
+                        {
+                            CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                        }
                     }
                     break;
                 }
@@ -886,7 +906,6 @@ namespace Dd2RadminCoop.Plugin
                 }
 
                 case PacketType.PingMarker:
-                    Pings.OnRemotePingReceived(PingMarkerPacket.Read(reader));
                     break;
 
                 case PacketType.CursorTelemetry:

@@ -63,16 +63,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private float _deferredScenarioSince;
         private bool _bypassScenarioPrefix;
 
-        private int _pendingTurnOrderRound = -1;
-        private JObject _pendingTurnOrderJson;
-        private JObject _pendingTurnOrderRngJson;
+        private readonly Dictionary<int, JObject> _pendingTurnOrderByRound = new Dictionary<int, JObject>();
+        private readonly Dictionary<int, JObject> _pendingTurnOrderRngByRound = new Dictionary<int, JObject>();
         private int _lastAppliedTurnOrderRound = -1;
         private float _guestWaitingTurnOrderSince = -1f;
+        private int _guestWaitingTurnOrderRound = -1;
 
         private readonly Dictionary<string, JObject> _pendingTurnRngByKey = new Dictionary<string, JObject>();
         private string _lastAppliedTurnRngKey = string.Empty;
         private float _guestWaitingEnemyRngSince = -1f;
         private string _guestWaitingEnemyRngKey = string.Empty;
+
+        // Cached Host pre-START_TURN RNG so late-joining/checkpoint-loading Guests replay the EXACT same START_TURN roll
+        private int _lastHostStartTurnRound = -1;
+        private int _lastHostStartTurnTurn = -1;
+        private uint _lastHostStartTurnActorGuid;
+        private byte[] _lastHostStartTurnRngCompressed;
 
         public uint ActiveShrineHeroGuid { get; private set; }
         public byte? ActiveShrineOwnerPeerId { get; private set; }
@@ -132,15 +138,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _pendingHostScenarioBundle = null;
             _deferredScenarioMgr = null;
             _deferredScenarioFallback = null;
-            _pendingTurnOrderJson = null;
-            _pendingTurnOrderRngJson = null;
-            _pendingTurnOrderRound = -1;
+            _pendingTurnOrderByRound.Clear();
+            _pendingTurnOrderRngByRound.Clear();
             _lastAppliedTurnOrderRound = -1;
             _guestWaitingTurnOrderSince = -1f;
+            _guestWaitingTurnOrderRound = -1;
             _pendingTurnRngByKey.Clear();
             _lastAppliedTurnRngKey = string.Empty;
             _guestWaitingEnemyRngSince = -1f;
             _guestWaitingEnemyRngKey = string.Empty;
+            _lastHostStartTurnRound = -1;
+            _lastHostStartTurnTurn = -1;
+            _lastHostStartTurnActorGuid = 0;
+            _lastHostStartTurnRngCompressed = null;
             _lastVerifiedTurnKey = string.Empty;
         }
 
@@ -195,6 +205,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 string jsonText = SaveArchiveBundler.DecompressUtf8(compressedPayload);
                 _pendingHostScenarioBundle = JObject.Parse(jsonText);
                 _log.LogInfo($"[CombatSync] Получен авторитетный сценарий боя Хоста ({compressedPayload.Length} байт).");
+                CoopDiagLog.Write("SCENARIO_IN", $"bytes={compressedPayload.Length}");
 
                 if (_deferredScenarioMgr != null)
                 {
@@ -215,19 +226,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 string jsonText = SaveArchiveBundler.DecompressUtf8(compressedPayload);
                 JObject parsed = JObject.Parse(jsonText);
-                _pendingTurnOrderRound = round;
                 if (parsed["turnOrder"] is JObject toObj)
                 {
-                    _pendingTurnOrderJson = toObj;
-                    _pendingTurnOrderRngJson = parsed["rngBundle"] as JObject;
+                    _pendingTurnOrderByRound[round] = toObj;
+                    _pendingTurnOrderRngByRound[round] = parsed["rngBundle"] as JObject;
                 }
                 else
                 {
-                    _pendingTurnOrderJson = parsed;
-                    _pendingTurnOrderRngJson = null;
+                    _pendingTurnOrderByRound[round] = parsed;
+                    _pendingTurnOrderRngByRound[round] = null;
                 }
                 _log.LogInfo($"[CombatSync] Получена очерёдность ходов Хоста (раунд {round}).");
-                TryApplyPendingTurnOrder();
+                CoopDiagLog.Write("TURN_ORDER_IN", $"round={round} bytes={compressedPayload.Length} hasRng={_pendingTurnOrderRngByRound[round] != null} (queued, will apply safely at BEFORE_TURN/START_TURN)");
+                // CRITICAL: Do NOT apply immediately if Guest is still finishing the previous round's animation/END_TURN,
+                // otherwise bto.LoadFromJson resets m_CurrentTurn=0 and END_TURN's IncrementTurn() skips t=0!
             }
             catch (Exception ex)
             {
@@ -245,6 +257,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 JObject rngObj = JObject.Parse(jsonText);
                 string key = $"{round}:{turn}:{actorGuid}";
                 _pendingTurnRngByKey[key] = rngObj;
+                CoopDiagLog.Write("TURN_RNG_IN", $"key={key} bytes={compressedRng.Length}");
             }
             catch (Exception ex)
             {
@@ -263,7 +276,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 BattleTurnOrder bto = battle != null ? BattleTurnOrderFieldRef(battle) : null;
                 if (bto != null)
                 {
-                    SendHostTurnOrderBundle(bto);
+                    SendHostTurnOrderBundle(bto, includeRngBundle: false);
+                }
+
+                // Re-send Host's EXACT pre-START_TURN RNG for the current turn (NOT post-START_TURN IN_TURN_SELECT RNG!)
+                if (_lastHostStartTurnRngCompressed != null && _lastHostStartTurnRngCompressed.Length > 0)
+                {
+                    int r = _lastHostStartTurnRound;
+                    int t = _lastHostStartTurnTurn;
+                    uint g = _lastHostStartTurnActorGuid;
+                    byte[] rngBytes = _lastHostStartTurnRngCompressed;
+                    _net.SendReliable(PacketType.CombatTurnRngSync, w =>
+                    {
+                        w.Put(r);
+                        w.Put(t);
+                        w.Put(g);
+                        w.PutBytesWithLength(rngBytes);
+                    });
+                    CoopDiagLog.Write("TURN_RNG_RESEND", $"key={r}:{t}:{g} bytes={rngBytes.Length} (pre-START_TURN snapshot for checkpoint load)");
                 }
             }
             catch (Exception ex)
@@ -311,8 +341,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
 
-            TryApplyPendingTurnOrder();
-
             var combat = CombatBhv.Instance;
             int round = combat.CurrentRound;
             int turn = combat.CurrentTurn;
@@ -322,6 +350,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 _lastVerifiedTurnKey = turnKey;
                 EnsurePartyOwnershipRegistered(combat);
+                uint curActor = combat.GetCurrentActorGuid();
+                CoopDiagLog.Write("IN_TURN_SELECT", $"r={round} t={turn} actor={curActor} isHero={IsHeroTeamActor(combat, curActor)} {CoopDiagLog.BuildRngSummary()} all={CoopDiagLog.BuildActorsSummary(SoftJsonResyncService.GetAllSyncableActors())}");
                 _softResync.ReportAndVerifyState($"combat-r{round}-t{turn}");
             }
 
@@ -417,9 +447,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
         }
 
-        private void TryApplyPendingTurnOrder()
+        private void TryApplyPendingTurnOrder(int targetRound, bool allowAnyState = false)
         {
-            if (!_net.IsGuest || _pendingTurnOrderJson == null) return;
+            if (!_net.IsGuest || _pendingTurnOrderByRound.Count == 0) return;
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
 
             try
@@ -430,17 +460,29 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 BattleTurnOrder bto = BattleTurnOrderFieldRef(battle);
                 if (bto == null) return;
 
-                if (_pendingTurnOrderRound == _lastAppliedTurnOrderRound) return;
+                if (targetRound <= 0) targetRound = bto.GetRound();
+                if (targetRound == _lastAppliedTurnOrderRound) return;
+                if (!_pendingTurnOrderByRound.TryGetValue(targetRound, out JObject toObj) || toObj == null) return;
 
-                bto.LoadFromJson(_pendingTurnOrderJson);
-                if (_pendingTurnOrderRngJson != null)
+                if (!allowAnyState)
                 {
-                    SoftJsonResyncService.ApplyRandomContainersJson(_pendingTurnOrderRngJson);
+                    int localRound = bto.GetRound();
+                    if (localRound > 0 && localRound != targetRound)
+                    {
+                        return;
+                    }
                 }
-                _lastAppliedTurnOrderRound = _pendingTurnOrderRound;
-                _pendingTurnOrderJson = null;
-                _pendingTurnOrderRngJson = null;
+
+                bto.LoadFromJson(toObj);
+                if (_pendingTurnOrderRngByRound.TryGetValue(targetRound, out JObject rngObj) && rngObj != null)
+                {
+                    SoftJsonResyncService.ApplyRandomContainersJson(rngObj);
+                }
+                _pendingTurnOrderByRound.Remove(targetRound);
+                _pendingTurnOrderRngByRound.Remove(targetRound);
+                _lastAppliedTurnOrderRound = targetRound;
                 _guestWaitingTurnOrderSince = -1f;
+                _guestWaitingTurnOrderRound = -1;
 
                 // Refresh UI turn-order display if present
                 foreach (var ui in UnityEngine.Object.FindObjectsOfType<BattleInfoUiBhv>())
@@ -448,6 +490,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     Traverse.Create(ui).Method("RefreshTurnOrder").GetValue();
                 }
 
+                CoopDiagLog.Write("TURN_ORDER_APPLY", $"round={targetRound} turn={bto.GetTurn()} actor={bto.GetCurrentActorActorGuid()} {CoopDiagLog.BuildRngSummary()}");
                 _log.LogInfo($"[CombatSync] Очерёдность ходов синхронизирована с Хостом (раунд {_lastAppliedTurnOrderRound}).");
             }
             catch (Exception ex)
@@ -540,11 +583,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
                 if (pkt.ActionType == CombatActionType.UseSkillOrItem)
                 {
+                    CoopDiagLog.Write("SKILL_REMOTE", $"r={pkt.Round} t={pkt.Turn} actor={pkt.PerformerGuid} target={pkt.TargetGuid} skill={pkt.SkillId} rngBytes={(pkt.RngBundleCompressed != null ? pkt.RngBundleCompressed.Length : 0)} {CoopDiagLog.BuildRngSummary()}");
                     EventSkillSelectionChanged.Trigger(true, pkt.PerformerGuid, pkt.SkillId, false, false);
                     EventSelectActor.Trigger(pkt.TargetGuid, false);
                 }
                 else if (pkt.ActionType == CombatActionType.PassTurn)
                 {
+                    CoopDiagLog.Write("PASS_REMOTE", $"r={pkt.Round} t={pkt.Turn} actor={pkt.PerformerGuid}");
                     EventBattlePass.Trigger(pkt.PerformerGuid);
                 }
             }
@@ -616,6 +661,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     byte[] compressed = SaveArchiveBundler.CompressUtf8(bundle.ToString(Newtonsoft.Json.Formatting.None));
                     inst._net.SendReliable(PacketType.CombatScenarioSync, w => w.PutBytesWithLength(compressed));
                     inst._log.LogInfo($"[CombatSync] Отправлен сценарий боя Хоста ({compressed.Length} байт, NextActorGuid={bundle["nextActorGuid"]}).");
+                    CoopDiagLog.Write("SCENARIO_OUT", $"bytes={compressed.Length} {CoopDiagLog.BuildRngSummary()}");
                 }
                 catch (Exception ex)
                 {
@@ -640,7 +686,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             return false;
         }
 
-        private void SendHostTurnOrderBundle(BattleTurnOrder bto)
+        private void SendHostTurnOrderBundle(BattleTurnOrder bto, bool includeRngBundle = true)
         {
             JToken json = bto.SaveToJson();
             if (json == null) return;
@@ -648,9 +694,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             int round = bto.GetRound();
             var bundle = new JObject
             {
-                ["turnOrder"] = json,
-                ["rngBundle"] = SoftJsonResyncService.CaptureRandomContainersJson()
+                ["turnOrder"] = json
             };
+            if (includeRngBundle)
+            {
+                bundle["rngBundle"] = SoftJsonResyncService.CaptureRandomContainersJson();
+            }
             byte[] compressed = SaveArchiveBundler.CompressUtf8(bundle.ToString(Newtonsoft.Json.Formatting.None));
             _net.SendReliable(PacketType.CombatTurnOrderSync, w =>
             {
@@ -658,6 +707,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 w.PutBytesWithLength(compressed);
             });
             _log.LogInfo($"[CombatSync] Отправлена очерёдность ходов и RNG Хоста (раунд {round}, {compressed.Length} байт).");
+            CoopDiagLog.Write("TURN_ORDER_OUT", $"round={round} bytes={compressed.Length} hasRng={includeRngBundle} {CoopDiagLog.BuildRngSummary()}");
         }
 
         private static void RollTurnOrderPostfix(BattleTurnOrder __instance)
@@ -676,9 +726,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     inst._log.LogWarning($"[CombatSync] Ошибка отправки BattleTurnOrder: {ex.Message}");
                 }
             }
-            else if (inst._pendingTurnOrderJson != null)
+            else if (inst._pendingTurnOrderByRound.ContainsKey(__instance.GetRound()))
             {
-                inst.TryApplyPendingTurnOrder();
+                inst.TryApplyPendingTurnOrder(__instance.GetRound(), allowAnyState: true);
             }
         }
 
@@ -698,6 +748,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     uint actorGuid = bto.GetCurrentActorActorGuid();
                     JObject rng = SoftJsonResyncService.CaptureRandomContainersJson();
                     byte[] compressed = SaveArchiveBundler.CompressUtf8(rng.ToString(Newtonsoft.Json.Formatting.None));
+                    inst._lastHostStartTurnRound = round;
+                    inst._lastHostStartTurnTurn = turn;
+                    inst._lastHostStartTurnActorGuid = actorGuid;
+                    inst._lastHostStartTurnRngCompressed = compressed;
                     inst._net.SendReliable(PacketType.CombatTurnRngSync, w =>
                     {
                         w.Put(round);
@@ -705,6 +759,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                         w.Put(actorGuid);
                         w.PutBytesWithLength(compressed);
                     });
+                    CoopDiagLog.Write("TURN_RNG_OUT", $"key={round}:{turn}:{actorGuid} bytes={compressed.Length} {CoopDiagLog.BuildRngSummary()}");
                 }
                 catch (Exception ex)
                 {
@@ -726,27 +781,35 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
                 int round = bto.GetRound();
 
-                // 1) Before starting ANY new round on Guest (both BEFORE_TURN and START_TURN), wait up to 1.5s for Host's authoritative BattleTurnOrder!
+                // 1) Before starting ANY new round on Guest (both BEFORE_TURN and START_TURN), wait up to 3.5s for Host's authoritative BattleTurnOrder!
                 if ((cur == BattleState.BEFORE_TURN || cur == BattleState.START_TURN) && round > 0 && inst._lastAppliedTurnOrderRound < round)
                 {
-                    inst.TryApplyPendingTurnOrder();
+                    inst.TryApplyPendingTurnOrder(round, allowAnyState: false);
                     if (inst._lastAppliedTurnOrderRound < round)
                     {
-                        if (inst._guestWaitingTurnOrderSince < 0f) inst._guestWaitingTurnOrderSince = Time.unscaledTime;
-                        if (Time.unscaledTime - inst._guestWaitingTurnOrderSince < 1.5f)
+                        if (inst._guestWaitingTurnOrderSince < 0f || inst._guestWaitingTurnOrderRound != round)
+                        {
+                            inst._guestWaitingTurnOrderSince = Time.unscaledTime;
+                            inst._guestWaitingTurnOrderRound = round;
+                        }
+                        if (Time.unscaledTime - inst._guestWaitingTurnOrderSince < 3.5f)
                         {
                             return false; // Pause state machine cleanly until Host's BattleTurnOrder arrives
                         }
+                        string pendingKeys = string.Join(",", inst._pendingTurnOrderByRound.Keys);
+                        CoopDiagLog.Write("WAIT_TIMEOUT", $"TurnOrder r={round} t={bto.GetTurn()} timed out after 3500ms at state={cur} pending=[{pendingKeys}]");
                         inst._lastAppliedTurnOrderRound = round;
                         inst._guestWaitingTurnOrderSince = -1f;
+                        inst._guestWaitingTurnOrderRound = -1;
                     }
                 }
 
-                // 2) Before an enemy turn calculates AI / damage / debuffs, wait up to 1.5s for Host's exact pre-turn RNG!
+                // 2) Before ANY turn (both hero AND enemy) runs START_TURN effects (quirks, light/darkness, blind, AI),
+                //    wait up to 3.5s for Host's exact pre-START_TURN RNG snapshot!
                 if (cur == BattleState.START_TURN && CombatBhv.HasInstance(false) && CombatBhv.Instance != null)
                 {
                     uint actorGuid = bto.GetCurrentActorActorGuid();
-                    if (actorGuid != 0 && !IsHeroTeamActor(CombatBhv.Instance, actorGuid))
+                    if (actorGuid != 0)
                     {
                         string key = $"{round}:{bto.GetTurn()}:{actorGuid}";
                         if (inst._lastAppliedTurnRngKey != key)
@@ -755,6 +818,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                             {
                                 inst._pendingTurnRngByKey.Remove(key);
                                 SoftJsonResyncService.ApplyRandomContainersJson(rngObj);
+                                CoopDiagLog.Write("TURN_RNG_APPLY", $"key={key} isHero={IsHeroTeamActor(CombatBhv.Instance, actorGuid)} waitedMs={((inst._guestWaitingEnemyRngSince > 0f ? (Time.unscaledTime - inst._guestWaitingEnemyRngSince) : 0f) * 1000f):F0} {CoopDiagLog.BuildRngSummary()}");
                                 inst._lastAppliedTurnRngKey = key;
                                 inst._guestWaitingEnemyRngSince = -1f;
                                 inst._guestWaitingEnemyRngKey = string.Empty;
@@ -766,10 +830,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                                     inst._guestWaitingEnemyRngKey = key;
                                     inst._guestWaitingEnemyRngSince = Time.unscaledTime;
                                 }
-                                if (Time.unscaledTime - inst._guestWaitingEnemyRngSince < 1.5f)
+                                if (Time.unscaledTime - inst._guestWaitingEnemyRngSince < 3.5f)
                                 {
-                                    return false; // Wait briefly for Host's pre-enemy-turn RNG snapshot
+                                    return false; // Wait briefly for Host's pre-START_TURN RNG snapshot
                                 }
+                                CoopDiagLog.Write("WAIT_TIMEOUT", $"TurnRng key={key} timed out after 3500ms");
                                 inst._lastAppliedTurnRngKey = key;
                                 inst._guestWaitingEnemyRngSince = -1f;
                             }
@@ -826,6 +891,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
 
             var combat = CombatBhv.Instance;
+            CoopDiagLog.Write("SKILL_LOCAL", $"r={combat.CurrentRound} t={combat.CurrentTurn} actor={actorGuid} target={targetGuid} skill={skillId} rngBytes={rngCompressed.Length} {CoopDiagLog.BuildRngSummary()}");
             inst._net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
             {
                 SequenceId = ++inst._localSeq,
