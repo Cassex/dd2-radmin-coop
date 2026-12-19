@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 7;
+        public const int ProtocolVersion = 8;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -91,7 +91,10 @@ namespace Dd2RadminCoop.Core.Protocol
         InnTrainer = 13,
         InnHospital = 14,
         InnBiomeMap = 15,
-        AcademicView = 16
+        AcademicView = 16,
+        AltarOptions = 17,
+        CrossroadsPath = 18,
+        CrossroadsLoadout = 19
     }
 
     public struct CursorTelemetryPacket
@@ -102,6 +105,7 @@ namespace Dd2RadminCoop.Core.Protocol
         public float NormY;
         public UiContextIcon ActiveContext;
         public bool IsLocalOverlayOpen;
+        public bool IsWindowFocused;
 
         public void Write(NetDataWriter w)
         {
@@ -111,6 +115,7 @@ namespace Dd2RadminCoop.Core.Protocol
             w.Put(NormY);
             w.Put((byte)ActiveContext);
             w.Put(IsLocalOverlayOpen);
+            w.Put(IsWindowFocused);
         }
 
         public static CursorTelemetryPacket Read(NetDataReader r)
@@ -122,7 +127,8 @@ namespace Dd2RadminCoop.Core.Protocol
                 NormX = r.GetFloat(),
                 NormY = r.GetFloat(),
                 ActiveContext = (UiContextIcon)r.GetByte(),
-                IsLocalOverlayOpen = r.GetBool()
+                IsLocalOverlayOpen = r.GetBool(),
+                IsWindowFocused = r.GetBool()
             };
         }
     }
@@ -134,7 +140,9 @@ namespace Dd2RadminCoop.Core.Protocol
         TrainerHero = 3,
         HospitalHero = 4,
         HospitalSubTab = 5,
-        StandaloneScreenClose = 6
+        StandaloneScreenClose = 6,
+        CharacterSheetSubTab = 7,
+        CrossroadsSubPanel = 8
     }
 
     public enum TabSwitchAction : byte
@@ -528,7 +536,13 @@ namespace Dd2RadminCoop.Core.Protocol
         CrossroadsRenameHero = 6,
         CrossroadsConfirmEmbark = 7,
         AltarConfirmEmbark = 8,
-        CrossroadsFullRosterSync = 9
+        CrossroadsFullRosterSync = 9,
+        AltarToggleOption = 10,
+        AltarSyncAllOptions = 11,
+        CrossroadsResetHero = 12,
+        CrossroadsSyncHeroState = 13,
+        BossConfessionSign = 14,
+        BossConfessionCommit = 15
     }
 
     public sealed class CampaignCommandPacket

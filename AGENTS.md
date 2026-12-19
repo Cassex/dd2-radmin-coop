@@ -141,7 +141,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
   - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`, `DevTriggerEvent`.
   - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
-  - `2` (`ChannelBulkAndPings`) — ПКМ-пинги (`PingMarker`).
+  - `2` (`ChannelBulkAndPings`) — чанки архивов чекпоинтов профиля и служебные пакеты.
   - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).
 - При изменении формата пакетов соблюдайте строгую симметрию `Write`/`Read`, поднимайте `ProtocolConstants.ProtocolVersion`, обрабатывайте новый `PacketType` в `Dd2RadminCoopRuntime.OnPacketReceived` и добавляйте тест в `CoreCoopMechanicsTests.cs`.
 

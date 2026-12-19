@@ -22,6 +22,7 @@ namespace Dd2RadminCoop.Core.Domain
         public const byte GuestPeerId = 1;
 
         public bool FullSyncMode { get; set; } = true;
+        public bool SyncInnAndCrossroadsTabs { get; set; } = true;
         public bool ForkVotingEnabled { get; set; } = false;
         public bool EncounterVotingEnabled { get; set; } = false;
         public bool RequireApprovalForGuestSpend { get; set; } = false;
@@ -49,6 +50,16 @@ namespace Dd2RadminCoop.Core.Domain
         public bool ShouldSyncWindows()
         {
             return FullSyncMode;
+        }
+
+        public bool ShouldSyncAltarWindows()
+        {
+            return FullSyncMode;
+        }
+
+        public bool ShouldSyncInnAndCrossroadsWindows()
+        {
+            return FullSyncMode && SyncInnAndCrossroadsTabs;
         }
 
         public bool ShouldShowReadyBarrier()
@@ -103,6 +114,7 @@ namespace Dd2RadminCoop.Core.Domain
             return new SessionRules
             {
                 FullSyncMode = FullSyncMode,
+                SyncInnAndCrossroadsTabs = SyncInnAndCrossroadsTabs,
                 ForkVotingEnabled = ForkVotingEnabled,
                 EncounterVotingEnabled = EncounterVotingEnabled,
                 RequireApprovalForGuestSpend = RequireApprovalForGuestSpend,
@@ -118,6 +130,7 @@ namespace Dd2RadminCoop.Core.Domain
         {
             Normalize();
             writer.Put(FullSyncMode);
+            writer.Put(SyncInnAndCrossroadsTabs);
             writer.Put(ForkVotingEnabled);
             writer.Put(EncounterVotingEnabled);
             writer.Put(RequireApprovalForGuestSpend);
@@ -134,6 +147,7 @@ namespace Dd2RadminCoop.Core.Domain
             var rules = new SessionRules
             {
                 FullSyncMode = reader.GetBool(),
+                SyncInnAndCrossroadsTabs = reader.GetBool(),
                 ForkVotingEnabled = reader.GetBool(),
                 EncounterVotingEnabled = reader.GetBool(),
                 RequireApprovalForGuestSpend = reader.GetBool(),

@@ -338,6 +338,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
 
                 CorePlugin.TabSync.DrawBarrierOverlayOnGui();
+                CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.CursorOverlay.DrawOnGui();
 
                 if (_menuOpen)
@@ -1018,13 +1019,24 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.Label(rules.FullSyncMode
                 ? "  • Вкл: оба переключают вкладки Алтаря/Трактира (барьер синхр.), оба покупают, выбирают и отправляются в путь. Без кнопки «Готов»."
                 : "  • Выкл: вкладки независимы; выезд (Embark) и выборы событий принимает Хост; оба покупают и выбирают развилки (first wins).");
+
+            GUI.enabled = canEditRules && rules.FullSyncMode;
+            bool newSyncInnCrossroads = GUILayout.Toggle(rules.SyncInnAndCrossroadsTabs,
+                " Синхронизация вкладок Трактира и Перекрёстка");
+            GUILayout.Label(rules.FullSyncMode
+                ? (rules.SyncInnAndCrossroadsTabs
+                    ? "    • Вкл: вкладки Трактира (Лавка, Тренер, Госпиталь, Карта, Герой и его разделы) и панели Перекрёстка синхронизируются."
+                    : "    • Выкл: вкладки Трактира и Перекрёстка независимы у каждого игрока (покупки, навыки, пути и выезд синхронизируются).")
+                : "    • Доступно при включённом режиме полной синхронизации.");
+
             GUILayout.Label("  • Всегда: бой строго 2+2 по выбранным героям, мини-игра Святилища у владельца героя, в пути вкладки локальны, пауза по Esc отключена.");
 
             GUI.enabled = true;
 
-            if (canEditRules && newFullSync != rules.FullSyncMode)
+            if (canEditRules && (newFullSync != rules.FullSyncMode || newSyncInnCrossroads != rules.SyncInnAndCrossroadsTabs))
             {
                 rules.FullSyncMode = newFullSync;
+                rules.SyncInnAndCrossroadsTabs = newSyncInnCrossroads;
                 rules.Normalize();
                 CorePlugin.TabSync.Reset();
                 CorePlugin.Settings.SaveRulesToConfig(rules);

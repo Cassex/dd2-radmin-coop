@@ -1,4 +1,5 @@
 using System;
+using Assets.Code.Campaign;
 using Assets.Code.Game;
 using Assets.Code.Map.Minimap;
 using Assets.Code.UI;
@@ -8,6 +9,7 @@ using Assets.Code.UI.Managers;
 using Assets.Code.UI.Screens;
 using Assets.Code.UI.Widgets;
 using Assets.Code.Utils;
+using HarmonyLib;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
@@ -17,9 +19,8 @@ using Dd2RadminCoop.Plugin.Sync.Core;
 namespace Dd2RadminCoop.Plugin.UI
 {
     /// <summary>
-    /// Streams local mouse pointer position + active open tab icon at ~18 Hz (Sequenced)
-    /// and renders the partner's pointer arrow with an attached tab badge.
-    /// Pointer-only tracking (no click ripple spam).
+    /// Streams local mouse pointer position, active open tab icon, and window focus state at ~18 Hz (Sequenced)
+    /// and renders the partner's DD2-styled gothic pointer with an attached nameplate/status badge.
     /// </summary>
     public sealed class PartnerCursorOverlay
     {
@@ -28,6 +29,12 @@ namespace Dd2RadminCoop.Plugin.UI
         private const float MissingComponentRescanCooldown = 1.25f;
         private const float MovementDeadzone = 0.002f;
         private const float IdleFadeStartSeconds = 4.0f;
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, bool> HeroSelectPathPanelOpenRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, bool>("m_pathPanelOpen");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, bool> HeroSelectLoadoutPanelOpenRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, bool>("m_partyLoadoutOpen");
 
         private struct CachedBhv<T> where T : MonoBehaviour
         {
@@ -76,6 +83,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private bool _cachedLocalOverlayOpen;
         private UiContextIcon _lastSentContext = UiContextIcon.None;
         private bool _lastSentOverlayOpen;
+        private bool _lastSentWindowFocused = true;
         private float _lastForceHeartbeatTime;
 
         private bool _hasRemote;
@@ -85,16 +93,19 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _remoteCurrentNorm = new Vector2(0.5f, 0.5f);
         private UiContextIcon _remoteContext = UiContextIcon.None;
         private bool _remoteLocalOverlayOpen;
+        private bool _remoteWindowFocused = true;
         private float _remoteLastMovedAt;
         private float _remoteLastPacketAt;
 
         // Cached display string so DrawOnGui() allocates 0 strings per frame
         private string _cachedBadgePartnerName;
         private UiContextIcon _cachedBadgeContext = (UiContextIcon)255;
+        private bool _cachedBadgeFocused = true;
         private string _cachedDisplayText = string.Empty;
-        private float _cachedDisplayWidth = 82f;
+        private GUIContent _cachedDisplayContent;
+        private float _cachedDisplayWidth = 88f;
 
-        // Cached scene UI component references (avoids 10+ FindObjectOfType calls every 160ms!)
+        // Cached scene UI component references
         private CachedBhv<PauseMenuUiControllerBhv> _pauseMenu;
         private CachedBhv<AcademicViewUiBhv> _academicView;
         private CachedBhv<MinimapMgrBhv> _minimap;
@@ -103,6 +114,8 @@ namespace Dd2RadminCoop.Plugin.UI
         private CachedBhv<AltarGeneralSubScreenBhv> _altarGeneral;
         private CachedBhv<AltarCosmeticSubScreenBhv> _altarCosmetic;
         private CachedBhv<AltarMemorySubScreenBhv> _altarMemory;
+        private CachedBhv<AltarOptionsSubscreenBhv> _altarOptions;
+        private CachedBhv<HeroSelectBhv> _heroSelect;
         private CachedBhv<InnUpgradeSkillsBhv> _innTrainer;
         private CachedBhv<HospitalScreenBhv> _hospital;
         private CachedBhv<InnStoreUiBhv> _innStore;
@@ -111,9 +124,12 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private Texture2D _hostArrowTex;
         private Texture2D _guestArrowTex;
-        private Texture2D _badgeBgTex;
-        private GUIStyle _nameStyle;
-        private GUIStyle _tabBadgeStyle;
+        private Texture2D _hostPlateTex;
+        private Texture2D _guestPlateTex;
+        private Texture2D _unfocusedPlateTex;
+        private GUIStyle _hostBadgeStyle;
+        private GUIStyle _guestBadgeStyle;
+        private GUIStyle _unfocusedBadgeStyle;
 
         public PartnerCursorOverlay(
             CoopNetworkTransport net,
@@ -137,14 +153,26 @@ namespace Dd2RadminCoop.Plugin.UI
             _lastRecvSeq = 0;
             _remoteContext = UiContextIcon.None;
             _remoteLocalOverlayOpen = false;
+            _remoteWindowFocused = true;
             ClearSceneCaches();
         }
 
         public void DisposeResources()
         {
-            if (_hostArrowTex != null) { UnityEngine.Object.Destroy(_hostArrowTex); _hostArrowTex = null; }
-            if (_guestArrowTex != null) { UnityEngine.Object.Destroy(_guestArrowTex); _guestArrowTex = null; }
-            if (_badgeBgTex != null) { UnityEngine.Object.Destroy(_badgeBgTex); _badgeBgTex = null; }
+            DestroyTex(ref _hostArrowTex);
+            DestroyTex(ref _guestArrowTex);
+            DestroyTex(ref _hostPlateTex);
+            DestroyTex(ref _guestPlateTex);
+            DestroyTex(ref _unfocusedPlateTex);
+        }
+
+        private static void DestroyTex(ref Texture2D tex)
+        {
+            if (tex != null)
+            {
+                UnityEngine.Object.Destroy(tex);
+                tex = null;
+            }
         }
 
         private void ClearSceneCaches()
@@ -157,6 +185,8 @@ namespace Dd2RadminCoop.Plugin.UI
             _altarGeneral.Clear();
             _altarCosmetic.Clear();
             _altarMemory.Clear();
+            _altarOptions.Clear();
+            _heroSelect.Clear();
             _innTrainer.Clear();
             _hospital.Clear();
             _innStore.Clear();
@@ -189,12 +219,15 @@ namespace Dd2RadminCoop.Plugin.UI
             if (now < _nextSendTime) return;
             _nextSendTime = now + SendIntervalSeconds;
 
+            bool localFocused = Application.isFocused;
             Vector2 mouse = CoopInput.GetMousePosition();
             float normX = Mathf.Clamp01(mouse.x / Mathf.Max(1f, Screen.width));
             float normY = Mathf.Clamp01(1f - (mouse.y / Mathf.Max(1f, Screen.height)));
 
             bool moved = Mathf.Abs(normX - _lastSentX) >= MovementDeadzone || Mathf.Abs(normY - _lastSentY) >= MovementDeadzone;
-            bool contextChanged = _cachedLocalContext != _lastSentContext || _cachedLocalOverlayOpen != _lastSentOverlayOpen;
+            bool contextChanged = _cachedLocalContext != _lastSentContext
+                || _cachedLocalOverlayOpen != _lastSentOverlayOpen
+                || localFocused != _lastSentWindowFocused;
             bool heartbeatDue = now - _lastForceHeartbeatTime >= 0.75f;
 
             if (!moved && !contextChanged && !heartbeatDue) return;
@@ -203,6 +236,7 @@ namespace Dd2RadminCoop.Plugin.UI
             _lastSentY = normY;
             _lastSentContext = _cachedLocalContext;
             _lastSentOverlayOpen = _cachedLocalOverlayOpen;
+            _lastSentWindowFocused = localFocused;
             _lastForceHeartbeatTime = now;
 
             _net.SendSequencedCursor(new CursorTelemetryPacket
@@ -212,7 +246,8 @@ namespace Dd2RadminCoop.Plugin.UI
                 NormX = normX,
                 NormY = normY,
                 ActiveContext = _cachedLocalContext,
-                IsLocalOverlayOpen = _cachedLocalOverlayOpen
+                IsLocalOverlayOpen = _cachedLocalOverlayOpen,
+                IsWindowFocused = localFocused
             });
         }
 
@@ -233,7 +268,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 _hasRemote = true;
             }
 
-            if (Vector2.Distance(incoming, _remoteTargetNorm) >= MovementDeadzone || pkt.ActiveContext != _remoteContext)
+            if (Vector2.Distance(incoming, _remoteTargetNorm) >= MovementDeadzone
+                || pkt.ActiveContext != _remoteContext
+                || pkt.IsWindowFocused != _remoteWindowFocused)
             {
                 _remoteLastMovedAt = Time.unscaledTime;
             }
@@ -241,6 +278,7 @@ namespace Dd2RadminCoop.Plugin.UI
             _remoteTargetNorm = incoming;
             _remoteContext = pkt.ActiveContext;
             _remoteLocalOverlayOpen = pkt.IsLocalOverlayOpen;
+            _remoteWindowFocused = pkt.IsWindowFocused;
             _remoteLastPacketAt = Time.unscaledTime;
         }
 
@@ -255,11 +293,15 @@ namespace Dd2RadminCoop.Plugin.UI
             EnsureAssets();
 
             float idleSeconds = Time.unscaledTime - _remoteLastMovedAt;
-            float baseAlpha = _remoteLocalOverlayOpen ? 0.48f : 0.94f;
+            float baseAlpha = !_remoteWindowFocused
+                ? 0.78f
+                : (_remoteLocalOverlayOpen ? 0.56f : 0.96f);
+
             if (idleSeconds > IdleFadeStartSeconds)
             {
-                float fadeT = Mathf.Clamp01((idleSeconds - IdleFadeStartSeconds) / 1.5f);
-                baseAlpha = Mathf.Lerp(baseAlpha, 0.25f, fadeT);
+                float fadeT = Mathf.Clamp01((idleSeconds - IdleFadeStartSeconds) / 1.8f);
+                float minAlpha = !_remoteWindowFocused ? 0.58f : 0.28f;
+                baseAlpha = Mathf.Lerp(baseAlpha, minAlpha, fadeT);
             }
 
             float px = _remoteCurrentNorm.x * Screen.width;
@@ -269,31 +311,49 @@ namespace Dd2RadminCoop.Plugin.UI
             GUI.color = new Color(1f, 1f, 1f, baseAlpha);
 
             Texture2D arrowTex = _remotePeerId == SessionRules.HostPeerId ? _hostArrowTex : _guestArrowTex;
-            GUI.DrawTexture(new Rect(px, py, 24f, 24f), arrowTex);
+            // Offset by -2px so the sharp gothic tip aligns precisely with the true pointer hotspot
+            GUI.DrawTexture(new Rect(px - 2f, py - 2f, 28f, 28f), arrowTex);
+
+            GUIStyle activeStyle = !_remoteWindowFocused
+                ? _unfocusedBadgeStyle
+                : (_remotePeerId == SessionRules.HostPeerId ? _hostBadgeStyle : _guestBadgeStyle);
 
             string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Напарник" : _net.PartnerName;
-            if (!string.Equals(_cachedBadgePartnerName, partnerName, StringComparison.Ordinal) || _cachedBadgeContext != _remoteContext)
+            if (!string.Equals(_cachedBadgePartnerName, partnerName, StringComparison.Ordinal)
+                || _cachedBadgeContext != _remoteContext
+                || _cachedBadgeFocused != _remoteWindowFocused
+                || _cachedDisplayContent == null)
             {
                 _cachedBadgePartnerName = partnerName;
                 _cachedBadgeContext = _remoteContext;
+                _cachedBadgeFocused = _remoteWindowFocused;
+
                 string tabLabel = FormatContextBadge(_remoteContext);
-                _cachedDisplayText = string.IsNullOrEmpty(tabLabel)
-                    ? partnerName
-                    : $"{partnerName}  [{tabLabel}]";
-                _cachedDisplayWidth = Mathf.Max(82f, _cachedDisplayText.Length * 7.2f + 16f);
+                string nameCol = _remotePeerId == SessionRules.HostPeerId ? "#f2d694" : "#9adcf7";
+
+                if (!_remoteWindowFocused)
+                {
+                    _cachedDisplayText = string.IsNullOrEmpty(tabLabel)
+                        ? $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[не в окне]</color>"
+                        : $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[не в окне · {tabLabel}]</color>";
+                }
+                else
+                {
+                    _cachedDisplayText = string.IsNullOrEmpty(tabLabel)
+                        ? $"<color={nameCol}>{partnerName}</color>"
+                        : $"<color={nameCol}>{partnerName}</color>  <color=#c7bca8>[{tabLabel}]</color>";
+                }
+
+                _cachedDisplayContent = new GUIContent(_cachedDisplayText);
+                Vector2 measured = activeStyle.CalcSize(_cachedDisplayContent);
+                _cachedDisplayWidth = Mathf.Clamp(measured.x + 10f, 76f, 340f);
             }
 
-            float tagX = Mathf.Min(px + 20f, Screen.width - 170f);
-            float tagY = Mathf.Min(py + 16f, Screen.height - 44f);
+            float tagX = Mathf.Clamp(px + 22f, 6f, Mathf.Max(6f, Screen.width - _cachedDisplayWidth - 8f));
+            float tagY = Mathf.Clamp(py + 18f, 6f, Mathf.Max(6f, Screen.height - 30f));
 
-            Color prevBg = GUI.backgroundColor;
-            GUI.backgroundColor = _remotePeerId == SessionRules.HostPeerId
-                ? new Color(0.92f, 0.58f, 0.14f, baseAlpha)
-                : new Color(0.20f, 0.72f, 0.96f, baseAlpha);
+            GUI.Box(new Rect(tagX, tagY, _cachedDisplayWidth, 24f), _cachedDisplayContent, activeStyle);
 
-            GUI.Box(new Rect(tagX, tagY, _cachedDisplayWidth, 22f), _cachedDisplayText, _tabBadgeStyle);
-
-            GUI.backgroundColor = prevBg;
             GUI.color = prevColor;
         }
 
@@ -334,7 +394,6 @@ namespace Dd2RadminCoop.Plugin.UI
 
             bool isDriving = mode == GameModeType.DRIVING;
 
-            // O(1) singleton check for CharacterSheet / Inventory / Stagecoach (zero scene scans!)
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false))
             {
                 var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
@@ -380,11 +439,27 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (mode == GameModeType.ALTAR_OF_HOPE)
             {
+                if (_altarOptions.IsActive(now)) { icon = UiContextIcon.AltarOptions; return; }
                 if (_altarClass.IsActive(now)) { icon = UiContextIcon.AltarClass; return; }
                 if (_altarItems.IsActive(now)) { icon = UiContextIcon.AltarItems; return; }
                 if (_altarGeneral.IsActive(now)) { icon = UiContextIcon.AltarGeneral; return; }
                 if (_altarCosmetic.IsActive(now)) { icon = UiContextIcon.AltarCosmetic; return; }
                 if (_altarMemory.IsActive(now)) { icon = UiContextIcon.AltarMemory; return; }
+            }
+            else if (mode == GameModeType.HERO_SELECT)
+            {
+                try
+                {
+                    var hs = _heroSelect.Get(now);
+                    if (hs != null && hs.isActiveAndEnabled)
+                    {
+                        if (HeroSelectPathPanelOpenRef(hs)) { icon = UiContextIcon.CrossroadsPath; return; }
+                        if (HeroSelectLoadoutPanelOpenRef(hs)) { icon = UiContextIcon.CrossroadsLoadout; return; }
+                    }
+                }
+                catch
+                {
+                }
             }
             else if (mode == GameModeType.INN || mode == GameModeType.EMBARK)
             {
@@ -415,6 +490,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 UiContextIcon.AltarGeneral => "Алтарь",
                 UiContextIcon.AltarCosmetic => "Облик",
                 UiContextIcon.AltarMemory => "Память",
+                UiContextIcon.AltarOptions => "Подпруда",
+                UiContextIcon.CrossroadsPath => "Путь",
+                UiContextIcon.CrossroadsLoadout => "Отряды",
                 UiContextIcon.InnStore => "Лавка",
                 UiContextIcon.InnTrainer => "Тренер",
                 UiContextIcon.InnHospital => "Госпиталь",
@@ -428,67 +506,184 @@ namespace Dd2RadminCoop.Plugin.UI
         {
             if (_hostArrowTex == null)
             {
-                _hostArrowTex = BuildArrowTexture(new Color(0.96f, 0.68f, 0.18f, 1f), new Color(0.08f, 0.06f, 0.04f, 1f));
+                // DD2 Tarnished Torch-Gold & Forged Brass gothic pointer
+                _hostArrowTex = BuildGothicCursorTexture(
+                    ink: new Color(0.05f, 0.04f, 0.03f, 1f),
+                    lightFacet: new Color(0.92f, 0.74f, 0.36f, 1f),
+                    darkFacet: new Color(0.56f, 0.39f, 0.14f, 1f),
+                    specularRidge: new Color(1.00f, 0.94f, 0.74f, 1f),
+                    guardMetal: new Color(0.28f, 0.22f, 0.16f, 1f),
+                    gemCore: new Color(1.00f, 0.62f, 0.16f, 1f));
             }
             if (_guestArrowTex == null)
             {
-                _guestArrowTex = BuildArrowTexture(new Color(0.24f, 0.78f, 0.98f, 1f), new Color(0.04f, 0.08f, 0.12f, 1f));
+                // DD2 Spectral Steel & Arcane Ice gothic pointer
+                _guestArrowTex = BuildGothicCursorTexture(
+                    ink: new Color(0.03f, 0.05f, 0.07f, 1f),
+                    lightFacet: new Color(0.54f, 0.84f, 0.96f, 1f),
+                    darkFacet: new Color(0.22f, 0.46f, 0.62f, 1f),
+                    specularRidge: new Color(0.86f, 0.97f, 1.00f, 1f),
+                    guardMetal: new Color(0.16f, 0.23f, 0.28f, 1f),
+                    gemCore: new Color(0.32f, 0.88f, 1.00f, 1f));
             }
-            if (_badgeBgTex == null)
+
+            if (_hostPlateTex == null)
             {
-                _badgeBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                _badgeBgTex.SetPixel(0, 0, new Color(0.08f, 0.08f, 0.11f, 0.88f));
-                _badgeBgTex.Apply();
-                _badgeBgTex.hideFlags = HideFlags.HideAndDontSave;
+                _hostPlateTex = BuildGothicPlateTexture(
+                    borderTrim: new Color(0.76f, 0.58f, 0.26f, 0.95f),
+                    cornerRivet: new Color(0.98f, 0.84f, 0.50f, 1f));
             }
-            if (_tabBadgeStyle == null)
+            if (_guestPlateTex == null)
             {
-                _tabBadgeStyle = new GUIStyle(GUI.skin.box)
-                {
-                    alignment = TextAnchor.MiddleCenter,
-                    fontSize = 12,
-                    fontStyle = FontStyle.Bold,
-                    padding = new RectOffset(6, 6, 2, 2),
-                    wordWrap = false
-                };
-                _tabBadgeStyle.normal.background = _badgeBgTex;
-                _tabBadgeStyle.normal.textColor = Color.white;
+                _guestPlateTex = BuildGothicPlateTexture(
+                    borderTrim: new Color(0.34f, 0.68f, 0.86f, 0.95f),
+                    cornerRivet: new Color(0.72f, 0.92f, 1.00f, 1f));
             }
-            if (_nameStyle == null)
+            if (_unfocusedPlateTex == null)
             {
-                _nameStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontSize = 12,
-                    fontStyle = FontStyle.Bold
-                };
-                _nameStyle.normal.textColor = Color.white;
+                _unfocusedPlateTex = BuildGothicPlateTexture(
+                    borderTrim: new Color(0.68f, 0.38f, 0.26f, 0.92f),
+                    cornerRivet: new Color(0.90f, 0.56f, 0.38f, 1f));
             }
+
+            if (_hostBadgeStyle == null) _hostBadgeStyle = CreateBadgeStyle(_hostPlateTex);
+            if (_guestBadgeStyle == null) _guestBadgeStyle = CreateBadgeStyle(_guestPlateTex);
+            if (_unfocusedBadgeStyle == null) _unfocusedBadgeStyle = CreateBadgeStyle(_unfocusedPlateTex);
         }
 
-        private static Texture2D BuildArrowTexture(Color fill, Color border)
+        private static GUIStyle CreateBadgeStyle(Texture2D plateTex)
         {
-            // 16x16 crisp pointer cursor (Unity Texture2D row 0 is bottom, so flip Y when writing)
-            string[] mask =
+            var style = new GUIStyle(GUI.skin.box)
             {
-                "B...............",
-                "BB..............",
-                "BFB.............",
-                "BFFB............",
-                "BFFFB...........",
-                "BFFFFB..........",
-                "BFFFFFB.........",
-                "BFFFFFFB........",
-                "BFFFFFFFB.......",
-                "BFFFFFFFFB......",
-                "BFFFFFBBBBB.....",
-                "BFFBFFB.........",
-                "BFBBFFB.........",
-                "BB..BFFB........",
-                "....BFFB........",
-                ".....BB........."
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                border = new RectOffset(5, 5, 5, 5),
+                padding = new RectOffset(8, 8, 2, 2),
+                wordWrap = false
+            };
+            style.normal.background = plateTex;
+            style.normal.textColor = new Color(0.94f, 0.89f, 0.78f, 1f);
+            return style;
+        }
+
+        /// <summary>
+        /// Draws a 32x32 hand-inked gothic spearhead/gauntlet cursor inspired by Darkest Dungeon II's Iron Crown UI:
+        /// sharp top-left tip, heavy ink contour, soft drop shadow, split light/dark metallic bevel facets,
+        /// flared wrought-iron crossguard, and glowing pommel gem.
+        /// </summary>
+        private static Texture2D BuildGothicCursorTexture(
+            Color ink,
+            Color lightFacet,
+            Color darkFacet,
+            Color specularRidge,
+            Color guardMetal,
+            Color gemCore)
+        {
+            // Legend:
+            // '.' = transparent, 'S' = soft ink shadow, 'K' = heavy black ink outline
+            // 'H' = specular ridge, 'L' = sunlit upper-left facet, 'D' = shaded lower-right facet
+            // 'G' = wrought-iron gothic crossguard/hilt, 'J' = glowing pommel jewel
+            string[] art =
+            {
+                "................................",
+                ".KK.............................",
+                ".KHK............................",
+                ".KHLK...........................",
+                ".KLLHK..........................",
+                ".KLLLHK.........................",
+                ".KLLLLHK........................",
+                ".KLLLLLHK.......................",
+                ".KLLLLLDHK......................",
+                ".KLLLLLDDHK.....................",
+                ".KLLLLLLDDHK....................",
+                ".KLLLLLLDDDHK...................",
+                ".KLLLLLLLDDDHK..................",
+                ".KLLLLLLLLDDDHK.................",
+                ".KLLLLLLLLDDDDHK................",
+                ".KLLLLLLLLDDDDDHK...............",
+                ".KLLLLLKKKDDDDDDHK..............",
+                ".KLLLLK..KDDDDDDDHK.............",
+                ".KLLLK...KGGDDDDDDKK............",
+                ".KLLK.....KGGKKDDDDK............",
+                ".KLK......KGJGK.KKKK............",
+                ".KK.......KGGGK.................",
+                "..........KGGK..................",
+                "..........KGK...................",
+                "...........KK...................",
+                "................................",
+                "................................",
+                "................................",
+                "................................",
+                "................................",
+                "................................",
+                "................................"
             };
 
-            const int size = 16;
+            const int size = 32;
+            var pixels = new Color[size * size];
+            Color clear = new Color(0f, 0f, 0f, 0f);
+            Color shadow = new Color(0f, 0f, 0f, 0.42f);
+
+            // Pass 1: subtle 2px offset ink drop shadow for crisp visibility over light or dark scenes
+            for (int y = 0; y < size; y++)
+            {
+                string row = art[y];
+                for (int x = 0; x < size; x++)
+                {
+                    if (row[x] == '.') continue;
+                    int sx = x + 2;
+                    int sy = y + 2;
+                    if (sx < size && sy < size)
+                    {
+                        int texY = size - 1 - sy;
+                        pixels[texY * size + sx] = shadow;
+                    }
+                }
+            }
+
+            // Pass 2: main gothic inked cursor body
+            for (int y = 0; y < size; y++)
+            {
+                string row = art[y];
+                int texY = size - 1 - y;
+                for (int x = 0; x < size; x++)
+                {
+                    char c = row[x];
+                    if (c == '.') continue;
+
+                    Color col = c switch
+                    {
+                        'K' => ink,
+                        'H' => specularRidge,
+                        'L' => lightFacet,
+                        'D' => darkFacet,
+                        'G' => guardMetal,
+                        'J' => gemCore,
+                        _ => clear
+                    };
+                    pixels[texY * size + x] = col;
+                }
+            }
+
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            tex.SetPixels(pixels);
+            tex.Apply();
+            return tex;
+        }
+
+        /// <summary>
+        /// Builds a 9-sliced dark obsidian-parchment gothic plate texture with double ink/metallic borders and corner rivets.
+        /// </summary>
+        private static Texture2D BuildGothicPlateTexture(Color borderTrim, Color cornerRivet)
+        {
+            const int size = 24;
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
             {
                 filterMode = FilterMode.Point,
@@ -496,15 +691,37 @@ namespace Dd2RadminCoop.Plugin.UI
                 hideFlags = HideFlags.HideAndDontSave
             };
 
-            Color clear = new Color(0f, 0f, 0f, 0f);
+            Color outerInk = new Color(0.03f, 0.02f, 0.02f, 0.96f);
+            Color innerInk = new Color(0.06f, 0.05f, 0.04f, 0.95f);
+
             for (int y = 0; y < size; y++)
             {
-                string row = mask[y];
-                int texY = size - 1 - y;
+                float t = (float)y / (size - 1);
+                // Unity texture y=0 is bottom -> darker at bottom, slightly warmer charcoal near top
+                Color bgGrad = Color.Lerp(
+                    new Color(0.05f, 0.04f, 0.04f, 0.92f),
+                    new Color(0.12f, 0.10f, 0.09f, 0.92f),
+                    t);
+
                 for (int x = 0; x < size; x++)
                 {
-                    char c = row[x];
-                    tex.SetPixel(x, texY, c == 'F' ? fill : (c == 'B' ? border : clear));
+                    bool isCorner = (x == 0 || x == size - 1) && (y == 0 || y == size - 1);
+                    if (isCorner)
+                    {
+                        tex.SetPixel(x, y, new Color(0f, 0f, 0f, 0f)); // chamfered gothic corners
+                        continue;
+                    }
+
+                    bool isOuter = x == 0 || x == size - 1 || y == 0 || y == size - 1;
+                    bool isTrim = x == 1 || x == size - 2 || y == 1 || y == size - 2;
+                    bool isInnerInk = x == 2 || x == size - 3 || y == 2 || y == size - 3;
+                    bool isRivet = (x == 2 || x == size - 3) && (y == 2 || y == size - 3);
+
+                    if (isOuter) tex.SetPixel(x, y, outerInk);
+                    else if (isRivet) tex.SetPixel(x, y, cornerRivet);
+                    else if (isTrim) tex.SetPixel(x, y, borderTrim);
+                    else if (isInnerInk) tex.SetPixel(x, y, innerInk);
+                    else tex.SetPixel(x, y, bgGrad);
                 }
             }
 
