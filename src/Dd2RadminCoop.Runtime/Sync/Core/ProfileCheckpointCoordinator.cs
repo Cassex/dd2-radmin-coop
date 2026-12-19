@@ -190,8 +190,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var partyGuids = SoftJsonResyncService.GetPartyActors().Select(a => a.ActorGuid).ToArray();
                 if (partyGuids.Length > 0)
                 {
-                    _ownership.AssignFromPartyOrder(partyGuids, rules);
-                    _net.SendReliable(PacketType.HeroOwnershipSync, _ownership.Write);
+                    if (Dd2RadminCoopRuntime.Instance != null)
+                    {
+                        Dd2RadminCoopRuntime.Instance.ReconcileOwnershipWithActiveParty(forceBroadcast: true, explicitGuids: partyGuids);
+                    }
+                    else
+                    {
+                        _ownership.ReconcileWithParty(partyGuids);
+                        _net.SendReliable(PacketType.HeroOwnershipSync, _ownership.Write);
+                    }
                 }
 
                 _net.StreamSaveBundle(meta, compressed);

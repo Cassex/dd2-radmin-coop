@@ -412,5 +412,69 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.Equal("valley_gaunts_1", decodedTrigger.PayloadId);
             Assert.Equal("valley_road_mashes", decodedTrigger.SecondaryPayload);
         }
+
+        [Fact]
+        public void HeroOwnershipRegistry_StrictTwoPlusTwo_SurvivesReorderingDeathsAndReplacements()
+        {
+            var reg = new HeroOwnershipRegistry();
+            uint[] initialParty = { 101, 102, 103, 104 };
+
+            // Fresh reconcile -> Host gets first 2, Guest gets last 2
+            Assert.True(reg.ReconcileWithParty(initialParty));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(103));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(104));
+
+            // Host assigns Guest to heroes 101 and 104 (strictly 2+2)
+            Assert.False(reg.TrySetGuestHeroes(initialParty, new uint[] { 101 }));             // 1/2 rejected
+            Assert.False(reg.TrySetGuestHeroes(initialParty, new uint[] { 101, 102, 103 }));   // 3/2 rejected
+            Assert.True(reg.TrySetGuestHeroes(initialParty, new uint[] { 101, 104 }));         // 2/2 accepted
+
+            // Reordering party ranks on the road or checkpoint reload MUST NOT change owners!
+            Assert.False(reg.ReconcileWithParty(new uint[] { 104, 102, 101, 103 }));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(103));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(104));
+
+            // Guest hero 104 dies -> remaining 3 heroes keep their exact owners (Host=2, Guest=1)
+            Assert.True(reg.ReconcileWithParty(new uint[] { 102, 101, 103 }));
+            Assert.Equal(3, reg.Map.Count);
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(103));
+
+            // Replacement hero 205 joins at Inn -> automatically assigned to Guest to restore 2+2!
+            Assert.True(reg.ReconcileWithParty(new uint[] { 102, 101, 103, 205 }));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(103));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(205));
+
+            // One-click pair swap flips Host <-> Guest
+            Assert.True(reg.TrySwapAllOwners(new uint[] { 102, 101, 103, 205 }));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.GuestPeerId, reg.GetOwnerOrDefault(103));
+            Assert.Equal(SessionRules.HostPeerId, reg.GetOwnerOrDefault(205));
+
+            // Persistence hints restore exact assignment after restart
+            string hintsRaw = reg.SerializeHints();
+            var parsedHints = HeroOwnershipRegistry.ParseHints(hintsRaw);
+            var restored = new HeroOwnershipRegistry();
+            Assert.True(restored.ReconcileWithParty(new uint[] { 205, 103, 101, 102 }, parsedHints));
+            Assert.Equal(SessionRules.HostPeerId, restored.GetOwnerOrDefault(101));
+            Assert.Equal(SessionRules.GuestPeerId, restored.GetOwnerOrDefault(102));
+            Assert.Equal(SessionRules.GuestPeerId, restored.GetOwnerOrDefault(103));
+            Assert.Equal(SessionRules.HostPeerId, restored.GetOwnerOrDefault(205));
+
+            // Binary wire round-trip detects unchanged vs changed
+            var writer = new LiteNetLib.Utils.NetDataWriter();
+            restored.Write(writer);
+            var target = new HeroOwnershipRegistry();
+            Assert.True(target.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData())));
+            Assert.False(target.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData())));
+        }
     }
 }

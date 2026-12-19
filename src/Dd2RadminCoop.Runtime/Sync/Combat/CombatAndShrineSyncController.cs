@@ -634,7 +634,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 var guids = new List<uint>(party.Count);
                 foreach (var a in party) guids.Add(a.ActorGuid);
-                _ownership.AssignFromPartyOrder(guids, _getRules());
+                if (Dd2RadminCoopRuntime.Instance != null)
+                {
+                    Dd2RadminCoopRuntime.Instance.ReconcileOwnershipWithActiveParty(forceBroadcast: false, explicitGuids: guids);
+                }
+                else
+                {
+                    _ownership.ReconcileWithParty(guids);
+                }
             }
         }
 

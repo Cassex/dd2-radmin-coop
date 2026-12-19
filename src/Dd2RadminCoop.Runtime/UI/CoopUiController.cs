@@ -51,9 +51,26 @@ namespace Dd2RadminCoop.Plugin.UI
         private GUIStyle _windowStyle;
         private GUIStyle _toastStyle;
         private GUIStyle _headerStyle;
+        private GUIStyle _heroRowHostStyle;
+        private GUIStyle _heroRowGuestStyle;
+        private GUIStyle _heroNameStyle;
+        private GUIStyle _heroSubStyle;
+        private GUIStyle _heroMonogramStyle;
         private Texture2D _darkBgTex;
+        private Texture2D _hostRowTex;
+        private Texture2D _guestRowTex;
+        private Texture2D _hostBorderTex;
+        private Texture2D _guestBorderTex;
+        private Texture2D _avatarBgTex;
         private bool _loggedUpdate;
         private bool _loggedGui;
+
+        // Hero assignment panel cache & draft selection (rebuilt in TickUi at <= 2 Hz so IMGUI Layout/Repaint always match)
+        private List<PartyHeroInfo> _cachedPartyHeroes = new List<PartyHeroInfo>();
+        private float _nextHeroListRefreshAt;
+        private readonly HashSet<uint> _draftGuestGuids = new HashSet<uint>();
+        private int _draftSyncedOwnershipRevision = -1;
+        private string _draftPartySignature = string.Empty;
 
         // Cached HUD lines rebuilt at <= 4 Hz so DrawHudCorner() uses zero GUILayout & zero per-frame allocations
         private float _nextHudRefreshAt;
@@ -84,11 +101,30 @@ namespace Dd2RadminCoop.Plugin.UI
 
         public void DisposeResources()
         {
-            if (_darkBgTex != null)
+            DestroyTex(ref _darkBgTex);
+            DestroyTex(ref _hostRowTex);
+            DestroyTex(ref _guestRowTex);
+            DestroyTex(ref _hostBorderTex);
+            DestroyTex(ref _guestBorderTex);
+            DestroyTex(ref _avatarBgTex);
+        }
+
+        private static void DestroyTex(ref Texture2D tex)
+        {
+            if (tex != null)
             {
-                UnityEngine.Object.Destroy(_darkBgTex);
-                _darkBgTex = null;
+                UnityEngine.Object.Destroy(tex);
+                tex = null;
             }
+        }
+
+        private static Texture2D CreateSolidTexture(Color color)
+        {
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, color);
+            tex.Apply();
+            tex.hideFlags = HideFlags.HideAndDontSave;
+            return tex;
         }
 
         public void InitializeFromSettings(PluginSettings settings)
@@ -148,6 +184,12 @@ namespace Dd2RadminCoop.Plugin.UI
                     RefreshDetectedRadminIp();
                 }
 
+                if (_menuOpen && _selectedTab == 1 && Time.unscaledTime >= _nextHeroListRefreshAt)
+                {
+                    _nextHeroListRefreshAt = Time.unscaledTime + 0.4f;
+                    RefreshPartyHeroesCache();
+                }
+
                 for (int i = _toasts.Count - 1; i >= 0; i--)
                 {
                     if (Time.unscaledTime >= _toasts[i].ExpiresAt)
@@ -170,13 +212,12 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void EnsureStyles()
         {
-            if (_darkBgTex == null)
-            {
-                _darkBgTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
-                _darkBgTex.SetPixel(0, 0, new Color(0.06f, 0.06f, 0.08f, 0.84f));
-                _darkBgTex.Apply();
-                _darkBgTex.hideFlags = HideFlags.HideAndDontSave;
-            }
+            if (_darkBgTex == null) _darkBgTex = CreateSolidTexture(new Color(0.06f, 0.06f, 0.08f, 0.84f));
+            if (_hostRowTex == null) _hostRowTex = CreateSolidTexture(new Color(0.14f, 0.13f, 0.09f, 0.88f));
+            if (_guestRowTex == null) _guestRowTex = CreateSolidTexture(new Color(0.08f, 0.15f, 0.22f, 0.90f));
+            if (_hostBorderTex == null) _hostBorderTex = CreateSolidTexture(new Color(0.86f, 0.72f, 0.35f, 0.95f));
+            if (_guestBorderTex == null) _guestBorderTex = CreateSolidTexture(new Color(0.43f, 0.78f, 0.97f, 0.95f));
+            if (_avatarBgTex == null) _avatarBgTex = CreateSolidTexture(new Color(0.04f, 0.04f, 0.06f, 0.95f));
 
             if (_hudBoxStyle != null) return;
 
@@ -234,6 +275,47 @@ namespace Dd2RadminCoop.Plugin.UI
                 fontStyle = FontStyle.Bold
             };
             _headerStyle.normal.textColor = new Color(0.95f, 0.82f, 0.45f);
+
+            _heroRowHostStyle = new GUIStyle(GUI.skin.box)
+            {
+                padding = new RectOffset(6, 8, 5, 5),
+                margin = new RectOffset(0, 0, 3, 3)
+            };
+            _heroRowHostStyle.normal.background = _hostRowTex;
+
+            _heroRowGuestStyle = new GUIStyle(GUI.skin.box)
+            {
+                padding = new RectOffset(6, 8, 5, 5),
+                margin = new RectOffset(0, 0, 3, 3)
+            };
+            _heroRowGuestStyle.normal.background = _guestRowTex;
+
+            _heroNameStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                richText = true,
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+            _heroNameStyle.normal.textColor = Color.white;
+
+            _heroSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                richText = true,
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+            _heroSubStyle.normal.textColor = new Color(0.85f, 0.85f, 0.88f);
+
+            _heroMonogramStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 15,
+                fontStyle = FontStyle.Bold
+            };
+            _heroMonogramStyle.normal.textColor = new Color(0.95f, 0.86f, 0.62f);
         }
 
         public void DrawOnGui()
@@ -329,7 +411,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (mode == GameModeType.HERO_SELECT)
             {
-                _hudLineContext = $"Слоты Гостя на Перекрёстке: <b>#{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}</b>";
+                _hudLineContext = "Перекрёсток: выбор героев 2+2 (в меню F8)";
             }
             else if (mode == GameModeType.DRIVING)
             {
@@ -559,7 +641,14 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUILayout.BeginHorizontal();
             if (GUILayout.Toggle(_selectedTab == 0, "1. Подключение (Radmin VPN)", "Button")) _selectedTab = 0;
-            if (GUILayout.Toggle(_selectedTab == 1, "2. Правила, Руль и AFK", "Button")) _selectedTab = 1;
+            if (GUILayout.Toggle(_selectedTab == 1, "2. Герои, Правила и AFK", "Button"))
+            {
+                if (_selectedTab != 1)
+                {
+                    _selectedTab = 1;
+                    _nextHeroListRefreshAt = 0f;
+                }
+            }
             if (devEnabled && GUILayout.Toggle(_selectedTab == 2, "3. Разработчик", "Button")) _selectedTab = 2;
             GUILayout.EndHorizontal();
 
@@ -679,6 +768,218 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndScrollView();
         }
 
+        private void RefreshPartyHeroesCache()
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (!CorePlugin.Net.IsGuest && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            {
+                CorePlugin.ReconcileOwnershipWithActiveParty(forceBroadcast: false);
+            }
+
+            _cachedPartyHeroes = CorePlugin.PortraitCache.CollectCurrentPartyHeroes(mode);
+            SyncDraftFromOwnershipIfNeeded();
+        }
+
+        private void SyncDraftFromOwnershipIfNeeded(bool force = false)
+        {
+            string sig = BuildPartySignature(_cachedPartyHeroes);
+            int rev = CorePlugin.Ownership.Revision;
+            if (!force && rev == _draftSyncedOwnershipRevision && sig == _draftPartySignature)
+            {
+                return;
+            }
+
+            _draftSyncedOwnershipRevision = rev;
+            _draftPartySignature = sig;
+            _draftGuestGuids.Clear();
+            for (int i = 0; i < _cachedPartyHeroes.Count; i++)
+            {
+                uint guid = _cachedPartyHeroes[i].ActorGuid;
+                if (CorePlugin.Ownership.GetOwnerOrDefault(guid, SessionRules.HostPeerId) == SessionRules.GuestPeerId)
+                {
+                    _draftGuestGuids.Add(guid);
+                }
+            }
+        }
+
+        private static string BuildPartySignature(List<PartyHeroInfo> heroes)
+        {
+            if (heroes == null || heroes.Count == 0) return string.Empty;
+            var guids = new uint[heroes.Count];
+            for (int i = 0; i < heroes.Count; i++) guids[i] = heroes[i].ActorGuid;
+            Array.Sort(guids);
+            return string.Join(",", guids);
+        }
+
+        private static string BuildHeroMonogram(PartyHeroInfo hero)
+        {
+            string src = !string.IsNullOrWhiteSpace(hero.ClassName) ? hero.ClassName : hero.HeroName;
+            if (string.IsNullOrWhiteSpace(src)) return "?";
+            string[] words = src.Trim().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length >= 2)
+            {
+                return (char.ToUpperInvariant(words[0][0]).ToString() + char.ToUpperInvariant(words[1][0]));
+            }
+            string w = words[0];
+            return w.Length >= 2
+                ? (char.ToUpperInvariant(w[0]).ToString() + char.ToUpperInvariant(w[1]))
+                : char.ToUpperInvariant(w[0]).ToString();
+        }
+
+        private void DrawHeroAssignmentSection(bool canEditRules)
+        {
+            var net = CorePlugin.Net;
+            int partyCount = _cachedPartyHeroes.Count;
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(canEditRules
+                ? "Герои отряда (выберите 2 героев для Гостя)"
+                : "Герои отряда (распределение задаёт Хост)", _headerStyle);
+
+            if (canEditRules && partyCount >= 2)
+            {
+                if (GUILayout.Button("⇄ Поменять пары", GUILayout.Width(135f), GUILayout.Height(22f)))
+                {
+                    CorePlugin.SwapHostAndGuestHeroes();
+                    SyncDraftFromOwnershipIfNeeded(force: true);
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            if (partyCount == 0)
+            {
+                GUILayout.BeginVertical("box");
+                GUILayout.Label("Отряд пока не сформирован. Соберите героев на Перекрёстке или загрузите поход — здесь появится список персонажей с портретами.");
+                GUILayout.EndVertical();
+                return;
+            }
+
+            HeroOwnershipRegistry.GetAllowedGuestCountRange(partyCount, out int minGuest, out int maxGuest);
+            int draftGuestCount = _draftGuestGuids.Count;
+            bool isDraftValid = draftGuestCount >= minGuest && draftGuestCount <= maxGuest;
+
+            string guestLabel = net.IsHost && net.IsPartnerConnected
+                ? $"Гость ({net.PartnerName})"
+                : (net.IsGuest ? "Вы (Гость)" : "Гость");
+            string hostLabel = net.IsGuest && net.IsPartnerConnected
+                ? $"Хост ({net.PartnerName})"
+                : "Хост (Вы)";
+
+            for (int i = 0; i < partyCount; i++)
+            {
+                PartyHeroInfo hero = _cachedPartyHeroes[i];
+                bool activeIsGuest = CorePlugin.Ownership.GetOwnerOrDefault(hero.ActorGuid, SessionRules.HostPeerId) == SessionRules.GuestPeerId;
+                bool shownAsGuest = canEditRules ? _draftGuestGuids.Contains(hero.ActorGuid) : activeIsGuest;
+
+                GUILayout.BeginHorizontal(shownAsGuest ? _heroRowGuestStyle : _heroRowHostStyle, GUILayout.Height(52f));
+
+                // Portrait box (44x44 with colored owner border)
+                Rect avatarOuter = GUILayoutUtility.GetRect(44f, 44f, GUILayout.Width(44f), GUILayout.Height(44f));
+                if (Event.current.type == EventType.Repaint)
+                {
+                    GUI.DrawTexture(avatarOuter, shownAsGuest ? _guestBorderTex : _hostBorderTex);
+                    Rect avatarInner = new Rect(avatarOuter.x + 2f, avatarOuter.y + 2f, avatarOuter.width - 4f, avatarOuter.height - 4f);
+                    GUI.DrawTexture(avatarInner, _avatarBgTex);
+
+                    Sprite portrait = CorePlugin.PortraitCache.GetPortraitSprite(hero.ActorDataId, hero.ModeId);
+                    if (!HeroPortraitCache.DrawSpriteInRect(avatarInner, portrait))
+                    {
+                        GUI.Label(avatarInner, BuildHeroMonogram(hero), _heroMonogramStyle);
+                    }
+                }
+
+                GUILayout.Space(8f);
+
+                // Name, class, rank and owner line
+                GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+                string title = hero.DisplayLabel;
+                string rankTag = $"<color=#999999>[Поз. {hero.SlotIndex + 1}]</color>";
+                GUILayout.Label($"{rankTag} {title}", _heroNameStyle);
+
+                string ownerLine = shownAsGuest
+                    ? $"<color=#6ec6f7>Управляет: {guestLabel}</color>"
+                    : $"<color=#e8c468>Управляет: {hostLabel}</color>";
+                if (canEditRules && shownAsGuest != activeIsGuest)
+                {
+                    ownerLine += "  <color=#ffd166>(черновик)</color>";
+                }
+                GUILayout.Label(ownerLine, _heroSubStyle);
+                GUILayout.EndVertical();
+
+                // Right-side action button
+                GUILayout.BeginVertical(GUILayout.Width(148f));
+                GUILayout.FlexibleSpace();
+                if (canEditRules)
+                {
+                    Color prevBg = GUI.backgroundColor;
+                    GUI.backgroundColor = shownAsGuest
+                        ? new Color(0.45f, 0.80f, 1.0f, 1f)
+                        : new Color(0.95f, 0.82f, 0.48f, 1f);
+                    string btnText = shownAsGuest ? "✓ Играет Гость" : "Играет Хост";
+                    if (GUILayout.Button(btnText, GUILayout.Width(144f), GUILayout.Height(30f)))
+                    {
+                        if (_draftGuestGuids.Contains(hero.ActorGuid))
+                        {
+                            _draftGuestGuids.Remove(hero.ActorGuid);
+                        }
+                        else
+                        {
+                            _draftGuestGuids.Add(hero.ActorGuid);
+                        }
+
+                        if (_draftGuestGuids.Count >= minGuest && _draftGuestGuids.Count <= maxGuest)
+                        {
+                            if (CorePlugin.ApplyHostHeroAssignment(_draftGuestGuids))
+                            {
+                                SyncDraftFromOwnershipIfNeeded(force: true);
+                            }
+                        }
+                    }
+                    GUI.backgroundColor = prevBg;
+                }
+                else if (!activeIsGuest && net.IsPartnerConnected)
+                {
+                    if (GUILayout.Button("Попросить героя", GUILayout.Width(144f), GUILayout.Height(28f)))
+                    {
+                        CorePlugin.RequestHeroFromHost(hero);
+                    }
+                }
+                else
+                {
+                    GUILayout.Label("<color=#6ec6f7><b>★ Ваш герой</b></color>", _heroSubStyle, GUILayout.Width(144f));
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndVertical();
+
+                GUILayout.EndHorizontal();
+            }
+
+            // Status / strict 2+2 hint bar
+            if (canEditRules)
+            {
+                GUILayout.BeginHorizontal();
+                if (isDraftValid)
+                {
+                    string rangeHint = minGuest == maxGuest
+                        ? $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}). Привязка сохраняется при перестановке в строю.</color>"
+                        : $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}).</color>";
+                    GUILayout.Label(rangeHint, _heroSubStyle);
+                }
+                else
+                {
+                    string warnText = draftGuestCount < minGuest
+                        ? $"<color=#ffd166>Выберите ещё {minGuest - draftGuestCount} героя для Гостя (нужно ровно {minGuest}, выбрано {draftGuestCount})</color>"
+                        : $"<color=#ffd166>Снимите выбор с {draftGuestCount - maxGuest} героя (нужно ровно {maxGuest}, выбрано {draftGuestCount})</color>";
+                    GUILayout.Label(warnText, _heroSubStyle);
+                    if (GUILayout.Button("Отмена", GUILayout.Width(74f), GUILayout.Height(20f)))
+                    {
+                        SyncDraftFromOwnershipIfNeeded(force: true);
+                    }
+                }
+                GUILayout.EndHorizontal();
+            }
+        }
+
         private void DrawRulesAndControlsTab()
         {
             var net = CorePlugin.Net;
@@ -703,6 +1004,9 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndHorizontal();
 
             GUILayout.Space(10f);
+            DrawHeroAssignmentSection(canEditRules);
+
+            GUILayout.Space(10f);
             GUILayout.Label(canEditRules
                 ? "Правила сессии (управляет Хост, синхронизируются мгновенно)"
                 : "Текущие правила сессии (установлены Хостом)", _headerStyle);
@@ -714,32 +1018,15 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.Label(rules.FullSyncMode
                 ? "  • Вкл: оба переключают вкладки Алтаря/Трактира (барьер синхр.), оба покупают, выбирают и отправляются в путь. Без кнопки «Готов»."
                 : "  • Выкл: вкладки независимы; выезд (Embark) и выборы событий принимает Хост; оба покупают и выбирают развилки (first wins).");
-            GUILayout.Label("  • Всегда: бой строго 2+2, мини-игра Святилища у владельца героя, в пути вкладки локальны, пауза по Esc отключена.");
-
-            GUILayout.Space(6f);
-            GUILayout.Label($"Слоты героев Гостя на Перекрёстке: #{rules.GuestHeroSlots[0] + 1} и #{rules.GuestHeroSlots[1] + 1}");
-            GUILayout.BeginHorizontal();
-            int[] newSlots = rules.GuestHeroSlots;
-            if (GUILayout.Button("Гостю: 3 и 4")) newSlots = new[] { 2, 3 };
-            if (GUILayout.Button("Гостю: 1 и 2")) newSlots = new[] { 0, 1 };
-            if (GUILayout.Button("Гостю: 1 и 3")) newSlots = new[] { 0, 2 };
-            if (GUILayout.Button("Гостю: 2 и 4")) newSlots = new[] { 1, 3 };
-            GUILayout.EndHorizontal();
+            GUILayout.Label("  • Всегда: бой строго 2+2 по выбранным героям, мини-игра Святилища у владельца героя, в пути вкладки локальны, пауза по Esc отключена.");
 
             GUI.enabled = true;
 
-            if (canEditRules && (newFullSync != rules.FullSyncMode
-                || newSlots[0] != rules.GuestHeroSlots[0]
-                || newSlots[1] != rules.GuestHeroSlots[1]))
+            if (canEditRules && newFullSync != rules.FullSyncMode)
             {
-                bool fullSyncChanged = newFullSync != rules.FullSyncMode;
                 rules.FullSyncMode = newFullSync;
-                rules.GuestHeroSlots = newSlots;
                 rules.Normalize();
-                if (fullSyncChanged)
-                {
-                    CorePlugin.TabSync.Reset();
-                }
+                CorePlugin.TabSync.Reset();
                 CorePlugin.Settings.SaveRulesToConfig(rules);
                 CorePlugin.BroadcastSessionRules();
             }

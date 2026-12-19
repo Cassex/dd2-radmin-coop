@@ -44,6 +44,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private readonly ManualLogSource _log;
 
         private bool _applyingRemote;
+        private int _localCrossroadsMutationDepth;
 
         public AltarAndCrossroadsSyncController(
             Harmony harmony,
@@ -83,7 +84,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
                 prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "AddToFirstPossibleSlot",
-                prefix: nameof(AddToFirstPossibleSlotPrefix));
+                prefix: nameof(AddToFirstPossibleSlotPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "SwapActorGuidsAtRosterIndexes",
                 prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterIndex",
@@ -91,7 +92,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterSlotWithActorGuid",
                 prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "OnRandomCompositionButton",
-                postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "SetPartyLoadout",
+                prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
             TryPatch(harmony, typeof(EventHeroSelectPathChange), "Trigger",
@@ -130,6 +133,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         public void OnModeChanged(GameModeType newMode)
         {
+            _localCrossroadsMutationDepth = 0;
             if (newMode == GameModeType.ALTAR_OF_HOPE)
             {
                 _barrier.BeginStage(BarrierStage.AltarEmbark);
@@ -141,15 +145,36 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
-        public void CaptureCurrentCrossroadsOwnership()
+        public void CaptureCurrentCrossroadsOwnership(bool forceBroadcast = false)
         {
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
             if (hs == null) return;
             List<uint> selected = SelectedActorGuidsRef(hs);
-            if (selected != null && selected.Count > 0)
+            if (selected == null) return;
+
+            var activeGuids = new List<uint>(selected.Count);
+            for (int i = 0; i < selected.Count; i++)
             {
-                _ownership.AssignFromPartyOrder(selected, _getRules());
-                if (_net.IsHost && _net.IsPartnerConnected)
+                if (selected[i] != 0) activeGuids.Add(selected[i]);
+            }
+
+            if (activeGuids.Count == 0)
+            {
+                if (!_net.IsGuest)
+                {
+                    _ownership.Clear();
+                }
+                return;
+            }
+
+            if (Dd2RadminCoopRuntime.Instance != null)
+            {
+                Dd2RadminCoopRuntime.Instance.ReconcileOwnershipWithActiveParty(forceBroadcast: forceBroadcast, explicitGuids: activeGuids);
+            }
+            else if (!_net.IsGuest)
+            {
+                bool changed = _ownership.ReconcileWithParty(activeGuids);
+                if ((changed || forceBroadcast) && _net.IsHost && _net.IsPartnerConnected)
                 {
                     _net.SendReliable(PacketType.HeroOwnershipSync, _ownership.Write);
                 }
@@ -384,6 +409,100 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     {
                         _applyingRemote = false;
                     }
+                    break;
+                }
+
+                case CampaignActionType.CrossroadsAssignHeroSlot:
+                {
+                    var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                    if (hs == null) return;
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        if (req.SlotIndex == -1 && req.ActorGuid != 0)
+                        {
+                            hs.AddToFirstPossibleSlot(req.ActorGuid);
+                        }
+                        else if (req.SlotIndex == -2 && req.ActorGuid != 0)
+                        {
+                            hs.ClearRosterSlotWithActorGuid(req.ActorGuid);
+                        }
+                        else if (req.SlotIndex >= 0 && req.ActorGuid == 0)
+                        {
+                            hs.ClearRosterIndex(req.SlotIndex);
+                        }
+                        else if (req.SlotIndex >= 0 && req.ActorGuid != 0)
+                        {
+                            hs.SetHeroSelection(req.ActorGuid, req.SlotIndex, playNarration: false);
+                        }
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _barrier.SetReady(req.SenderPeerId, false);
+                    BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                    break;
+                }
+
+                case CampaignActionType.CrossroadsFullRosterSync:
+                {
+                    var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                    if (hs == null) return;
+
+                    string cmd = req.StringArg1 ?? string.Empty;
+                    _applyingRemote = true;
+                    try
+                    {
+                        if (cmd == "RANDOM")
+                        {
+                            hs.OnRandomCompositionButton();
+                        }
+                        else if (cmd.StartsWith("SWAP|", StringComparison.Ordinal))
+                        {
+                            string[] parts = cmd.Split('|');
+                            if (parts.Length == 3
+                                && int.TryParse(parts[1], out int idx1)
+                                && int.TryParse(parts[2], out int idx2))
+                            {
+                                List<uint> current = SelectedActorGuidsRef(hs);
+                                if (current != null && idx1 >= 0 && idx2 >= 0 && idx1 < current.Count && idx2 < current.Count && idx1 != idx2)
+                                {
+                                    uint g1 = current[idx1];
+                                    uint g2 = current[idx2];
+                                    if (g1 != 0) hs.ClearRosterIndex(idx1);
+                                    if (g2 != 0) hs.ClearRosterIndex(idx2);
+                                    if (g2 != 0) hs.SetHeroSelection(g2, idx1, playNarration: false);
+                                    if (g1 != 0) hs.SetHeroSelection(g1, idx2, playNarration: false);
+                                }
+                            }
+                        }
+                        else if (cmd.StartsWith("LOADOUT|", StringComparison.Ordinal))
+                        {
+                            string raw = cmd.Substring("LOADOUT|".Length);
+                            var guids = new List<uint>(4);
+                            foreach (string part in raw.Split(','))
+                            {
+                                if (uint.TryParse(part.Trim(), out uint g))
+                                {
+                                    guids.Add(g);
+                                }
+                            }
+                            if (guids.Count > 0)
+                            {
+                                hs.SetPartyLoadout(guids);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _barrier.SetReady(req.SenderPeerId, false);
+                    BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
                     break;
                 }
 
@@ -897,7 +1016,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         public void BroadcastCurrentCrossroadsRoster(bool isFullShuffle = false)
         {
-            if (!_net.IsPartnerConnected) return;
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
             if (hs == null) return;
 
@@ -908,13 +1027,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             CoopDiagLog.Write("CROSSROADS_OUT", $"slots=[{encoded}] shuffle={isFullShuffle}");
             _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
-                SenderPeerId = _net.LocalPeerId,
+                SenderPeerId = SessionRules.HostPeerId,
                 IsRequestToHost = false,
                 ActionType = CampaignActionType.CrossroadsFullRosterSync,
                 StringArg1 = encoded,
-                BoolArg = isFullShuffle
+                BoolArg = true
             }.Write);
-            CaptureCurrentCrossroadsOwnership();
+            CaptureCurrentCrossroadsOwnership(forceBroadcast: true);
         }
 
         private void ApplyRemoteCrossroadsFullRoster(byte senderPeerId, string encodedGuids, bool applyAllSlots)
@@ -930,16 +1049,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 uint.TryParse(parts[i].Trim(), out target[i]);
             }
 
-            var rules = _getRules();
             List<uint> current = SelectedActorGuidsRef(hs);
             string beforeStr = current != null ? string.Join(",", current.Select(g => g.ToString())) : "null";
             int count = Math.Min(target.Length, current != null ? current.Count : target.Length);
 
-            // CRITICAL: Only touch the sender's 2 owned slots (unless it's a full-party random shuffle),
-            // so simultaneous picks by Host & Guest NEVER wipe out each other's slots!
+            // Host-authoritative 4-slot apply: clear all changed slots first so swaps/reorders never collide on duplicate GUIDs.
             for (int i = 0; i < count; i++)
             {
-                if (!applyAllSlots && rules.GetSlotOwner(i) != senderPeerId) continue;
                 if (current != null && current[i] != 0 && current[i] != target[i])
                 {
                     hs.ClearRosterIndex(i);
@@ -948,7 +1064,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             for (int i = 0; i < count; i++)
             {
-                if (!applyAllSlots && rules.GetSlotOwner(i) != senderPeerId) continue;
                 if (target[i] != 0 && (current == null || current[i] != target[i]))
                 {
                     hs.SetHeroSelection(target[i], i, playNarration: false);
@@ -956,8 +1071,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
 
             string afterStr = current != null ? string.Join(",", current.Select(g => g.ToString())) : "null";
-            CoopDiagLog.Write("CROSSROADS_APPLY", $"from={senderPeerId} before=[{beforeStr}] target=[{encodedGuids}] after=[{afterStr}] shuffle={applyAllSlots}");
-            CaptureCurrentCrossroadsOwnership();
+            CoopDiagLog.Write("CROSSROADS_APPLY", $"from={senderPeerId} before=[{beforeStr}] target=[{encodedGuids}] after=[{afterStr}]");
         }
 
         private static bool AddToFirstPossibleSlotPrefix(HeroSelectBhv __instance, uint actorGuid, ref bool __result)
@@ -965,31 +1079,29 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
 
-            var rules = inst._getRules();
-            List<uint> current = SelectedActorGuidsRef(__instance);
-            if (current == null) return true;
-
-            // Find first empty slot owned by the local player
-            int myEmptySlot = -1;
-            for (int i = 0; i < current.Count; i++)
+            if (inst._net.IsGuest)
             {
-                if (current[i] == 0 && rules.GetSlotOwner(i) == inst._net.LocalPeerId)
+                if (inst._localCrossroadsMutationDepth > 0)
                 {
-                    myEmptySlot = i;
-                    break;
+                    __result = false;
+                    return false;
                 }
-            }
 
-            if (myEmptySlot < 0)
-            {
-                inst._pushToast("Оба ваших слота заняты! Кликните по своему слоту для замены героя.");
-                __result = false;
+                CoopDiagLog.Write("CROSSROADS_REQ", $"addFirst actor={actorGuid}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsAssignHeroSlot,
+                    ActorGuid = actorGuid,
+                    SlotIndex = -1
+                }.Write);
+                __result = true;
                 return false;
             }
 
-            __instance.SetHeroSelection(actorGuid, myEmptySlot, playNarration: true);
-            __result = true;
-            return false;
+            inst._localCrossroadsMutationDepth++;
+            return true;
         }
 
         private static bool SwapActorGuidsPrefix(HeroSelectBhv __instance, HeroSelectActorUIBhv rosterSlot1, HeroSelectActorUIBhv rosterSlot2)
@@ -998,16 +1110,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
             if (rosterSlot1 == null || rosterSlot2 == null) return true;
 
-            var rules = inst._getRules();
-            int idx1 = rosterSlot1.RosterIndex;
-            int idx2 = rosterSlot2.RosterIndex;
-
-            if (rules.GetSlotOwner(idx1) != inst._net.LocalPeerId || rules.GetSlotOwner(idx2) != inst._net.LocalPeerId)
+            if (inst._net.IsGuest)
             {
-                inst._pushToast("Нельзя переносить героя в чужой слот на Перекрёстке!");
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                int idx1 = rosterSlot1.RosterIndex;
+                int idx2 = rosterSlot2.RosterIndex;
+                CoopDiagLog.Write("CROSSROADS_REQ", $"swap {idx1}<->{idx2}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsFullRosterSync,
+                    StringArg1 = $"SWAP|{idx1}|{idx2}"
+                }.Write);
                 return false;
             }
 
+            inst._localCrossroadsMutationDepth++;
             return true;
         }
 
@@ -1016,13 +1135,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
-            var rules = inst._getRules();
-            if (rules.GetSlotOwner(index) != inst._net.LocalPeerId)
+            if (inst._net.IsGuest)
             {
-                inst._pushToast("Нельзя убирать героя из чужого слота!");
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                CoopDiagLog.Write("CROSSROADS_REQ", $"clearIdx={index}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsAssignHeroSlot,
+                    ActorGuid = 0,
+                    SlotIndex = index
+                }.Write);
                 return false;
             }
 
+            inst._localCrossroadsMutationDepth++;
             return true;
         }
 
@@ -1031,25 +1159,97 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
 
-            List<uint> current = SelectedActorGuidsRef(__instance);
-            if (current != null)
+            if (inst._net.IsGuest)
             {
-                int idx = current.IndexOf(actorGuid);
-                if (idx >= 0 && inst._getRules().GetSlotOwner(idx) != inst._net.LocalPeerId)
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                CoopDiagLog.Write("CROSSROADS_REQ", $"clearGuid={actorGuid}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
                 {
-                    inst._pushToast("Нельзя убирать героя напарника!");
-                    return false;
-                }
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsAssignHeroSlot,
+                    ActorGuid = actorGuid,
+                    SlotIndex = -2
+                }.Write);
+                return false;
             }
 
+            inst._localCrossroadsMutationDepth++;
+            return true;
+        }
+
+        private static bool RandomCompositionPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            if (inst._net.IsGuest)
+            {
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                CoopDiagLog.Write("CROSSROADS_REQ", "random");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsFullRosterSync,
+                    StringArg1 = "RANDOM"
+                }.Write);
+                return false;
+            }
+
+            inst._localCrossroadsMutationDepth++;
+            return true;
+        }
+
+        private static bool SetPartyLoadoutPrefix(IReadOnlyList<uint> loadoutGuids)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || loadoutGuids == null) return true;
+
+            if (inst._net.IsGuest)
+            {
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                string encoded = string.Join(",", loadoutGuids.Select(g => g.ToString()));
+                CoopDiagLog.Write("CROSSROADS_REQ", $"loadout=[{encoded}]");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsFullRosterSync,
+                    StringArg1 = "LOADOUT|" + encoded
+                }.Write);
+                return false;
+            }
+
+            inst._localCrossroadsMutationDepth++;
             return true;
         }
 
         private static void CrossroadsRosterChangedPostfix(MethodBase __originalMethod)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
-            bool isRandom = __originalMethod != null && __originalMethod.Name == "OnRandomCompositionButton";
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
+
+            if (inst._localCrossroadsMutationDepth > 0)
+            {
+                inst._localCrossroadsMutationDepth--;
+            }
+
+            if (inst._localCrossroadsMutationDepth > 0)
+            {
+                return;
+            }
+
+            inst._barrier.SetReady(SessionRules.HostPeerId, false);
+            inst._net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
+            {
+                w.Put((byte)BarrierStage.CrossroadsEmbark);
+                w.Put(SessionRules.HostPeerId);
+                w.Put(false);
+            });
+
+            bool isRandom = __originalMethod != null
+                && (__originalMethod.Name == "OnRandomCompositionButton" || __originalMethod.Name == "SetPartyLoadout");
             inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isRandom);
         }
 
@@ -1058,37 +1258,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
-            var rules = inst._getRules();
-            byte slotOwner = rules.GetSlotOwner(index);
-            if (slotOwner != inst._net.LocalPeerId)
+            if (inst._net.IsGuest)
             {
-                CoopDiagLog.Write("CROSSROADS_BLOCK", $"slot={index} owner={slotOwner} local={inst._net.LocalPeerId} actor={replaceActorGuid}");
-                string ownerTitle = slotOwner == SessionRules.HostPeerId ? "Хосту" : "Гостю";
-                inst._pushToast($"Слот #{index + 1} принадлежит {ownerTitle} (ваши слоты выделены в HUD)");
+                if (inst._localCrossroadsMutationDepth > 0) return false;
+                CoopDiagLog.Write("CROSSROADS_REQ", $"setSlot={index} actor={replaceActorGuid}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsAssignHeroSlot,
+                    ActorGuid = replaceActorGuid,
+                    SlotIndex = index
+                }.Write);
                 return false;
             }
 
-            List<uint> current = SelectedActorGuidsRef(__instance);
-            if (current != null && replaceActorGuid != 0 && current.Contains(replaceActorGuid))
-            {
-                int existingIdx = current.IndexOf(replaceActorGuid);
-                if (existingIdx >= 0 && existingIdx != index && rules.GetSlotOwner(existingIdx) != inst._net.LocalPeerId)
-                {
-                    CoopDiagLog.Write("CROSSROADS_BLOCK", $"duplicate actor={replaceActorGuid} already in partner slot={existingIdx}");
-                    inst._pushToast("Этот герой уже выбран напарником!");
-                    return false;
-                }
-            }
-
-            inst._barrier.SetReady(inst._net.LocalPeerId, false);
-            inst._net.SendReliable(PacketType.ReadyBarrierUpdate, w =>
-            {
-                w.Put((byte)BarrierStage.CrossroadsEmbark);
-                w.Put(inst._net.LocalPeerId);
-                w.Put(false);
-            });
-
-            // Note: CrossroadsRosterChangedPostfix broadcasts the clean CrossroadsFullRosterSync AFTER SetHeroSelection runs!
+            inst._localCrossroadsMutationDepth++;
             return true;
         }
 
@@ -1131,7 +1316,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 var partyGuids = SoftJsonResyncService.GetPartyActors().Select(a => a.ActorGuid).ToArray();
                 if (partyGuids.Length > 0)
                 {
-                    _ownership.AssignFromPartyOrder(partyGuids, _getRules());
+                    if (Dd2RadminCoopRuntime.Instance != null)
+                    {
+                        Dd2RadminCoopRuntime.Instance.ReconcileOwnershipWithActiveParty(forceBroadcast: false, explicitGuids: partyGuids);
+                    }
+                    else
+                    {
+                        _ownership.ReconcileWithParty(partyGuids);
+                    }
                 }
             }
         }

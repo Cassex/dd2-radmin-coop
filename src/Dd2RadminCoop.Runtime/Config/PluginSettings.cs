@@ -26,6 +26,7 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<bool> DefaultRequireSpendApproval { get; }
         public ConfigEntry<int> DefaultVoteTimeoutSeconds { get; }
         public ConfigEntry<string> DefaultGuestSlots { get; }
+        public ConfigEntry<string> SavedHeroOwnershipHints { get; }
 
         public ConfigEntry<bool> DeveloperMode { get; }
         public ConfigEntry<bool> AutoHotReloadOnBuild { get; }
@@ -70,7 +71,9 @@ namespace Dd2RadminCoop.Plugin.Config
             DefaultVoteTimeoutSeconds = config.Bind("ПравилаХоста", "ТаймерГолосованияСек", 20,
                 "Сколько секунд длится голосование до броска монетки 50/50 при споре.");
             DefaultGuestSlots = config.Bind("ПравилаХоста", "СлотыГероевГостя", "3,4",
-                "Какие 2 слота на Перекрёстке принадлежат Гостю (нумерация 1..4, по умолчанию 3,4).");
+                "Устаревший параметр (оставлен для совместимости); распределение героев теперь задаётся по персонажам в F8.");
+            SavedHeroOwnershipHints = config.Bind("ПравилаХоста", "НазначениеГероев", string.Empty,
+                "Последнее распределение героев по ActorGuid (формат guid:owner) для восстановления после перезапуска игры.");
 
             DeveloperMode = config.Bind("Разработчик", "РежимРазработчика", false,
                 "Включает вкладку «3. Разработчик» в окне F8 (hot-reload кода и аккуратная перезагрузка сейва у Хоста).");

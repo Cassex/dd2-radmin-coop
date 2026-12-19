@@ -2339,7 +2339,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 var partyGuids = SoftJsonResyncService.GetPartyActors().Select(a => a.ActorGuid).ToArray();
                 if (partyGuids.Length > 0)
                 {
-                    _ownership.AssignFromPartyOrder(partyGuids, _getRules());
+                    if (Dd2RadminCoopRuntime.Instance != null)
+                    {
+                        Dd2RadminCoopRuntime.Instance.ReconcileOwnershipWithActiveParty(forceBroadcast: false, explicitGuids: partyGuids);
+                    }
+                    else
+                    {
+                        _ownership.ReconcileWithParty(partyGuids);
+                    }
                 }
             }
         }

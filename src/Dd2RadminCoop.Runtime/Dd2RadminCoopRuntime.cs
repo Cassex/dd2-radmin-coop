@@ -55,6 +55,7 @@ namespace Dd2RadminCoop.Plugin
         public WindowTabSyncController TabSync { get; }
         public PartnerCursorOverlay CursorOverlay { get; }
         public PingOverlayManager Pings { get; }
+        public HeroPortraitCache PortraitCache { get; }
         public CoopUiController Ui { get; }
 
         public int HotReloadGeneration { get; }
@@ -73,6 +74,9 @@ namespace Dd2RadminCoop.Plugin
         private float _modeMismatchSince = -1f;
         private float _lastAutoCatchupAt = -999f;
         private float _nextBeaconTime;
+        private Dictionary<uint, byte> _savedOwnershipHints;
+        private float _nextOwnershipMonitorAt;
+        private float _lastHeroRequestToastAt = -10f;
 
         // Hot-reload seamless reconnect state
         private float _hotReloadSkipCheckpointUntil = -1f;
@@ -107,6 +111,8 @@ namespace Dd2RadminCoop.Plugin
             CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE", Settings.DeveloperMode.Value);
             Rules = Settings.CreateInitialRules();
             Ownership = new HeroOwnershipRegistry();
+            _savedOwnershipHints = HeroOwnershipRegistry.ParseHints(Settings.SavedHeroOwnershipHints.Value);
+            PortraitCache = new HeroPortraitCache();
             Arbiter = new FirstWinsArbiter();
             TabCoordinator = new TabSyncCoordinator();
             Votes = new VoteCoordinator();
@@ -258,6 +264,7 @@ namespace Dd2RadminCoop.Plugin
                 Discovery?.Dispose();
                 HarmonyInstance?.UnpatchSelf();
                 Ui?.DisposeResources();
+                PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 TabSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
@@ -431,6 +438,7 @@ namespace Dd2RadminCoop.Plugin
                 Discovery?.Dispose();
                 HarmonyInstance?.UnpatchSelf();
                 Ui?.DisposeResources();
+                PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 TabSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
@@ -444,6 +452,155 @@ namespace Dd2RadminCoop.Plugin
         {
             if (!Net.IsPartnerConnected) return;
             Net.SendReliable(PacketType.SessionRulesSync, Rules.Write);
+        }
+
+        public void BroadcastHeroOwnership()
+        {
+            if (!Net.IsHost || !Net.IsPartnerConnected) return;
+            if (Ownership.Map.Count == 0) return;
+            Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
+        }
+
+        public bool ReconcileOwnershipWithActiveParty(bool forceBroadcast = false, IReadOnlyList<uint> explicitGuids = null)
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            IReadOnlyList<uint> partyGuids = explicitGuids ?? HeroPortraitCache.CollectCurrentPartyGuids(mode);
+
+            if (partyGuids == null || partyGuids.Count == 0)
+            {
+                return false;
+            }
+
+            if (Net.IsGuest && Net.IsPartnerConnected)
+            {
+                // Guest is non-authoritative when connected; only fallback if Host map has not arrived yet.
+                if (Ownership.Map.Count == 0)
+                {
+                    Ownership.ReconcileWithParty(partyGuids);
+                }
+                return false;
+            }
+
+            bool changed = Ownership.ReconcileWithParty(partyGuids, _savedOwnershipHints);
+            if (changed)
+            {
+                PersistOwnershipHints();
+                CoopDiagLog.Write("OWNERSHIP_RECONCILE", $"mode={mode} map=[{Ownership.FormatCompact()}]");
+            }
+
+            if ((changed || forceBroadcast) && Net.IsHost && Net.IsPartnerConnected)
+            {
+                Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
+            }
+
+            return changed;
+        }
+
+        public bool ApplyHostHeroAssignment(IReadOnlyCollection<uint> guestGuids)
+        {
+            if (Net.IsGuest) return false;
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            var partyGuids = HeroPortraitCache.CollectCurrentPartyGuids(mode);
+            if (partyGuids.Count == 0) return false;
+
+            if (!Ownership.TrySetGuestHeroes(partyGuids, guestGuids))
+            {
+                return false;
+            }
+
+            PersistOwnershipHints();
+            CoopDiagLog.Write("OWNERSHIP_ASSIGN", $"mode={mode} map=[{Ownership.FormatCompact()}]");
+
+            if (Net.IsHost && Net.IsPartnerConnected)
+            {
+                Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
+            }
+
+            string summary = FormatGuestHeroesSummary(mode);
+            Ui.PushToast(string.IsNullOrEmpty(summary)
+                ? "Распределение героев обновлено"
+                : $"Герои Гостя: {summary}");
+            return true;
+        }
+
+        public bool SwapHostAndGuestHeroes()
+        {
+            if (Net.IsGuest) return false;
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            var partyGuids = HeroPortraitCache.CollectCurrentPartyGuids(mode);
+            if (partyGuids.Count == 0) return false;
+
+            if (!Ownership.TrySwapAllOwners(partyGuids))
+            {
+                return false;
+            }
+
+            PersistOwnershipHints();
+            CoopDiagLog.Write("OWNERSHIP_SWAP", $"mode={mode} map=[{Ownership.FormatCompact()}]");
+
+            if (Net.IsHost && Net.IsPartnerConnected)
+            {
+                Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
+            }
+
+            string summary = FormatGuestHeroesSummary(mode);
+            Ui.PushToast(string.IsNullOrEmpty(summary)
+                ? "Пары героев поменяны местами"
+                : $"Пары поменяны! Герои Гостя: {summary}");
+            return true;
+        }
+
+        public void RequestHeroFromHost(PartyHeroInfo hero)
+        {
+            if (!Net.IsGuest || !Net.IsPartnerConnected || hero == null) return;
+            if (Time.unscaledTime - _lastHeroRequestToastAt < 2.5f)
+            {
+                Ui.PushToast("Запрос уже отправлен — подождите пару секунд");
+                return;
+            }
+
+            _lastHeroRequestToastAt = Time.unscaledTime;
+            string heroName = hero.DisplayLabel;
+            Net.SendReliable(PacketType.ToastNotice, w => w.Put($"{Net.LocalPlayerName} просит передать героя: {heroName} (F8)"));
+            Ui.PushToast($"Запрос на героя «{heroName}» отправлен Хосту");
+        }
+
+        public string FormatGuestHeroesSummary(GameModeType mode)
+        {
+            var heroes = PortraitCache.CollectCurrentPartyHeroes(mode);
+            if (heroes.Count == 0) return string.Empty;
+
+            var names = new List<string>(2);
+            for (int i = 0; i < heroes.Count; i++)
+            {
+                if (Ownership.GetOwnerOrDefault(heroes[i].ActorGuid, SessionRules.HostPeerId) == SessionRules.GuestPeerId)
+                {
+                    names.Add(heroes[i].DisplayLabel);
+                }
+            }
+            return string.Join(", ", names);
+        }
+
+        private void PersistOwnershipHints()
+        {
+            if (Ownership.Map.Count == 0) return;
+            foreach (var kv in Ownership.Map)
+            {
+                _savedOwnershipHints[kv.Key] = kv.Value;
+            }
+            // Keep persisted hint dictionary bounded to the latest 16 entries
+            if (_savedOwnershipHints.Count > 16)
+            {
+                var trimmed = new Dictionary<uint, byte>();
+                foreach (var kv in Ownership.Map)
+                {
+                    trimmed[kv.Key] = kv.Value;
+                }
+                _savedOwnershipHints = trimmed;
+            }
+            Settings.SavedHeroOwnershipHints.Value = Ownership.SerializeHints();
         }
 
         public void TriggerForceSync(bool fullCheckpoint)
@@ -475,6 +632,7 @@ namespace Dd2RadminCoop.Plugin
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             BroadcastSessionRules();
+            ReconcileOwnershipWithActiveParty(forceBroadcast: true);
             if (mode == GameModeType.HERO_SELECT)
             {
                 CampaignSync.BroadcastCurrentCrossroadsRoster();
@@ -627,6 +785,14 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Checkpoints.Tick(Rules);
+            if (!Net.IsGuest && Time.unscaledTime >= _nextOwnershipMonitorAt)
+            {
+                _nextOwnershipMonitorAt = Time.unscaledTime + 0.5f;
+                if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+                {
+                    ReconcileOwnershipWithActiveParty(forceBroadcast: false);
+                }
+            }
             RoadSync.Tick(mode);
             CombatSync.Tick(mode);
             InnSync.Tick();
@@ -716,10 +882,7 @@ namespace Dd2RadminCoop.Plugin
             if (Net.IsHost)
             {
                 BroadcastSessionRules();
-                if (Ownership.Map.Count > 0)
-                {
-                    Net.SendReliable(PacketType.HeroOwnershipSync, Ownership.Write);
-                }
+                ReconcileOwnershipWithActiveParty(forceBroadcast: true);
 
                 if (IsHostDevTransitionActive)
                 {
@@ -832,8 +995,19 @@ namespace Dd2RadminCoop.Plugin
                 }
 
                 case PacketType.HeroOwnershipSync:
-                    Ownership.Read(reader);
+                {
+                    bool hadPrevious = Ownership.Map.Count > 0;
+                    bool changed = Ownership.Read(reader);
+                    CoopDiagLog.Write("OWNERSHIP_IN", $"changed={changed} map=[{Ownership.FormatCompact()}]");
+                    if (changed && hadPrevious && Net.IsGuest)
+                    {
+                        string summary = FormatGuestHeroesSummary(ProfileCheckpointCoordinator.GetCurrentGameMode());
+                        Ui.PushToast(string.IsNullOrEmpty(summary)
+                            ? "Хост обновил распределение героев"
+                            : $"Хост назначил ваших героев: {summary}");
+                    }
                     break;
+                }
 
                 case PacketType.ReadyBarrierUpdate:
                 {
@@ -863,6 +1037,7 @@ namespace Dd2RadminCoop.Plugin
                     Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — синхронизирую RNG и состояние!");
                     if (Net.IsHost)
                     {
+                        ReconcileOwnershipWithActiveParty(forceBroadcast: true);
                         SoftResync.BroadcastAuthoritativeSoftPatch($"post-cp-{cp}-rng");
                         GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
                         if (curMode == GameModeType.COMBAT)
