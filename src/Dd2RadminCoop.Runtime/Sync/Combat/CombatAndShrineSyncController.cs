@@ -442,6 +442,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             CoopDiagLog.Write("ACTION_SYNC_IN", $"key={key} skill={pkt.SkillId} target={pkt.TargetGuid} nextGuid={pkt.NextActorGuid} rngBytes={(pkt.RngBundleCompressed != null ? pkt.RngBundleCompressed.Length : 0)}");
         }
 
+        public void ClearStuckWaitBarriers()
+        {
+            _guestWaitingTurnOrderSince = -1f;
+            _guestWaitingTurnOrderRound = -1;
+            _guestWaitingEnemyRngSince = -1f;
+            _guestWaitingEnemyRngKey = string.Empty;
+            _guestWaitingActionSince = -1f;
+            _guestWaitingActionKey = string.Empty;
+
+            if (_deferredScenarioMgr != null)
+            {
+                ExecuteDeferredGuestScenario(_pendingHostScenarioBundle);
+            }
+        }
+
         public void BroadcastCurrentCombatSnapshot()
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;

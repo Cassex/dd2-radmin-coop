@@ -108,6 +108,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             "escalation"
         };
 
+        private static readonly FieldInfo RunValuesMapField =
+            AccessTools.Field(typeof(RunValues), "m_Values");
+
         private static readonly MethodInfo InvUiPopulateSlotsMethod = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
         private static readonly MethodInfo CharSheetPopulateMethod = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
         private static readonly MethodInfo StageCoachRefreshMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
@@ -115,6 +118,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static readonly MethodInfo StageCoachUiStatsUpdateMethod = AccessTools.Method(typeof(StageCoachUiStatsBhv), "UpdateStats");
         private static readonly MethodInfo TrainerUpdatePointsMethod = AccessTools.Method(typeof(InnUpgradeSkillsBhv), "UpdateSkillPointLabel");
         private static readonly MethodInfo CurrencyRefreshMethod = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
+        private static readonly MethodInfo HospitalUpdateValuesMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateValues");
+        private static readonly MethodInfo HospitalUpdateQuirksMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateQuirks");
+        private static readonly MethodInfo HospitalUpdateDiseasesMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateDiseases");
+        private static readonly MethodInfo HospitalUpdateTreatBtnsMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateTreatQuirksButtons");
+        private static readonly MethodInfo HospitalUpdateHealCostMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateHealCost");
+        private static readonly MethodInfo StoreRefreshSlotsMethod = AccessTools.Method(typeof(StoreUiBhv), "RefreshSlots");
+        private static readonly MethodInfo StoreRefreshLabelsMethod = AccessTools.Method(typeof(StoreUiBhv), "RefreshLabels");
+        private static readonly MethodInfo BattleInfoRefreshActorsMethod = AccessTools.Method(typeof(BattleInfoUiBhv), "RefreshActorInfos", new[] { typeof(bool), typeof(bool) });
+        private static readonly MethodInfo BattleInfoQueryTurnOrderMethod = AccessTools.Method(typeof(BattleInfoUiBhv), "QueryTurnOrder", new[] { typeof(bool) });
+        private static readonly MethodInfo BattleInfoRefreshPortraitsMethod = AccessTools.Method(typeof(BattleInfoUiBhv), "RefreshTurnOrderPortraits");
 
         private readonly CoopNetworkTransport _net;
         private readonly ManualLogSource _log;
@@ -322,8 +335,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         if (runValues != null)
                         {
                             var valuesObj = new JObject();
+                            var addedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                            // Collect ALL active RunValues dynamically from m_Values first
+                            try
+                            {
+                                if (RunValuesMapField?.GetValue(runValues) is System.Collections.IDictionary rvDict)
+                                {
+                                    foreach (object keyObj in rvDict.Keys)
+                                    {
+                                        if (keyObj is RunValueType rvt && runValues.GetIsValueTypeActive(rvt))
+                                        {
+                                            string k = rvt.ToString();
+                                            if (!string.IsNullOrEmpty(k) && addedKeys.Add(k))
+                                            {
+                                                valuesObj[k] = runValues.GetValue(rvt);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                            }
+
+                            // Fallback to tracked keys in case m_Values reflection changes
                             foreach (string key in TrackedRunValueKeys)
                             {
+                                if (addedKeys.Contains(key)) continue;
                                 try
                                 {
                                     RunValueType rvt = RunValueType.Parse(key);
@@ -733,6 +772,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     {
                         if (cur == null || !cur.isActiveAndEnabled) continue;
                         try { CurrencyRefreshMethod.Invoke(cur, null); } catch { }
+                    }
+                }
+
+                foreach (var hosp in UnityEngine.Object.FindObjectsOfType<HospitalScreenBhv>())
+                {
+                    if (hosp == null || !hosp.isActiveAndEnabled) continue;
+                    try { HospitalUpdateValuesMethod?.Invoke(hosp, null); } catch { }
+                    try { HospitalUpdateQuirksMethod?.Invoke(hosp, null); } catch { }
+                    try { HospitalUpdateDiseasesMethod?.Invoke(hosp, null); } catch { }
+                    try { HospitalUpdateTreatBtnsMethod?.Invoke(hosp, null); } catch { }
+                    try { HospitalUpdateHealCostMethod?.Invoke(hosp, null); } catch { }
+                }
+
+                foreach (var store in UnityEngine.Object.FindObjectsOfType<StoreUiBhv>())
+                {
+                    if (store == null || !store.isActiveAndEnabled) continue;
+                    try { StoreRefreshSlotsMethod?.Invoke(store, null); } catch { }
+                    try { StoreRefreshLabelsMethod?.Invoke(store, null); } catch { }
+                }
+
+                if (CombatBhv.HasInstance(false) && CombatBhv.Instance != null)
+                {
+                    foreach (var battleUi in UnityEngine.Object.FindObjectsOfType<BattleInfoUiBhv>())
+                    {
+                        if (battleUi == null || !battleUi.isActiveAndEnabled) continue;
+                        try { BattleInfoRefreshActorsMethod?.Invoke(battleUi, new object[] { true, true }); } catch { }
+                        try { BattleInfoQueryTurnOrderMethod?.Invoke(battleUi, new object[] { false }); } catch { }
+                        try { BattleInfoRefreshPortraitsMethod?.Invoke(battleUi, null); } catch { }
                     }
                 }
 

@@ -99,6 +99,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private bool _applyingPartyOrder;
         private bool _forcingRoadEvent;
         private int _reachedNodeCounter;
+        private bool _forceHardSnapNextCoachUpdate;
 
         public bool IsLocalPlayerDriver
         {
@@ -230,6 +231,57 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (pkt.Sequence <= _lastAppliedCoachSeq && _lastAppliedCoachSeq - pkt.Sequence < 100000) return;
             _lastAppliedCoachSeq = pkt.Sequence;
             _targetCoachState = pkt;
+        }
+
+        public void ForceCoachSyncAndSnap()
+        {
+            if (!_net.IsPartnerConnected) return;
+
+            var vehicle = _cachedVehicle != null ? _cachedVehicle : UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+            if (vehicle == null) return;
+            _cachedVehicle = vehicle;
+
+            if (IsLocalPlayerDriver)
+            {
+                _nextCoachSendTime = 0f;
+                SendCoachTransformNow(vehicle);
+            }
+            else
+            {
+                StopPassengerInternalMotion(vehicle);
+                _forceHardSnapNextCoachUpdate = true;
+            }
+        }
+
+        public void BroadcastCurrentPartyOrder()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.COMBAT || mode == GameModeType.MAIN_MENU || mode == GameModeType.HERO_SELECT) return;
+
+            var ordered = SoftJsonResyncService.GetPartyActors()
+                .OrderBy(a => a.GetFrontRank())
+                .ThenBy(a => a.TeamPosition)
+                .Select(a => a.ActorGuid)
+                .ToArray();
+
+            if (ordered.Length == 0) return;
+
+            _net.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                OrderedActorGuids = ordered
+            }.Write);
+        }
+
+        public void ResetPendingRoadState()
+        {
+            _pendingForkOptionIndex = null;
+            _forceHardSnapNextCoachUpdate = false;
+            _targetCoachState = null;
+            _lastAppliedCoachSeq = 0;
         }
 
         private bool IsIntersectionRoadEvent(RoadEventBhv ev)
@@ -448,47 +500,53 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (amDriver && now >= _nextCoachSendTime)
             {
                 _nextCoachSendTime = now + 0.05f; // 20 Hz telemetry
-                Rigidbody mainBody = MainBodyRef(vehicle);
-                Transform rootTr = mainBody != null ? mainBody.transform : vehicle.transform;
-                Vector3 p = rootTr.position;
-                Quaternion r = rootTr.rotation;
-
-                // m_body is kinematic (velocity is always 0), so pack horse/motion telemetry into VelX/Y/Z
-                float speedRatio = vehicle.GetSpeedRatio();
-                float turnRatio = vehicle.GetTurnSpeedRatio();
-                float scalarSpeed = vehicle.GetSpeed();
-
-                Rigidbody coachBody = vehicle.VehicleRigidbody;
-                GameObject wagonObj = vehicle.GetCoachGObj();
-                Transform wagonTr = coachBody != null ? coachBody.transform : (wagonObj != null ? wagonObj.transform : null);
-                bool hasWagon = wagonTr != null && wagonTr != rootTr;
-                Vector3 wp = hasWagon ? wagonTr.position : Vector3.zero;
-                Quaternion wr = hasWagon ? wagonTr.rotation : Quaternion.identity;
-
-                _net.SendSequencedCoach(new CoachTransformPacket
-                {
-                    Sequence = ++_coachSeq,
-                    PosX = p.x,
-                    PosY = p.y,
-                    PosZ = p.z,
-                    RotX = r.x,
-                    RotY = r.y,
-                    RotZ = r.z,
-                    RotW = r.w,
-                    WagonPosX = wp.x,
-                    WagonPosY = wp.y,
-                    WagonPosZ = wp.z,
-                    WagonRotX = wr.x,
-                    WagonRotY = wr.y,
-                    WagonRotZ = wr.z,
-                    WagonRotW = wr.w,
-                    VelX = speedRatio,
-                    VelY = turnRatio,
-                    VelZ = scalarSpeed,
-                    HasWagon = hasWagon,
-                    IsMovingForward = vehicle.GetAlwaysMoveForward()
-                });
+                SendCoachTransformNow(vehicle);
             }
+        }
+
+        private void SendCoachTransformNow(StageCoachVehicleControlBhv vehicle)
+        {
+            if (vehicle == null) return;
+            Rigidbody mainBody = MainBodyRef(vehicle);
+            Transform rootTr = mainBody != null ? mainBody.transform : vehicle.transform;
+            Vector3 p = rootTr.position;
+            Quaternion r = rootTr.rotation;
+
+            // m_body is kinematic (velocity is always 0), so pack horse/motion telemetry into VelX/Y/Z
+            float speedRatio = vehicle.GetSpeedRatio();
+            float turnRatio = vehicle.GetTurnSpeedRatio();
+            float scalarSpeed = vehicle.GetSpeed();
+
+            Rigidbody coachBody = vehicle.VehicleRigidbody;
+            GameObject wagonObj = vehicle.GetCoachGObj();
+            Transform wagonTr = coachBody != null ? coachBody.transform : (wagonObj != null ? wagonObj.transform : null);
+            bool hasWagon = wagonTr != null && wagonTr != rootTr;
+            Vector3 wp = hasWagon ? wagonTr.position : Vector3.zero;
+            Quaternion wr = hasWagon ? wagonTr.rotation : Quaternion.identity;
+
+            _net.SendSequencedCoach(new CoachTransformPacket
+            {
+                Sequence = ++_coachSeq,
+                PosX = p.x,
+                PosY = p.y,
+                PosZ = p.z,
+                RotX = r.x,
+                RotY = r.y,
+                RotZ = r.z,
+                RotW = r.w,
+                WagonPosX = wp.x,
+                WagonPosY = wp.y,
+                WagonPosZ = wp.z,
+                WagonRotX = wr.x,
+                WagonRotY = wr.y,
+                WagonRotZ = wr.z,
+                WagonRotW = wr.w,
+                VelX = speedRatio,
+                VelY = turnRatio,
+                VelZ = scalarSpeed,
+                HasWagon = hasWagon,
+                IsMovingForward = vehicle.GetAlwaysMoveForward()
+            });
         }
 
         private void ApplyPassengerCoachInFixedUpdate(StageCoachVehicleControlBhv vehicle)
@@ -504,7 +562,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             float dist = Vector3.Distance(rootTr.position, targetPos);
             float rotDiff = Quaternion.Angle(rootTr.rotation, targetRot);
             float alpha = Mathf.Clamp01(Time.fixedDeltaTime * 18f);
-            bool teleported = dist > 6f;
+            bool forceSnap = _forceHardSnapNextCoachUpdate;
+            if (forceSnap) _forceHardSnapNextCoachUpdate = false;
+            bool teleported = forceSnap || dist > 6f;
 
             // 1) Move ONLY the kinematic root body (m_body: horses + camera anchor + road spline progress).
             // CRITICAL: NEVER call MovePosition/position on m_coachRigidbody during normal driving!

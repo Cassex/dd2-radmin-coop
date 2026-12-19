@@ -6,6 +6,18 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.6` (протокол `v7`, усиленные кнопки «⟳ Синхронизация» и «⟳ Перезагрузка»)
+- **Улучшенная кнопка «⟳ Синхронизация» (мягкий ресинк без загрузки):**
+  - Принудительное снятие зависших барьеров вкладок (`WindowTabSyncController.ForceUnstickAndReleaseBarrier`) и боевых таймеров ожидания на Госте (`CombatAndShrineSyncController.ClearStuckWaitBarriers`) при нажатии любым игроком.
+  - Принудительная синхронизация порядка героев в строю (`PartyOrderSync`) и мгновенный хард-снап дилижанса (`ForceCoachSyncAndSnap`: немедленная отправка координат от водителя, гашение фантомной скорости и точный снап `m_body` + `ResetWagon()` у пассажира).
+  - Сбор **всех активных** `RunValues` из `RunValues.m_Values` (вместо 6 зашитых ключей) и расширенная перерисовка открытых UI после применения патча: Госпиталь (`HospitalScreenBhv`), Лавка (`StoreUiBhv`) и боевой HUD (`BattleInfoUiBhv.RefreshActorInfos` / `QueryTurnOrder` / `RefreshTurnOrderPortraits`).
+- **Улучшенная кнопка «⟳ Перезагрузка» (быстрая перезагрузка Гостя со всеми защитами):**
+  - Принудительный сброс зависших состояний передачи (`RequestHostCheckpointTransfer(..., force: true)`), барьеров вкладок, арбитра и очередей перед отправкой свежего сейва Хоста.
+  - Надёжный выход Гостя в главное меню через `CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic` (закрытие `StoryBhv`, очистка `ScreenStackBhv`, остановка `NarrationMgr`, `MapMgrBhv.ClearGame()`) — открытые модалки, лут и диалоги больше не блокируют переход.
+  - Добавлены защитные таймауты (20 с на подготовку сохранения Хоста, 28 с на загрузку чекпоинта Гостем) и полный авто-догон после `SaveTransferLoadedAck` (снятие барьера вкладок, `SessionRules`, владение `2 + 2`, `PartyOrderSync`, мягкий JSON-патч и контекст текущей сцены, включая снап дилижанса).
+
+---
+
 ### `v1.2.5` (протокол `v7`, устранение боевых рассинхронов, синхронизация ИИ врагов и многоволновых боёв)
 - **Точные барьеры `BattleStateMachine` ДО `SetState(...)` (`CombatAndShrineSyncController`):**
   - В `BsmUpdatePrefix` на Госте барьеры теперь проверяют `m_NextStateQueue.Peek()` до вызова `SetState` / `OnEnterState` / `EventBattleStateChanged.Trigger`:

@@ -150,6 +150,26 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             _pendingSendAckAfterExec = false;
         }
 
+        public void ForceUnstickAndReleaseBarrier()
+        {
+            uint seqToRelease = _coordinator.LastCommittedSeq;
+            bool wasActive = _coordinator.IsBarrierActive || _pendingExecution != null;
+
+            _coordinator.Reset();
+            _pendingExecution = null;
+            _pendingSendAckAfterExec = false;
+
+            if (_net.IsHost && _net.IsPartnerConnected)
+            {
+                _net.SendReliable(PacketType.TabSwitchRelease, w => w.Put(seqToRelease));
+            }
+
+            if (wasActive)
+            {
+                _log.LogInfo($"[TabSync] Барьер вкладок принудительно сброшен (seq={seqToRelease}).");
+            }
+        }
+
         public void DisposeResources()
         {
             if (_dimTex != null) { UnityEngine.Object.Destroy(_dimTex); _dimTex = null; }

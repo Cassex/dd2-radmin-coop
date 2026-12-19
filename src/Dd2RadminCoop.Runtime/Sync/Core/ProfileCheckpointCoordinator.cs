@@ -27,6 +27,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private int _checkpointCounter;
         private bool _hostPendingSend;
         private string _hostPendingReason;
+        private float _hostPendingRequestedAt;
         private float _hostSaveTriggeredAt;
         private float _hostLastCheckpointSentAt = -999f;
         private bool _hostSaveTriggered;
@@ -36,6 +37,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private bool _guestWaitingMainMenuToContinue;
         private float _guestNextContinueAttempt;
         private float _guestLastReturnToMenuAt = -999f;
+        private float _guestFlowStartedAt = -1f;
         private int _guestPendingLoadedAckCheckpointId;
 
         public int CurrentCheckpointId { get; private set; }
@@ -83,12 +85,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 || mode == GameModeType.HERO_STORY_INTRO;
         }
 
-        public void RequestHostCheckpointTransfer(string reason)
+        public void RequestHostCheckpointTransfer(string reason, bool force = false)
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;
-            if (_hostPendingSend || Time.unscaledTime - _hostLastCheckpointSentAt < 2.5f) return;
+
+            if (force)
+            {
+                _hostPendingSend = false;
+                _hostSaveTriggered = false;
+                _hostLastCheckpointSentAt = -999f;
+            }
+            else if (_hostPendingSend || Time.unscaledTime - _hostLastCheckpointSentAt < 2.5f)
+            {
+                return;
+            }
+
             _hostPendingSend = true;
             _hostPendingReason = reason ?? "sync";
+            _hostPendingRequestedAt = Time.unscaledTime;
             _hostSaveTriggered = false;
             LastTransferStatus = $"Подготовка сохранения ({_hostPendingReason})...";
         }
@@ -97,11 +111,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             _hostPendingSend = false;
             _hostSaveTriggered = false;
+            _hostPendingRequestedAt = 0f;
             _hostLastCheckpointSentAt = -999f;
             _guestPendingMeta = null;
             _guestPendingBundle = null;
             _guestWaitingMainMenuToContinue = false;
             _guestLastReturnToMenuAt = -999f;
+            _guestFlowStartedAt = -1f;
             _guestPendingLoadedAckCheckpointId = 0;
             IsGuestSyncedInRun = false;
             LastTransferStatus = string.Empty;
@@ -122,6 +138,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private void TickHost(SessionRules rules)
         {
             if (!_hostPendingSend || !_net.IsPartnerConnected) return;
+
+            // Safety timeout if Host was stuck in a scene transition or save lock
+            if (Time.unscaledTime - _hostPendingRequestedAt > 20f)
+            {
+                _log.LogWarning($"[Checkpoint] Таймаут подготовки сохранения Хоста ({_hostPendingReason}) — сброс.");
+                _hostPendingSend = false;
+                _hostSaveTriggered = false;
+                LastTransferStatus = "Таймаут подготовки сохранения";
+                return;
+            }
 
             var gm = Singleton<GameModeMgr>.Instance;
             if (gm != null && gm.IsChangingState()) return;
@@ -215,6 +241,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             _guestPendingMeta = meta;
             _guestPendingBundle = bundle;
+            _guestWaitingMainMenuToContinue = false;
+            _guestPendingLoadedAckCheckpointId = 0;
+            _guestLastReturnToMenuAt = -999f;
+            _guestFlowStartedAt = Time.unscaledTime;
             CurrentCheckpointId = meta.CheckpointId;
             LastTransferStatus = $"Сейв #{meta.CheckpointId} получен, применение...";
             _log.LogInfo($"[Checkpoint] Получен чекпоинт #{meta.CheckpointId} (режим Хоста: {meta.HostGameMode}, файлов: {meta.FileCount}).");
@@ -222,6 +252,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void TickGuest()
         {
+            bool guestFlowActive = _guestPendingBundle != null
+                || _guestWaitingMainMenuToContinue
+                || _guestPendingLoadedAckCheckpointId > 0;
+
+            if (guestFlowActive && _guestFlowStartedAt > 0f && Time.unscaledTime - _guestFlowStartedAt > 28f)
+            {
+                _log.LogWarning("[Checkpoint] Таймаут загрузки чекпоинта на Госте (28 с) — сбрасываю состояние ожидания.");
+                _guestPendingBundle = null;
+                _guestPendingMeta = null;
+                _guestWaitingMainMenuToContinue = false;
+                _guestPendingLoadedAckCheckpointId = 0;
+                _guestFlowStartedAt = -1f;
+                LastTransferStatus = "Таймаут загрузки — нажмите «⟳ Перезагрузка» ещё раз";
+                return;
+            }
+
             var gm = Singleton<GameModeMgr>.Instance;
             if (gm != null && gm.IsChangingState()) return;
             if (SaveUtils.IsSaveInProgress) return;
@@ -292,6 +338,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 int cpId = _guestPendingLoadedAckCheckpointId;
                 _guestPendingLoadedAckCheckpointId = 0;
+                _guestFlowStartedAt = -1f;
                 IsGuestSyncedInRun = true;
                 LastTransferStatus = "Синхронизировано с Хостом";
                 _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(cpId));
@@ -302,31 +349,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void ReturnToMainMenuCleanly()
         {
-            try
-            {
-                // Close any active Assistance / Story modal so it doesn't block returning to Main Menu
-                Type storyBhvType = HarmonyLib.AccessTools.TypeByName("Assets.Code.Story.StoryBhv");
-                if (storyBhvType != null)
-                {
-                    object storyInst = UnityEngine.Object.FindObjectOfType(storyBhvType);
-                    if (storyInst != null && HarmonyLib.Traverse.Create(storyInst).Method("IsRunning").GetValue<bool>())
-                    {
-                        HarmonyLib.Traverse.Create(storyInst).Method("EndStory").GetValue();
-                    }
-                }
-
-                if (MapMgrBhv.HasInstance(false) && MapMgrBhv.Instance != null)
-                {
-                    MapMgrBhv.Instance.ReturnToMainMenu();
-                    return;
-                }
-                var pause = UnityEngine.Object.FindObjectOfType<PauseMenuUiControllerBhv>(true);
-                pause?.ReturnToMainMenu();
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning($"[Checkpoint] Ошибка возврата в главное меню: {ex.Message}");
-            }
+            // Use the hardened exit sequence (closes StoryBhv, clears ScreenStackBhv, stops NarrationMgr, calls MapMgrBhv.ClearGame())
+            // so open modals/loot/dialogs on Guest never block returning to Main Menu.
+            CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic(_log);
         }
     }
 }

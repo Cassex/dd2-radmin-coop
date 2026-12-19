@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.5";
+        public const string PluginVersion = "1.2.6";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -609,10 +609,22 @@ namespace Dd2RadminCoop.Plugin
 
             if (Net.IsGuest)
             {
+                // Immediately unstick any local wait barriers / coach drift before asking Host to sync
+                TabSync.ForceUnstickAndReleaseBarrier();
+                CombatSync.ClearStuckWaitBarriers();
+                if (fullCheckpoint)
+                {
+                    RoadSync.ResetPendingRoadState();
+                }
+                else
+                {
+                    RoadSync.ForceCoachSyncAndSnap();
+                }
+
                 Net.SendReliable(PacketType.ForceSyncRequest, w => w.Put(fullCheckpoint));
                 Ui.PushToast(fullCheckpoint
-                    ? "Запрос полной синхронизации сейва отправлен Хосту..."
-                    : "Запрос принудительной синхронизации отправлен Хосту...");
+                    ? "Запрос перезагрузки сейва от Хоста отправлен..."
+                    : "Запрос синхронизации отправлен Хосту...");
                 return;
             }
 
@@ -623,31 +635,42 @@ namespace Dd2RadminCoop.Plugin
         {
             if (!Net.IsHost || !Net.IsPartnerConnected) return;
 
+            // Always clear any stuck tab barrier / vote arbitration first
+            TabSync.ForceUnstickAndReleaseBarrier();
+
             if (fullCheckpoint)
             {
-                Checkpoints.RequestHostCheckpointTransfer("force-sync-hud");
-                Ui.PushToast("Запущена принудительная синхронизация (полный сейв)...");
+                Arbiter.Reset();
+                Votes.Cancel();
+                SpendQueue.Clear();
+                CombatSync.ClearStuckWaitBarriers();
+                Checkpoints.RequestHostCheckpointTransfer("force-sync-hud", force: true);
+                Ui.PushToast("Перезагрузка Гостя: отправляю свежий сейв Хоста...");
                 return;
             }
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             BroadcastSessionRules();
             ReconcileOwnershipWithActiveParty(forceBroadcast: true);
+            RoadSync.BroadcastCurrentPartyOrder();
+
             if (mode == GameModeType.HERO_SELECT)
             {
                 CampaignSync.BroadcastCurrentCrossroadsRoster();
             }
-            if (mode == GameModeType.COMBAT)
+            else if (mode == GameModeType.COMBAT)
             {
                 CombatSync.BroadcastCurrentCombatSnapshot();
             }
-            if (mode == GameModeType.DRIVING)
+            else if (mode == GameModeType.DRIVING)
             {
+                RoadSync.ForceCoachSyncAndSnap();
                 InnSync.BroadcastActiveStoryIfRunning();
                 RoadSync.BroadcastActiveIntersectionIfAny();
             }
+
             SoftResync.BroadcastAuthoritativeSoftPatch("force-sync-hud");
-            Ui.PushToast("Принудительная синхронизация отправлена напарнику!");
+            Ui.PushToast("Синхронизация состояния отправлена напарнику!");
         }
 
         public void ToggleLocalAfkDelegation()
@@ -1034,10 +1057,13 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.SaveTransferLoadedAck:
                 {
                     int cp = reader.GetInt();
-                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — синхронизирую RNG и состояние!");
+                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
                     if (Net.IsHost)
                     {
+                        TabSync.ForceUnstickAndReleaseBarrier();
+                        BroadcastSessionRules();
                         ReconcileOwnershipWithActiveParty(forceBroadcast: true);
+                        RoadSync.BroadcastCurrentPartyOrder();
                         SoftResync.BroadcastAuthoritativeSoftPatch($"post-cp-{cp}-rng");
                         GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
                         if (curMode == GameModeType.COMBAT)
@@ -1046,6 +1072,7 @@ namespace Dd2RadminCoop.Plugin
                         }
                         else if (curMode == GameModeType.DRIVING)
                         {
+                            RoadSync.ForceCoachSyncAndSnap();
                             InnSync.BroadcastActiveStoryIfRunning();
                             RoadSync.BroadcastActiveIntersectionIfAny();
                         }
@@ -1062,8 +1089,17 @@ namespace Dd2RadminCoop.Plugin
                     break;
 
                 case PacketType.SoftJsonStatePatch:
-                    SoftResync.ApplyIncomingSoftPatch(SoftJsonStatePatchPacket.Read(reader));
+                {
+                    var patchPkt = SoftJsonStatePatchPacket.Read(reader);
+                    if (Net.IsGuest && patchPkt != null && string.Equals(patchPkt.ContextTag, "force-sync-hud", StringComparison.Ordinal))
+                    {
+                        TabSync.ForceUnstickAndReleaseBarrier();
+                        CombatSync.ClearStuckWaitBarriers();
+                        RoadSync.ForceCoachSyncAndSnap();
+                    }
+                    SoftResync.ApplyIncomingSoftPatch(patchPkt);
                     break;
+                }
 
                 case PacketType.ForceSyncRequest:
                 {
