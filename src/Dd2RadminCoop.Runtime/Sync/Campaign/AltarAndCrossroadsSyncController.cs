@@ -4,17 +4,26 @@ using System.Linq;
 using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Actor.Events;
+using Assets.Code.Boss;
 using Assets.Code.Boss.Events;
 using Assets.Code.Campaign;
 using Assets.Code.Game;
+using Assets.Code.Library;
+using Assets.Code.Profile;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
 using Assets.Code.UI.HeroSelect;
+using Assets.Code.UI.Screens;
+using Assets.Code.Unlock;
+using Assets.Code.Utils;
 using BepInEx.Logging;
 using HarmonyLib;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
+using Dd2RadminCoop.Core.Serialization;
 using Dd2RadminCoop.Plugin.Sync.Core;
 
 namespace Dd2RadminCoop.Plugin.Sync.Campaign
@@ -62,6 +71,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         {
             TryPatch(harmony, typeof(AltarProgressTrackBaseBhv), "OnTrackSpendAttempt",
                 prefix: nameof(AltarSpendPrefix));
+            TryPatch(harmony, typeof(AltarItemRewardButtonBhv), "Purchase",
+                prefix: nameof(AltarItemPurchasePrefix));
             TryPatch(harmony, typeof(AltarOfHopeUiBhv), "HandleInputEmbark",
                 prefix: nameof(AltarEmbarkPrefix));
             TryPatch(harmony, typeof(AltarOfHopeUiBhv), "OnEmbark",
@@ -89,6 +100,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(ChangeSkillEquippedPrefix));
             TryPatch(harmony, typeof(EventSelectBoss), "Trigger",
                 prefix: nameof(SelectBossPrefix));
+            TryPatch(harmony, typeof(Assets.Code.UI.Widgets.BossSelectWidgetBhv), "OnConfirm",
+                prefix: nameof(BossConfirmPrefix));
         }
 
         private void TryPatch(Harmony harmony, Type targetType, string methodName, string prefix = null, string postfix = null)
@@ -178,7 +191,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     case CampaignActionType.CrossroadsFullRosterSync:
                     {
-                        ApplyRemoteCrossroadsFullRoster(pkt.StringArg1);
+                        ApplyRemoteCrossroadsFullRoster(pkt.SenderPeerId, pkt.StringArg1, applyAllSlots: pkt.BoolArg);
                         break;
                     }
 
@@ -198,7 +211,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     case CampaignActionType.CrossroadsToggleSkillEquipped:
                     {
-                        EventActorChangeSkillEquipped.Trigger(pkt.ActorGuid, pkt.StringArg1, pkt.BoolArg, refreshStats: true);
+                        ActorInstance actor = null;
+                        if (SingletonMonoBehaviour<Library<uint, ActorInstance>>.HasInstance(false)
+                            && SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance != null)
+                        {
+                            SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance.TryGetLibraryElement(pkt.ActorGuid, out actor);
+                        }
+                        if (actor == null)
+                        {
+                            actor = SoftJsonResyncService.GetPartyActors()
+                                .FirstOrDefault(a => a != null && a.ActorGuid == pkt.ActorGuid);
+                        }
+
+                        if (actor != null)
+                        {
+                            actor.SetCombatSkillEquipped(pkt.StringArg1, pkt.BoolArg, true);
+                        }
+                        else
+                        {
+                            EventActorChangeSkillEquipped.Trigger(pkt.ActorGuid, pkt.StringArg1, pkt.BoolArg, refreshStats: true);
+                        }
+                        CoopDiagLog.Write("SKILL_EQUIP_APPLY", $"actor={pkt.ActorGuid} skill={pkt.StringArg1} equipped={pkt.BoolArg} foundActor={actor != null}");
                         break;
                     }
 
@@ -240,10 +273,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 case CampaignActionType.AltarSpendCandle:
                 {
-                    if (!_arbiter.TryClaim($"altar-spend:{req.StringArg1}", now, 0.5))
+                    if (!_arbiter.TryClaim($"altar-spend:{req.StringArg1}", now, 0.8))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта веха Алтаря уже обработана"));
                         return;
+                    }
+
+                    if (!string.IsNullOrEmpty(req.StringArg1) && req.StringArg1.StartsWith("ITEM_TABLE|", StringComparison.Ordinal))
+                    {
+                        string tableId = req.StringArg1.Substring("ITEM_TABLE|".Length);
+                        string preRngB64 = CapturePreRngBase64();
+                        _applyingRemote = true;
+                        try
+                        {
+                            ApplyRemoteAltarItemPurchase(tableId, string.Empty);
+                        }
+                        finally
+                        {
+                            _applyingRemote = false;
+                        }
+
+                        _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                        {
+                            SenderPeerId = req.SenderPeerId,
+                            IsRequestToHost = false,
+                            ActionType = CampaignActionType.AltarSpendCandle,
+                            StringArg1 = $"ITEM_TABLE|{tableId}|{preRngB64}"
+                        }.Write);
+                        break;
                     }
 
                     _applyingRemote = true;
@@ -390,56 +447,156 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
-        private void ApplyRemoteAltarCandleSpend(string trackId)
+        private void ApplyRemoteAltarCandleSpend(string encodedArg)
         {
-            if (string.IsNullOrEmpty(trackId)) return;
-            foreach (var track in UnityEngine.Object.FindObjectsOfType<AltarProgressTrackBaseBhv>())
+            if (string.IsNullOrEmpty(encodedArg)) return;
+
+            if (encodedArg.StartsWith("ITEM_TABLE|", StringComparison.Ordinal))
             {
-                string id = ReadTrackId(track);
-                if (string.Equals(id, trackId, StringComparison.OrdinalIgnoreCase))
+                string rest = encodedArg.Substring("ITEM_TABLE|".Length);
+                int sep2 = rest.IndexOf('|');
+                string tableId = sep2 > 0 ? rest.Substring(0, sep2) : rest;
+                string rngB64 = sep2 > 0 ? rest.Substring(sep2 + 1) : string.Empty;
+                ApplyRemoteAltarItemPurchase(tableId, rngB64);
+                return;
+            }
+
+            string trackId = encodedArg;
+            float spendValue = 1f;
+            int sep = encodedArg.IndexOf('|');
+            if (sep > 0)
+            {
+                trackId = encodedArg.Substring(0, sep);
+                string rawVal = encodedArg.Substring(sep + 1);
+                if (!float.TryParse(rawVal, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out spendValue)
+                    || spendValue <= 0f)
                 {
-                    Traverse.Create(track).Method("OnMilestoneUnlocked", true, false).GetValue();
-                    _pushToast($"Алтарь Надежды: открыта веха ({trackId})");
-                    break;
+                    spendValue = 1f;
                 }
+            }
+
+            try
+            {
+                var profile = SingletonMonoBehaviour<ProfileBhv>.HasInstance(false)
+                    ? SingletonMonoBehaviour<ProfileBhv>.Instance?.GetCurrentProfile()
+                    : null;
+
+                bool spent = false;
+                if (profile != null)
+                {
+                    spent = profile.TryUnlockTrackSpend(trackId, ProfileValueType.CANDLES, spendValue);
+                    if (!spent)
+                    {
+                        // Mirror DD2's fallback: spend whatever candles remain on the profile if partial spend requested
+                        float available = profile.ProfileValues != null ? profile.ProfileValues.GetValue(ProfileValueType.CANDLES) : 0f;
+                        if (available > 0f)
+                        {
+                            spent = profile.TryUnlockTrackSpend(trackId, ProfileValueType.CANDLES, available);
+                            if (spent) spendValue = available;
+                        }
+                    }
+                }
+
+                bool updatedUi = false;
+                foreach (var track in UnityEngine.Object.FindObjectsOfType<AltarProgressTrackBaseBhv>())
+                {
+                    string id = ReadTrackId(track);
+                    if (string.Equals(id, trackId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (spent)
+                        {
+                            Traverse.Create(track).Method("UpdateProgressTracks", spendValue).GetValue();
+                            var cmd = Traverse.Create(track).Field("m_onTrackSpendCmd").GetValue<Action>();
+                            cmd?.Invoke();
+                        }
+                        updatedUi = true;
+                        break;
+                    }
+                }
+
+                CoopDiagLog.Write("ALTAR_SPEND_APPLY", $"track={trackId} amount={spendValue} spent={spent} updatedUi={updatedUi}");
+                if (spent)
+                {
+                    _pushToast($"Алтарь Надежды: потрачено {spendValue:0.#} свеч ({trackId})");
+                }
+                else
+                {
+                    _log.LogWarning($"[CampaignSync] Не удалось синхронизировать трату свеч на Алтаре: track={trackId}, amount={spendValue}");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка ApplyRemoteAltarCandleSpend({encodedArg}): {ex.Message}");
             }
         }
 
         private void ApplyRemoteBossConfession(string bossId)
         {
             if (string.IsNullOrEmpty(bossId)) return;
+
+            if (bossId == "CONFIRM_CONTRACT")
+            {
+                var widget = UnityEngine.Object.FindObjectOfType<Assets.Code.UI.Widgets.BossSelectWidgetBhv>();
+                if (widget != null && widget.isActiveAndEnabled)
+                {
+                    AccessTools.Method(typeof(Assets.Code.UI.Widgets.BossSelectWidgetBhv), "OnConfirm")?.Invoke(widget, null);
+                }
+                CoopDiagLog.Write("BOSS_CONFIRM_APPLY", $"foundWidget={widget != null}");
+                return;
+            }
+
+            try
+            {
+                var lib = SingletonMonoBehaviour<Library<string, BossDefinition>>.HasInstance(false)
+                    ? SingletonMonoBehaviour<Library<string, BossDefinition>>.Instance
+                    : null;
+                if (lib != null && lib.TryGetLibraryElement(bossId, out BossDefinition def) && def != null)
+                {
+                    EventSelectBoss.Trigger(def);
+                }
+                CoopDiagLog.Write("BOSS_SELECT_APPLY", $"bossId={bossId}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка ApplyRemoteBossConfession({bossId}): {ex.Message}");
+            }
+
             _pushToast($"Выбрана Исповедь: {bossId}");
         }
 
         private static string ReadTrackId(AltarProgressTrackBaseBhv track)
         {
             if (track == null) return string.Empty;
-            object def = Traverse.Create(track).Field("m_trackDefinition").GetValue()
-                         ?? Traverse.Create(track).Field("m_unlockTrackDefinition").GetValue();
-            if (def != null)
+            var def = Traverse.Create(track).Field("m_unlockTrackDefinition").GetValue<UnlockTrackDefinition>();
+            if (def != null && !string.IsNullOrEmpty(def.m_Id))
             {
-                string id = Traverse.Create(def).Property("Id").GetValue<string>()
-                            ?? Traverse.Create(def).Field("m_Id").GetValue<string>();
-                if (!string.IsNullOrEmpty(id)) return id;
+                return def.m_Id;
             }
             return track.gameObject.name;
         }
 
-        private static bool AltarSpendPrefix(AltarProgressTrackBaseBhv __instance)
+        private static string EncodeAltarSpend(string trackId, float spendValue)
+        {
+            return $"{trackId}|{spendValue.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+        }
+
+        private static bool AltarSpendPrefix(AltarProgressTrackBaseBhv __instance, float spendValue)
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
             string trackId = ReadTrackId(__instance);
+            string encoded = EncodeAltarSpend(trackId, spendValue);
 
             if (inst._net.IsGuest)
             {
+                CoopDiagLog.Write("ALTAR_SPEND_REQ", $"track={trackId} amount={spendValue}");
                 inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
                 {
                     SenderPeerId = SessionRules.GuestPeerId,
                     IsRequestToHost = true,
                     ActionType = CampaignActionType.AltarSpendCandle,
-                    StringArg1 = trackId
+                    StringArg1 = encoded
                 }.Write);
                 return false;
             }
@@ -449,12 +606,129 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
+            CoopDiagLog.Write("ALTAR_SPEND_OUT", $"track={trackId} amount={spendValue}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = SessionRules.HostPeerId,
                 IsRequestToHost = false,
                 ActionType = CampaignActionType.AltarSpendCandle,
-                StringArg1 = trackId
+                StringArg1 = encoded
+            }.Write);
+            return true;
+        }
+
+        private static string CapturePreRngBase64()
+        {
+            try
+            {
+                JObject rngObj = SoftJsonResyncService.CaptureRandomContainersJson();
+                if (rngObj == null) return string.Empty;
+                byte[] compressed = SaveArchiveBundler.CompressUtf8(rngObj.ToString(Formatting.None));
+                return Convert.ToBase64String(compressed);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private void ApplyRemoteAltarItemPurchase(string tableId, string preRngB64)
+        {
+            if (string.IsNullOrEmpty(tableId)) return;
+
+            if (!string.IsNullOrEmpty(preRngB64))
+            {
+                try
+                {
+                    byte[] compressed = Convert.FromBase64String(preRngB64);
+                    string json = SaveArchiveBundler.DecompressUtf8(compressed);
+                    if (!string.IsNullOrEmpty(json))
+                    {
+                        SoftJsonResyncService.ApplyRandomContainersJson(JObject.Parse(json));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning($"[CampaignSync] Ошибка применения preRng для Алтаря: {ex.Message}");
+                }
+            }
+
+            bool found = false;
+            foreach (var btn in UnityEngine.Object.FindObjectsOfType<AltarItemRewardButtonBhv>())
+            {
+                if (btn == null) continue;
+                string btnTableId = Traverse.Create(btn).Field("m_currentUnlockTableId").GetValue<string>();
+                if (string.Equals(btnTableId, tableId, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = true;
+                    AccessTools.Method(typeof(AltarItemRewardButtonBhv), "Purchase")?.Invoke(btn, null);
+                    try
+                    {
+                        AccessTools.Method(typeof(AltarItemRewardButtonBhv), "ResetPress")?.Invoke(btn, new object[] { true });
+                        AccessTools.Method(typeof(AltarItemRewardButtonBhv), "OnHoverStopped")?.Invoke(btn, null);
+                        AccessTools.Method(typeof(AltarItemRewardButtonBhv), "RefreshProgress")?.Invoke(btn, null);
+                    }
+                    catch
+                    {
+                    }
+                    break;
+                }
+            }
+
+            CoopDiagLog.Write("ALTAR_ITEM_APPLY", $"table={tableId} foundBtn={found} hasRng={!string.IsNullOrEmpty(preRngB64)}");
+            if (!found)
+            {
+                _log.LogWarning($"[CampaignSync] Кнопка Поля трудов не найдена для table={tableId}");
+            }
+        }
+
+        private static bool AltarItemPurchasePrefix(AltarItemRewardButtonBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            string tableId = Traverse.Create(__instance).Field("m_currentUnlockTableId").GetValue<string>() ?? string.Empty;
+            if (string.IsNullOrEmpty(tableId)) return true;
+
+            if (inst._net.IsGuest)
+            {
+                // Reset hold state immediately so Update() doesn't spam 8+ requests per click!
+                try
+                {
+                    AccessTools.Method(typeof(AltarItemRewardButtonBhv), "ResetPress")?.Invoke(__instance, new object[] { true });
+                }
+                catch
+                {
+                }
+                if (!inst._arbiter.TryClaim($"altar-item-req:{tableId}", UnityEngine.Time.unscaledTime, 0.8))
+                {
+                    return false;
+                }
+
+                CoopDiagLog.Write("ALTAR_ITEM_REQ", $"table={tableId}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarSpendCandle,
+                    StringArg1 = $"ITEM_TABLE|{tableId}"
+                }.Write);
+                return false;
+            }
+
+            if (!inst._arbiter.TryClaim($"altar-item:{tableId}", UnityEngine.Time.unscaledTime, 0.8))
+            {
+                return false;
+            }
+
+            string preRngB64 = CapturePreRngBase64();
+            CoopDiagLog.Write("ALTAR_ITEM_OUT", $"table={tableId} rngLen={preRngB64.Length}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.AltarSpendCandle,
+                StringArg1 = $"ITEM_TABLE|{tableId}|{preRngB64}"
             }.Write);
             return true;
         }
@@ -523,15 +797,64 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
+        private static bool BossConfirmPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            var rules = inst._getRules();
+            if (inst._net.IsGuest)
+            {
+                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                {
+                    inst._pushToast("В этом режиме Исповедь подтверждает Хост");
+                    return false;
+                }
+
+                CoopDiagLog.Write("BOSS_CONFIRM_REQ", "guest confirm contract");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarSelectBossConfession,
+                    StringArg1 = "CONFIRM_CONTRACT"
+                }.Write);
+                return false;
+            }
+
+            if (!inst._arbiter.TryClaim("altar-confession-confirm", UnityEngine.Time.unscaledTime, 0.8))
+            {
+                return false;
+            }
+
+            CoopDiagLog.Write("BOSS_CONFIRM_OUT", "host confirm contract");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.AltarSelectBossConfession,
+                StringArg1 = "CONFIRM_CONTRACT"
+            }.Write);
+            return true;
+        }
+
         private static bool SelectBossPrefix(object __0)
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
             var rules = inst._getRules();
-            string bossId = __0 != null
-                ? (Traverse.Create(__0).Property("Id").GetValue<string>() ?? __0.ToString())
-                : string.Empty;
+            string bossId = string.Empty;
+            if (__0 is BossDefinition bd)
+            {
+                bossId = bd.m_Id ?? string.Empty;
+            }
+            else if (__0 != null)
+            {
+                bossId = Traverse.Create(__0).Field("m_Id").GetValue<string>()
+                    ?? Traverse.Create(__0).Property("Id").GetValue<string>()
+                    ?? __0.ToString();
+            }
 
             if (inst._net.IsGuest)
             {
@@ -566,7 +889,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        public void BroadcastCurrentCrossroadsRoster()
+        public void BroadcastCurrentCrossroadsRoster(bool isFullShuffle = false)
         {
             if (!_net.IsPartnerConnected) return;
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
@@ -576,17 +899,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (selected == null || selected.Count == 0) return;
 
             string encoded = string.Join(",", selected.Select(g => g.ToString()));
+            CoopDiagLog.Write("CROSSROADS_OUT", $"slots=[{encoded}] shuffle={isFullShuffle}");
             _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = _net.LocalPeerId,
                 IsRequestToHost = false,
                 ActionType = CampaignActionType.CrossroadsFullRosterSync,
-                StringArg1 = encoded
+                StringArg1 = encoded,
+                BoolArg = isFullShuffle
             }.Write);
             CaptureCurrentCrossroadsOwnership();
         }
 
-        private void ApplyRemoteCrossroadsFullRoster(string encodedGuids)
+        private void ApplyRemoteCrossroadsFullRoster(byte senderPeerId, string encodedGuids, bool applyAllSlots)
         {
             if (string.IsNullOrWhiteSpace(encodedGuids)) return;
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
@@ -599,27 +924,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 uint.TryParse(parts[i].Trim(), out target[i]);
             }
 
+            var rules = _getRules();
             List<uint> current = SelectedActorGuidsRef(hs);
+            string beforeStr = current != null ? string.Join(",", current.Select(g => g.ToString())) : "null";
             int count = Math.Min(target.Length, current != null ? current.Count : target.Length);
 
-            // First clear any slots whose hero moved or was removed so SetHeroSelection won't collide on duplicate guid
+            // CRITICAL: Only touch the sender's 2 owned slots (unless it's a full-party random shuffle),
+            // so simultaneous picks by Host & Guest NEVER wipe out each other's slots!
             for (int i = 0; i < count; i++)
             {
+                if (!applyAllSlots && rules.GetSlotOwner(i) != senderPeerId) continue;
                 if (current != null && current[i] != 0 && current[i] != target[i])
                 {
-                    AccessTools.Method(typeof(HeroSelectBhv), "ClearRosterIndex")?.Invoke(hs, new object[] { i });
+                    hs.ClearRosterIndex(i);
                 }
             }
 
-            // Now populate exact target heroes into exact slots
             for (int i = 0; i < count; i++)
             {
+                if (!applyAllSlots && rules.GetSlotOwner(i) != senderPeerId) continue;
                 if (target[i] != 0 && (current == null || current[i] != target[i]))
                 {
                     hs.SetHeroSelection(target[i], i, playNarration: false);
                 }
             }
 
+            string afterStr = current != null ? string.Join(",", current.Select(g => g.ToString())) : "null";
+            CoopDiagLog.Write("CROSSROADS_APPLY", $"from={senderPeerId} before=[{beforeStr}] target=[{encodedGuids}] after=[{afterStr}] shuffle={applyAllSlots}");
             CaptureCurrentCrossroadsOwnership();
         }
 
@@ -708,11 +1039,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        private static void CrossroadsRosterChangedPostfix()
+        private static void CrossroadsRosterChangedPostfix(MethodBase __originalMethod)
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
-            inst.BroadcastCurrentCrossroadsRoster();
+            bool isRandom = __originalMethod != null && __originalMethod.Name == "OnRandomCompositionButton";
+            inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isRandom);
         }
 
         private static bool SetHeroSelectionPrefix(HeroSelectBhv __instance, uint replaceActorGuid, int index)
@@ -724,6 +1056,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             byte slotOwner = rules.GetSlotOwner(index);
             if (slotOwner != inst._net.LocalPeerId)
             {
+                CoopDiagLog.Write("CROSSROADS_BLOCK", $"slot={index} owner={slotOwner} local={inst._net.LocalPeerId} actor={replaceActorGuid}");
                 string ownerTitle = slotOwner == SessionRules.HostPeerId ? "Хосту" : "Гостю";
                 inst._pushToast($"Слот #{index + 1} принадлежит {ownerTitle} (ваши слоты выделены в HUD)");
                 return false;
@@ -735,6 +1068,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 int existingIdx = current.IndexOf(replaceActorGuid);
                 if (existingIdx >= 0 && existingIdx != index && rules.GetSlotOwner(existingIdx) != inst._net.LocalPeerId)
                 {
+                    CoopDiagLog.Write("CROSSROADS_BLOCK", $"duplicate actor={replaceActorGuid} already in partner slot={existingIdx}");
                     inst._pushToast("Этот герой уже выбран напарником!");
                     return false;
                 }
@@ -748,15 +1082,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 w.Put(false);
             });
 
-            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-            {
-                SenderPeerId = inst._net.LocalPeerId,
-                ActionType = CampaignActionType.CrossroadsAssignHeroSlot,
-                SlotIndex = index,
-                ActorGuid = replaceActorGuid
-            }.Write);
-
-            inst.CaptureCurrentCrossroadsOwnership();
+            // Note: CrossroadsRosterChangedPostfix broadcasts the clean CrossroadsFullRosterSync AFTER SetHeroSelection runs!
             return true;
         }
 
@@ -805,6 +1131,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
+            CoopDiagLog.Write("SKILL_EQUIP_OUT", $"mode={mode} actor={actorGuid} skill={skillId} equipped={isEquipped}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = inst._net.LocalPeerId,

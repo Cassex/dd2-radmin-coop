@@ -37,7 +37,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private static bool SetPauseActivePrefix(ref bool active)
         {
-            var plugin = Dd2RadminCoopPlugin.Instance;
+            var plugin = Dd2RadminCoopRuntime.Instance;
             if (!ReferenceEquals(plugin, null) && plugin.Net != null && plugin.Net.IsPartnerConnected)
             {
                 if (active)

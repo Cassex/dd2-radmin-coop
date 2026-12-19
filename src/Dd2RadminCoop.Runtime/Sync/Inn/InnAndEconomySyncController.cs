@@ -5,6 +5,7 @@ using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Game;
 using Assets.Code.Inn.Presentation;
+using Assets.Code.Item;
 using Assets.Code.Story;
 using Assets.Code.Story.Events;
 using Assets.Code.UI;
@@ -52,6 +53,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private bool _applyingRemote;
         private int _actionSeq;
+        private float _pendingGearPatchAt = -1f;
 
         // Authoritative Story (Assistance / Hospital / Academic / Shrine) choice sync
         private StoryChoicesSyncPacket _pendingStoryChoices;
@@ -59,6 +61,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private float _guestWaitingStoryChoicesSince = -1f;
         private InnEconomyCommandPacket _pendingStorySelection;
         private float _pendingStorySelectionQueuedAt;
+        private float _pendingEnterNodeInteractUntil = -1f;
+        private StoryChoicesSyncPacket _lastHostStoryChoicesPacket;
 
         public InnAndEconomySyncController(
             Harmony harmony,
@@ -105,6 +109,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(CombatInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(GearInputPrefix), postfix: nameof(PostGearMutationPostfix));
             PatchIfFound(harmony, typeof(InventoryItemBhv), "Swap", postfix: nameof(PostGearMutationPostfix));
             PatchIfFound(harmony, typeof(RestItemSlotBhv), "OnItemInput", postfix: nameof(PostGearMutationPostfix));
+            PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "OnDiscardItem", postfix: nameof(PostGearMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "SwapItems", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "DoSafeSwapItems", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "DoSwapFromWithMaxQty", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "AddItemToSlot", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveSingleItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
 
             // Key Decisions: Encounters, Lairs, Loot, Biome Selection, Relationships, Embark
             MethodInfo genChoices = AccessTools.Method(typeof(StoryCalculation), "GenerateStoryChoices", Type.EmptyTypes);
@@ -114,6 +125,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             PatchIfFound(harmony, typeof(StoryStateMachine), "Update", prefix: nameof(StoryStateMachineUpdatePrefix));
             PatchIfFound(harmony, typeof(StoryChoiceButtonBhv), "OnChoiceSelected", prefix: nameof(StoryChoicePrefix));
+            PatchIfFound(harmony, typeof(EnterNodeScreenWidgetBhv), "OnInteractButton", prefix: nameof(EnterNodeInteractPrefix));
             PatchIfFound(harmony, typeof(DungeonConfirmationDialogBhv), "OnConfirm", prefix: nameof(LairConfirmPrefix));
             PatchIfFound(harmony, typeof(DungeonConfirmationDialogBhv), "OnDecline", prefix: nameof(LairDeclinePrefix));
             PatchIfFound(harmony, typeof(LootInventoryItemBhv), "OnSubmit", prefix: nameof(LootSingleTakePrefix), postfix: nameof(PostEconomyMutationPostfix));
@@ -130,6 +142,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(InnPresentationBhv), "OnEmbark", prefix: nameof(InnEmbarkGatePrefix));
             PatchIfFound(harmony, typeof(EmbarkUiBhv), "OnApplyAllRelationshipsButton", prefix: nameof(ApplyRelationshipsPrefix));
             PatchIfFound(harmony, typeof(EmbarkUiBhv), "OnEmbark", prefix: nameof(FinalEmbarkGatePrefix));
+        }
+
+        private void PatchAllOverloads(Harmony harmony, Type t, string method, string postfix)
+        {
+            if (t == null || string.IsNullOrEmpty(postfix)) return;
+            var hm = new HarmonyMethod(typeof(InnAndEconomySyncController), postfix);
+            foreach (MethodInfo mi in t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+            {
+                if (mi.Name != method) continue;
+                try
+                {
+                    harmony.Patch(mi, postfix: hm);
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning($"[InnSync] Не удалось пропатчить {t.Name}.{method}: {ex.Message}");
+                }
+            }
         }
 
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
@@ -153,6 +183,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _storyChoicesAppliedForCurrentStory = false;
             _guestWaitingStoryChoicesSince = -1f;
             _pendingStorySelection = null;
+            _pendingEnterNodeInteractUntil = -1f;
+            _lastHostStoryChoicesPacket = null;
+            _pendingGearPatchAt = -1f;
 
             if (newMode == GameModeType.INN || newMode == GameModeType.EMBARK)
             {
@@ -169,7 +202,30 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 _pendingStorySelection = null;
                 _pendingStoryChoices = null;
+                _pendingEnterNodeInteractUntil = -1f;
+                _pendingGearPatchAt = -1f;
                 return;
+            }
+
+            if (_pendingEnterNodeInteractUntil > 0f)
+            {
+                if (Time.unscaledTime > _pendingEnterNodeInteractUntil)
+                {
+                    _pendingEnterNodeInteractUntil = -1f;
+                }
+                else if (TryTriggerEnterNodeInteractNow())
+                {
+                    _pendingEnterNodeInteractUntil = -1f;
+                }
+            }
+
+            if (_pendingGearPatchAt > 0f && Time.unscaledTime >= _pendingGearPatchAt)
+            {
+                _pendingGearPatchAt = -1f;
+                if (!SoftJsonResyncService.IsApplyingPatch && !_applyingRemote)
+                {
+                    _softResync.BroadcastPeerGearPatch($"gear-{++_actionSeq}");
+                }
             }
 
             // Reset story sync flags once story finishes
@@ -177,6 +233,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 _storyChoicesAppliedForCurrentStory = false;
                 _guestWaitingStoryChoicesSince = -1f;
+            }
+            if (_lastHostStoryChoicesPacket != null && !IsStoryCurrentlyRunning())
+            {
+                _lastHostStoryChoicesPacket = null;
             }
 
             // Retry deferred StoryChoiceSelect once Guest's StoryScreenBhv & StoryChoiceButtonBhv have spawned
@@ -466,6 +526,29 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         {
                             _combatAndShrine.ApplyRemoteShrineContinue();
                         }
+                        else if (pkt.ItemOrSkillId == "EnterNodeInteract")
+                        {
+                            if (!TryTriggerEnterNodeInteractNow())
+                            {
+                                _pendingEnterNodeInteractUntil = Time.unscaledTime + 8.0f;
+                            }
+                        }
+                        else if (pkt.ItemOrSkillId == "InnEmbarkConfirm" || pkt.ItemOrSkillId == "InnEmbarkDecline")
+                        {
+                            bool confirm = pkt.ItemOrSkillId == "InnEmbarkConfirm";
+                            bool applied = false;
+                            foreach (var dlg in UnityEngine.Object.FindObjectsOfType<ConfirmationDialogBhv>())
+                            {
+                                if (dlg == null || !dlg.isActiveAndEnabled) continue;
+                                if (dlg.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark)
+                                {
+                                    AccessTools.Method(typeof(ConfirmationDialogBhv), confirm ? "OnConfirmPressed" : "OnDeclinePressed")?.Invoke(dlg, null);
+                                    applied = true;
+                                    break;
+                                }
+                            }
+                            CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=InnEmbark confirm={confirm} applied={applied}");
+                        }
                         break;
                     }
                 }
@@ -686,12 +769,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 {
                 }
 
-                inst._net.SendReliable(PacketType.StoryChoicesSync, new StoryChoicesSyncPacket
+                var storyPkt = new StoryChoicesSyncPacket
                 {
                     ActorGuids = guids.ToArray(),
                     ChoiceIds = ids.ToArray(),
                     RngBundleCompressed = rngBytes
-                }.Write);
+                };
+                inst._lastHostStoryChoicesPacket = storyPkt;
+                inst._net.SendReliable(PacketType.StoryChoicesSync, storyPkt.Write);
                 inst._log.LogInfo($"[InnSync] Отправлены точные варианты события Хоста ({guids.Count} героев).");
             }
             catch (Exception ex)
@@ -944,8 +1029,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private static void PostGearMutationPostfix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
-            inst._softResync.BroadcastPeerGearPatch($"gear-{++inst._actionSeq}");
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
+            inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
+        }
+
+        private static void PostInventoryDataMutationPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode != GameModeType.INN && mode != GameModeType.EMBARK && mode != GameModeType.DRIVING && mode != GameModeType.HERO_SELECT) return;
+            inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
         }
 
         private static void PostEconomyMutationPostfix()
@@ -1100,11 +1194,36 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 return false;
             }
 
+            if (type == CommonUiBhv.ConfirmationDialogType.InnEmbark)
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=InnEmbark confirm=True isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "InnEmbarkConfirm",
+                    BoolArg = true
+                }, isEconomyAction: false, isEmbarkAction: true);
+            }
+
             return true;
         }
 
         private static bool SafeConfirmationDeclinePrefix(ConfirmationDialogBhv __instance)
         {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            if (__instance.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark)
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=InnEmbark confirm=False isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "InnEmbarkDecline",
+                    BoolArg = false
+                }, isEconomyAction: false, isEmbarkAction: false);
+            }
+
             return true;
         }
 
@@ -1144,6 +1263,65 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 inst._softResync.BroadcastAuthoritativeSoftPatch("pre-embark-sync");
             }
             return proceed;
+        }
+
+        public void BroadcastActiveStoryIfRunning()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected || !IsStoryCurrentlyRunning()) return;
+
+            if (_lastHostStoryChoicesPacket != null)
+            {
+                _net.SendReliable(PacketType.StoryChoicesSync, _lastHostStoryChoicesPacket.Write);
+            }
+
+            _net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = InnEconomyActionType.CloseSubScreen,
+                ItemOrSkillId = "EnterNodeInteract"
+            }.Write);
+
+            CoopDiagLog.Write("STORY_CATCHUP_OUT", $"hasChoices={_lastHostStoryChoicesPacket != null} actors={_lastHostStoryChoicesPacket?.ActorGuids?.Length ?? 0}");
+            _log.LogInfo("[InnSync] Хост уже в диалоге встречи — отправлена команда открытия и варианты выбора Гостю.");
+        }
+
+        private bool TryTriggerEnterNodeInteractNow()
+        {
+            if (IsStoryCurrentlyRunning()) return true;
+
+            var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
+            if (widget == null || !widget.isActiveAndEnabled) return false;
+
+            _applyingRemote = true;
+            try
+            {
+                CoopDiagLog.Write("ENTER_NODE_APPLY", "Triggering EnterNodeScreenWidgetBhv.OnInteractButton()");
+                AccessTools.Method(typeof(EnterNodeScreenWidgetBhv), "OnInteractButton")?.Invoke(widget, null);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка нажатия кнопки входа в узел: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private static bool EnterNodeInteractPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            CoopDiagLog.Write("ENTER_NODE_CLICK", $"isHost={inst._net.IsHost}");
+            return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+            {
+                ActionType = InnEconomyActionType.CloseSubScreen,
+                ItemOrSkillId = "EnterNodeInteract"
+            }, isEconomyAction: false, isEmbarkAction: false);
         }
     }
 }

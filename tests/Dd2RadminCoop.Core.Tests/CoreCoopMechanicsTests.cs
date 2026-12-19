@@ -347,9 +347,9 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV4_StoryChoicesAndCombatRng_RoundTrip()
+        public void ProtocolV6_StoryChoicesCombatRngAndDevPackets_RoundTrip()
         {
-            Assert.Equal(4, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(6, ProtocolConstants.ProtocolVersion);
 
             var story = new StoryChoicesSyncPacket
             {
@@ -387,6 +387,30 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.Equal(2, decodedCmd.Round);
             Assert.Equal(3, decodedCmd.Turn);
             Assert.Equal(new byte[] { 9, 8, 7 }, decodedCmd.RngBundleCompressed);
+
+            var devReload = new DevCleanReloadNoticePacket
+            {
+                ReconnectDelaySeconds = 2.75f,
+                Reason = "dev-clean-save-reload"
+            };
+            var dw = new LiteNetLib.Utils.NetDataWriter();
+            devReload.Write(dw);
+            var decodedDev = DevCleanReloadNoticePacket.Read(new LiteNetLib.Utils.NetDataReader(dw.CopyData()));
+            Assert.Equal(2.75f, decodedDev.ReconnectDelaySeconds, 3);
+            Assert.Equal("dev-clean-save-reload", decodedDev.Reason);
+
+            var devTrigger = new DevTriggerEventPacket
+            {
+                Kind = DevTriggerEventKind.ValleyCombat,
+                PayloadId = "valley_gaunts_1",
+                SecondaryPayload = "valley_road_mashes"
+            };
+            var tw = new LiteNetLib.Utils.NetDataWriter();
+            devTrigger.Write(tw);
+            var decodedTrigger = DevTriggerEventPacket.Read(new LiteNetLib.Utils.NetDataReader(tw.CopyData()));
+            Assert.Equal(DevTriggerEventKind.ValleyCombat, decodedTrigger.Kind);
+            Assert.Equal("valley_gaunts_1", decodedTrigger.PayloadId);
+            Assert.Equal("valley_road_mashes", decodedTrigger.SecondaryPayload);
         }
     }
 }

@@ -97,6 +97,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             _hostPendingSend = false;
             _hostSaveTriggered = false;
+            _hostLastCheckpointSentAt = -999f;
             _guestPendingMeta = null;
             _guestPendingBundle = null;
             _guestWaitingMainMenuToContinue = false;

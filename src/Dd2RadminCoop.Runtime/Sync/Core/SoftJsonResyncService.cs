@@ -8,6 +8,11 @@ using Assets.Code.Game;
 using Assets.Code.Item;
 using Assets.Code.Math;
 using Assets.Code.Run;
+using Assets.Code.UI;
+using Assets.Code.UI.Items;
+using Assets.Code.UI.Managers;
+using Assets.Code.UI.Screens;
+using Assets.Code.UI.Widgets;
 using Assets.Code.Utils;
 using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
@@ -27,6 +32,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private readonly Dictionary<string, string> _remoteDigests = new Dictionary<string, string>();
         private float _lastSoftPatchTime;
 
+        public static bool IsApplyingPatch { get; private set; }
         public int SoftResyncsApplied { get; private set; }
 
         public SoftJsonResyncService(CoopNetworkTransport net, ManualLogSource log)
@@ -73,6 +79,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 if (includeInventoryAndValues)
                 {
+                    try
+                    {
+                        if (actor.SaveToJson() is JObject aj)
+                        {
+                            if (aj["TokenContainer"] != null)
+                            {
+                                sb.Append(":tok=").Append(StateHasher.ComputeHex(aj["TokenContainer"].ToString(Newtonsoft.Json.Formatting.None)));
+                            }
+                            if (aj["DotContainer"] != null)
+                            {
+                                sb.Append(":dot=").Append(StateHasher.ComputeHex(aj["DotContainer"].ToString(Newtonsoft.Json.Formatting.None)));
+                            }
+                        }
+                    }
+                    catch
+                    {
+                    }
                     AppendInventorySummary(sb, actor.GetTrinketInventory());
                     AppendInventorySummary(sb, actor.GetCombatSkillInventory());
                 }
@@ -111,6 +134,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 w.Put(myHash);
             });
 
+            CoopDiagLog.Write("DIGEST_OUT", $"ctx={contextTag} hash={myHash} {CoopDiagLog.BuildRngSummary()} party={CoopDiagLog.BuildActorsSummary(GetPartyActors())}");
             EvaluateContext(contextTag);
         }
 
@@ -118,6 +142,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (string.IsNullOrEmpty(contextTag)) return;
             _remoteDigests[contextTag] = partnerHash ?? string.Empty;
+            CoopDiagLog.Write("DIGEST_IN", $"ctx={contextTag} partnerHash={partnerHash}");
             EvaluateContext(contextTag);
         }
 
@@ -230,6 +255,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _net.SendReliable(PacketType.SoftJsonStatePatch, pkt.Write);
                 _lastSoftPatchTime = UnityEngine.Time.unscaledTime;
                 _log.LogInfo($"[SoftResync] Отправлен мягкий JSON-патч состояния '{reasonTag}' ({compressed.Length} байт, без выхода в меню).");
+                CoopDiagLog.Write("PATCH_OUT", $"ctx={reasonTag} bytes={compressed.Length} postHash={postHash} isPeerGear={!includeRngAndRunValues} {CoopDiagLog.BuildRngSummary()}");
             }
             catch (Exception ex)
             {
@@ -241,6 +267,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (packet?.CompressedJsonPayload == null) return;
 
+            IsApplyingPatch = true;
             try
             {
                 string jsonText = SaveArchiveBundler.DecompressUtf8(packet.CompressedJsonPayload);
@@ -261,11 +288,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
                 }
 
+                var updatedActors = new List<ActorInstance>();
                 var actorsByGuid = new Dictionary<uint, ActorInstance>();
                 foreach (var a in GetAllSyncableActors())
                 {
                     if (a != null) actorsByGuid[a.ActorGuid] = a;
                 }
+
+                // Log field-by-field diff BEFORE mutating local actors/inventory/RNG
+                try
+                {
+                    var gtPre = Singleton<GameTypeMgr>.Instance;
+                    var invPre = gtPre != null ? Traverse.Create(gtPre).Field("m_PlayerInventory").GetValue<ItemInventory>() : null;
+                    JObject localInvJson = invPre != null ? invPre.SaveToJson() as JObject : null;
+                    JObject localRngJson = CaptureRandomContainersJson();
+                    CoopDiagLog.LogIncomingPatchDiff(packet.ContextTag, root, actorsByGuid, localInvJson, localRngJson);
+                }
+                catch
+                {
+                }
+
                 if (root["actors"] is JArray actorsArr)
                 {
                     foreach (JToken entry in actorsArr)
@@ -274,17 +316,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         if (actorsByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
                         {
                             actor.LoadFromJson(actorData);
+                            updatedActors.Add(actor);
                         }
                     }
                 }
 
+                ItemInventory updatedInv = null;
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
                     if (root["playerInventory"] is JObject invObj)
                     {
                         var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
-                        inv?.LoadFromJson(invObj);
+                        if (inv != null)
+                        {
+                            inv.LoadFromJson(invObj);
+                            updatedInv = inv;
+                        }
                     }
 
                     if (root["stageCoach"] is JObject coachObj)
@@ -321,12 +369,137 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     ApplyRandomContainersJson(rngBundleObj);
                 }
 
+                RefreshAllOpenInventoryAndHeroUis(updatedActors, updatedInv);
+
                 SoftResyncsApplied++;
                 _log.LogInfo($"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied}).");
             }
             catch (Exception ex)
             {
                 _log.LogWarning($"[SoftResync] Не удалось применить мягкий патч: {ex}");
+            }
+            finally
+            {
+                IsApplyingPatch = false;
+            }
+        }
+
+        private static void RefreshAllOpenInventoryAndHeroUis(List<ActorInstance> updatedActors, ItemInventory updatedInv)
+        {
+            try
+            {
+                if (updatedActors != null)
+                {
+                    for (int i = 0; i < updatedActors.Count; i++)
+                    {
+                        try
+                        {
+                            updatedActors[i]?.RefreshStats();
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                if (updatedInv != null)
+                {
+                    try
+                    {
+                        updatedInv.PostLoadFromJson();
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null)
+                {
+                    var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+                    try { cui.TryRefreshPlayerInventory(); } catch { }
+                    try { cui.RefreshStageCoachSheet(); } catch { }
+                }
+
+                int invContainers = 0;
+                int invErrors = 0;
+                string firstErr = string.Empty;
+                foreach (var container in UnityEngine.Object.FindObjectsOfType<InventoryItemContainerBhv>())
+                {
+                    if (container == null || !container.isActiveAndEnabled) continue;
+                    invContainers++;
+                    try { container.SetAllItemsDirty(); } catch (Exception ex) { invErrors++; if (string.IsNullOrEmpty(firstErr)) firstErr = ex.Message; }
+                    try { container.MarkForRepopulate(); } catch (Exception ex) { invErrors++; if (string.IsNullOrEmpty(firstErr)) firstErr = ex.Message; }
+                    try
+                    {
+                        var repop = AccessTools.Method(container.GetType(), "Repopulate");
+                        repop?.Invoke(container, null);
+                    }
+                    catch (Exception ex)
+                    {
+                        invErrors++;
+                        if (string.IsNullOrEmpty(firstErr)) firstErr = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                    }
+                }
+
+                if (updatedInv != null)
+                {
+                    var slots = new List<string>();
+                    if (updatedInv.SaveToJson() is JObject ij && ij["m_items"] is JArray arr)
+                    {
+                        int total = Math.Min(8, arr.Count);
+                        for (int i = 0; i < total; i++)
+                        {
+                            var it = arr[i] as JObject;
+                            string id = it?.Value<string>("m_itemDataId") ?? it?.Value<string>("m_Id") ?? "";
+                            int qty = it?.Value<int?>("m_quantity") ?? 0;
+                            slots.Add(!string.IsNullOrEmpty(id) ? $"{i}:{id}x{qty}" : $"{i}:_");
+                        }
+                    }
+                    CoopDiagLog.Write("INV_REFRESH", $"containers={invContainers} errs={invErrors} firstErr='{firstErr}' slots=[{string.Join(", ", slots)}]");
+                }
+
+                var populateSlots = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
+                if (populateSlots != null)
+                {
+                    foreach (var invUi in UnityEngine.Object.FindObjectsOfType<InventoryUiBhv>())
+                    {
+                        if (invUi == null || !invUi.isActiveAndEnabled) continue;
+                        try { populateSlots.Invoke(invUi, null); } catch { }
+                    }
+                }
+
+                var populateSheet = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
+                if (populateSheet != null)
+                {
+                    foreach (var sheet in UnityEngine.Object.FindObjectsOfType<CharacterSheetUiBhv>())
+                    {
+                        if (sheet == null || !sheet.isActiveAndEnabled) continue;
+                        try { populateSheet.Invoke(sheet, null); } catch { }
+                    }
+                }
+
+                var refreshCoachUi = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
+                if (refreshCoachUi != null)
+                {
+                    foreach (var scUi in UnityEngine.Object.FindObjectsOfType<StageCoachConfigUiBhv>())
+                    {
+                        if (scUi == null || !scUi.isActiveAndEnabled) continue;
+                        try { refreshCoachUi.Invoke(scUi, null); } catch { }
+                    }
+                }
+
+                var refreshCurrency = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
+                if (refreshCurrency != null)
+                {
+                    foreach (var cur in UnityEngine.Object.FindObjectsOfType<CurrencyContainerBhv>())
+                    {
+                        if (cur == null || !cur.isActiveAndEnabled) continue;
+                        try { refreshCurrency.Invoke(cur, null); } catch { }
+                    }
+                }
+            }
+            catch
+            {
             }
         }
 
@@ -341,10 +514,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (!string.Equals(mine, theirs, StringComparison.OrdinalIgnoreCase))
             {
                 _log.LogWarning($"[SoftResync] Обнаружено расхождение в '{contextTag}' (мой={mine}, напарник={theirs}).");
+                CoopDiagLog.Write("MISMATCH", $"ctx={contextTag} mine={mine} partner={theirs}");
                 if (_net.IsHost && UnityEngine.Time.unscaledTime - _lastSoftPatchTime > 1.0f)
                 {
                     BroadcastAuthoritativeSoftPatch(contextTag);
                 }
+            }
+            else
+            {
+                CoopDiagLog.Write("MATCH", $"ctx={contextTag} hash={mine}");
             }
         }
 

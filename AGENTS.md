@@ -16,26 +16,31 @@ dd2-radmin-coop/
 │   │   ├── Domain/                            # SessionRules (FullSyncMode), FirstWinsArbiter, TabSyncCoordinator,
 │   │   │                                      # HeroOwnershipRegistry, ReadyBarrier, SpendApprovalQueue
 │   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v4, PacketType, DTO)
+│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v6, PacketType, DTO)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   │   └── Voting/                            # VoteCoordinator (исторический/DTO VoteResolution для развилок)
-│   └── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — плагин BepInEx 5 и HarmonyX-патчи IronCrown.dll
-│       ├── Dd2RadminCoopPlugin.cs             # Оркестратор, жизненный цикл, маршрутизация пакетов, Watchdog, ForceSync
-│       ├── Config/PluginSettings.cs           # Конфиг BepInEx (com.dd2radmincoop.mod.cfg)
+│   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — тонкий статический Bootstrapper BepInEx 5
+│   │   ├── Dd2RadminCoopPlugin.cs             # Загрузчик поколений, BootstrapperDriver, авто-watch hotreload.stamp
+│   │   └── HotReloadLoader.cs                 # Загрузка Core+Runtime из byte[] и переименование через Mono.Cecil
+│   └── Dd2RadminCoop.Runtime/                 # .NET Standard 2.1 — перезагружаемый рантайм и HarmonyX-патчи IronCrown.dll
+│       ├── RuntimeEntryPoint.cs               # Точка входа для Bootstrapper (делегаты + carryover)
+│       ├── Dd2RadminCoopRuntime.cs            # Оркестратор, жизненный цикл, маршрутизация пакетов, Watchdog, ForceSync, HotReload
+│       ├── Config/PluginSettings.cs           # Конфиг BepInEx (com.dd2radmincoop.mod.cfg, вкл. РежимРазработчика)
 │       ├── Sync/Core/                         # SaveSandboxPatch, DeterministicRngPatch, PauseSuppressionPatch,
-│       │                                      # LoadingSafetyPatch, ProfileCheckpointCoordinator, SoftJsonResyncService
+│       │                                      # LoadingSafetyPatch, CleanSaveReloadController, DevQuickScenarioController,
+│       │                                      # ProfileCheckpointCoordinator, SoftJsonResyncService
 │       ├── Sync/UI/                           # WindowTabSyncController (двусторонние вкладки + барьер загрузки tabSeq)
 │       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Алтарь, Перекрёсток 4-слотовый синк)
 │       ├── Sync/Road/                         # StagecoachAndRoadSyncController (дилижанс m_body+m_coachRigidbody, F7, PartyOrderSync)
 │       ├── Sync/Combat/                       # CombatAndShrineSyncController (бой 2+2, pre-skill/turn RNG, TurnOrder gate, Святилище)
 │       ├── Sync/Inn/                          # InnAndEconomySyncController (Трактир, Лавка, Тренер, Госпиталь, StoryChoicesSync, Embark)
-│       └── UI/                                # CoopUiController (F8/HUD/кнопки Синхр.), PartnerCursorOverlay, PingOverlayManager, CoopInput
+│       └── UI/                                # CoopUiController (F8/HUD/вкладка Разработчик), PartnerCursorOverlay, PingOverlayManager, CoopInput
 ├── tests/
-│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — юнит- и UDP loopback-тесты ядра (9 тестов)
+│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — юнит- и UDP loopback-тесты ядра (10 тестов)
 ├── third_party/
 │   └── LiteNetLib/                            # Встроенные исходники LiteNetLib (MIT)
 └── tools/
-    ├── deploy.ps1                             # Сборка Release + тесты + архивация старого Dd2Coop + копирование DLL
+    ├── deploy.ps1                             # Сборка Release + тесты + деплой Bootstrapper и runtime\ (-HotReload для горячей перезагрузки)
     └── launch_local_test.ps1                  # Локальный тест 2 окон рядом на 1 ПК (отключает single-instance в boot.config)
 ```
 
@@ -55,8 +60,11 @@ dotnet test .\tests\Dd2RadminCoop.Core.Tests\Dd2RadminCoop.Core.Tests.csproj -c 
 # 2. Собрать всё решение (Core + Plugin + Tests), указав путь к Darkest Dungeon II v2.04.85095:
 dotnet build .\Dd2RadminCoop.sln -c Release -p:DD2GameDir="<ПУТЬ_К_ИГРЕ>"
 
-# 3. Полный цикл: сборка Release + xUnit-тесты + перенос старого Dd2Coop + копирование DLL в BepInEx\plugins\Dd2RadminCoop:
+# 3. Полный цикл: сборка Release + xUnit-тесты + перенос старого Dd2Coop + копирование Bootstrapper и runtime\ в BepInEx\plugins\Dd2RadminCoop:
 powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -GameDir "<ПУТЬ_К_ИГРЕ>"
+
+# 3b. Горячая перезагрузка (при запущенных окнах DD2 и включённом Режиме разработчика в F8):
+powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -HotReload -GameDir "<ПУТЬ_К_ИГРЕ>"
 
 # 4. Локальный тест 2 окон рядом (960x540) на одном ПК (бэкапит boot.config и убирает single-instance=):
 powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1
@@ -79,10 +87,11 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 - **`Dd2RadminCoop.Core` НЕ ДОЛЖЕН ссылаться на `UnityEngine`, `BepInEx`, `0Harmony` или `IronCrown`.** Всю чистую логику (протокол, сериализацию, правила сессии, `FirstWinsArbiter`, `TabSyncCoordinator`, владение героями, сеть) держите в `Core`, чтобы её можно было покрывать `xUnit`-тестами на `.NET 8`.
 - **`third_party/LiteNetLib`** компилируется напрямую в `Dd2RadminCoop.Core` (с `SIMULATE_NETWORK;LITENETLIB_UNSAFE` и `AllowUnsafeBlocks=true`). Не модифицируйте файлы внутри `third_party/LiteNetLib` без крайней необходимости.
 
-### Жизненный цикл Unity и уничтожение `BepInEx_Manager`
-- **Darkest Dungeon II уничтожает объект `BepInEx_Manager` при смене сцен.** Из-за перегрузки `UnityEngine.Object.operator ==` проверка `CorePlugin == null` начинает возвращать `true`, хотя управляемый C#-объект плагина жив.
-- **Всегда используйте `ReferenceEquals(CorePlugin, null)`** вместо `CorePlugin == null` (см. `CoopUiController.cs`, `PauseSuppressionPatch.cs`).
-- Покадровый тик (`CorePlugin.TickFrame()`) и `OnGUI()` ведёт `CoopUiController` на отдельном `GameObject("Dd2RadminCoop_Driver")` с `DontDestroyOnLoad` и `HideFlags.HideAndDontSave`, пересоздаваемом через `EnsureUiDriver()` на `SceneManager.sceneLoaded`.
+### Жизненный цикл Unity, Bootstrapper и уничтожение `BepInEx_Manager`
+- **Darkest Dungeon II уничтожает объект `BepInEx_Manager` при смене сцен.** Из-за перегрузки `UnityEngine.Object.operator ==` проверка `CorePlugin == null` начинает возвращать `true`, хотя управляемый C#-объект жив.
+- **Всегда используйте `ReferenceEquals(..., null)`** при проверках Unity-объектов (см. `BootstrapperDriver`, `CoopUiController.cs`, `PauseSuppressionPatch.cs`).
+- Покадровый тик (`DriverUpdate()`) и `OnGUI()` ведёт `BootstrapperDriver` в тонком `Dd2RadminCoop.Plugin.dll` на отдельном `GameObject("Dd2RadminCoop_Driver")` с `DontDestroyOnLoad` и `HideFlags.HideAndDontSave`, пересоздаваемом через `EnsureDriver()` на `SceneManager.sceneLoaded`.
+- **`Dd2RadminCoop.Plugin` не должен ссылаться на `Core` или `Runtime`:** обе DLL (`runtime\Dd2RadminCoop.Core.dll` и `runtime\Dd2RadminCoop.Runtime.dll`) загружаются из `byte[]` через `HotReloadLoader` с переименованием сборок через `Mono.Cecil` (`_hr{N}`). При hot-reload `HarmonyInstance.UnpatchSelf()` снимает все патчи, а состояние сессии и активная песочница Гостя переносятся через `carryover`-словарь.
 
 ### Ввод, Пауза и определение UI-контекста
 - **Используйте только `CoopInput` (`UI/CoopInput.cs`)** (`Unity.InputSystem`), никогда legacy `UnityEngine.Input`.
@@ -128,13 +137,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX-патчи и рекурсия:**
    - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 4`)
+### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 6`)
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
-  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`.
+  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`, `DevTriggerEvent`.
   - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
   - `2` (`ChannelBulkAndPings`) — ПКМ-пинги (`PingMarker`).
   - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).
-- При изменении формата пакетов соблюдайте строгую симметрию `Write`/`Read`, поднимайте `ProtocolConstants.ProtocolVersion`, обрабатывайте новый `PacketType` в `Dd2RadminCoopPlugin.OnPacketReceived` и добавляйте тест в `CoreCoopMechanicsTests.cs`.
+- При изменении формата пакетов соблюдайте строгую симметрию `Write`/`Read`, поднимайте `ProtocolConstants.ProtocolVersion`, обрабатывайте новый `PacketType` в `Dd2RadminCoopRuntime.OnPacketReceived` и добавляйте тест в `CoreCoopMechanicsTests.cs`.
 
 ---
 
@@ -147,6 +156,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 - **Синхронизация версий:** при релизе новой версии обновляйте номер версии синхронно в:
   1. `src/Dd2RadminCoop.Core/Dd2RadminCoop.Core.csproj` (`<Version>`)
   2. `src/Dd2RadminCoop.Plugin/Dd2RadminCoop.Plugin.csproj` (`<Version>`)
-  3. `src/Dd2RadminCoop.Plugin/Dd2RadminCoopPlugin.cs` (`PluginVersion`)
-  4. `README.md` и `patches.md`
+  3. `src/Dd2RadminCoop.Runtime/Dd2RadminCoop.Runtime.csproj` (`<Version>`)
+  4. `src/Dd2RadminCoop.Plugin/Dd2RadminCoopPlugin.cs` и `src/Dd2RadminCoop.Runtime/Dd2RadminCoopRuntime.cs` (`PluginVersion`)
+  5. `README.md` и `patches.md`
 - **Конфиг и порты по умолчанию:** `BepInEx\config\com.dd2radmincoop.mod.cfg`, UDP `26952` (игра) и UDP `26953` (автопоиск Radmin `26.x.x.x`). Не меняйте `PluginGuid` (`com.dd2radmincoop.mod`) и порты по умолчанию без веской причины.

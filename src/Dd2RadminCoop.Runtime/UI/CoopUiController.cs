@@ -12,7 +12,7 @@ using Dd2RadminCoop.Plugin.Sync.Core;
 
 namespace Dd2RadminCoop.Plugin.UI
 {
-    public sealed class CoopUiController : MonoBehaviour
+    public sealed class CoopUiController
     {
         private struct ToastItem
         {
@@ -20,17 +20,24 @@ namespace Dd2RadminCoop.Plugin.UI
             public float ExpiresAt;
         }
 
-        public Dd2RadminCoopPlugin CorePlugin { get; set; }
+        public Dd2RadminCoopRuntime CorePlugin { get; }
         public bool IsMenuOpen => _menuOpen;
+        public int SelectedTab => _selectedTab;
 
         private bool _menuOpen;
         private int _selectedTab;
-        private Rect _windowRect = new Rect(40f, 40f, 560f, 540f);
+        private Rect _windowRect = new Rect(40f, 40f, 600f, 560f);
         private string _ipInput = "26.0.0.1";
         private string _portInput = "26952";
         private string _nameInput = "Игрок";
         private string _detectedRadminIp = "не обнаружен";
         private float _nextIpRefresh;
+        private Vector2 _connTabScroll;
+        private Vector2 _rulesTabScroll;
+        private Vector2 _devTabScroll;
+        private string _devSaveNameInput = string.Empty;
+        private List<DevSaveSnapshotInfo> _cachedDevSnapshots = new List<DevSaveSnapshotInfo>();
+        private float _nextDevSnapshotsRefresh;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
         private GUIStyle _hudBoxStyle;
@@ -41,6 +48,27 @@ namespace Dd2RadminCoop.Plugin.UI
         private Texture2D _darkBgTex;
         private bool _loggedUpdate;
         private bool _loggedGui;
+
+        public CoopUiController(Dd2RadminCoopRuntime runtime)
+        {
+            CorePlugin = runtime;
+        }
+
+        public void RestoreMenuState(bool isOpen, int selectedTab)
+        {
+            _menuOpen = isOpen;
+            bool devEnabled = CorePlugin?.Settings?.DeveloperMode?.Value ?? false;
+            _selectedTab = (selectedTab == 2 && !devEnabled) ? 1 : Mathf.Clamp(selectedTab, 0, devEnabled ? 2 : 1);
+        }
+
+        public void DisposeResources()
+        {
+            if (_darkBgTex != null)
+            {
+                UnityEngine.Object.Destroy(_darkBgTex);
+                _darkBgTex = null;
+            }
+        }
 
         public void InitializeFromSettings(PluginSettings settings)
         {
@@ -64,12 +92,7 @@ namespace Dd2RadminCoop.Plugin.UI
             }
         }
 
-        private void Start()
-        {
-            CorePlugin?.LogInfo("[UI] CoopUiController запущен.");
-        }
-
-        private void Update()
+        public void TickUi()
         {
             if (ReferenceEquals(CorePlugin, null)) return;
 
@@ -78,10 +101,8 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (!_loggedUpdate)
                 {
                     _loggedUpdate = true;
-                    CorePlugin.LogInfo("[UI] CoopUiController.Update() активен.");
+                    CorePlugin.LogInfo("[UI] CoopUiController.TickUi() активен.");
                 }
-
-                CorePlugin.TickFrame();
 
                 if (CoopInput.WasKeyPressedThisFrame(CorePlugin.Settings.MenuHotkey.Value))
                 {
@@ -114,13 +135,8 @@ namespace Dd2RadminCoop.Plugin.UI
             }
             catch (Exception ex)
             {
-                CorePlugin.LogError($"[UI] Ошибка в Update: {ex}");
+                CorePlugin.LogError($"[UI] Ошибка в TickUi: {ex}");
             }
-        }
-
-        private void OnApplicationQuit()
-        {
-            CorePlugin?.ShutdownGracefully("Закрытие игры");
         }
 
         private void RefreshDetectedRadminIp()
@@ -188,7 +204,7 @@ namespace Dd2RadminCoop.Plugin.UI
             _headerStyle.normal.textColor = new Color(0.95f, 0.82f, 0.45f);
         }
 
-        private void OnGUI()
+        public void DrawOnGui()
         {
             if (ReferenceEquals(CorePlugin, null)) return;
             try
@@ -196,12 +212,10 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (!_loggedGui)
                 {
                     _loggedGui = true;
-                    CorePlugin.LogInfo($"[UI] CoopUiController.OnGUI() активен (экран {Screen.width}x{Screen.height}).");
+                    CorePlugin.LogInfo($"[UI] CoopUiController.DrawOnGui() активен (экран {Screen.width}x{Screen.height}).");
                 }
 
                 EnsureStyles();
-
-                CorePlugin.Pings.DrawOnGui();
 
                 if (CorePlugin.Settings.ShowHudOverlay.Value)
                 {
@@ -214,13 +228,20 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 if (_menuOpen)
                 {
+                    float maxW = Mathf.Max(480f, Screen.width - 24f);
+                    float maxH = Mathf.Max(360f, Screen.height - 24f);
+                    _windowRect.width = Mathf.Min(600f, maxW);
+                    _windowRect.height = Mathf.Min(540f, maxH);
+                    _windowRect.x = Mathf.Clamp(_windowRect.x, 8f, Mathf.Max(8f, Screen.width - _windowRect.width - 8f));
+                    _windowRect.y = Mathf.Clamp(_windowRect.y, 8f, Mathf.Max(8f, Screen.height - _windowRect.height - 8f));
+
                     _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
-                        $"DD2 Radmin Co-op v{Dd2RadminCoopPlugin.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
+                        $"DD2 Radmin Co-op v{Dd2RadminCoopRuntime.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
                 }
             }
             catch (Exception ex)
             {
-                CorePlugin.LogError($"[UI] Ошибка в OnGUI: {ex}");
+                CorePlugin.LogError($"[UI] Ошибка в DrawOnGui: {ex}");
             }
         }
 
@@ -230,7 +251,7 @@ namespace Dd2RadminCoop.Plugin.UI
             var rules = CorePlugin.Rules;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
 
-            float w = 310f;
+            float w = 340f;
             float x = Screen.width - w - 14f;
             float y = 12f;
 
@@ -263,7 +284,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (mode == GameModeType.HERO_SELECT)
                 {
                     string guestSlots = $"{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}";
-                    GUILayout.Label($"Слоты Гостя на Перекрёстке: <b>#{guestSlots}</b> (ПКМ — пинг)");
+                    GUILayout.Label($"Слоты Гостя на Перекрёстке: <b>#{guestSlots}</b>");
                 }
                 else if (mode == GameModeType.DRIVING)
                 {
@@ -281,7 +302,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     string turnOwner = CorePlugin.CombatSync.GetCurrentTurnOwnerLabel();
                     if (!string.IsNullOrEmpty(turnOwner))
                     {
-                        GUILayout.Label($"Бой: <b>{turnOwner}</b>  (ПКМ — пинг)");
+                        GUILayout.Label($"Бой: <b>{turnOwner}</b>");
                     }
                 }
 
@@ -311,11 +332,11 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
 
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("⟳ Синхр."))
+                if (GUILayout.Button("⟳ Синхронизация"))
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: false);
                 }
-                if (GUILayout.Button("⟳ Ресинк сейва"))
+                if (GUILayout.Button("⟳ Перезагрузка"))
                 {
                     CorePlugin.TriggerForceSync(fullCheckpoint: true);
                 }
@@ -341,9 +362,16 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private void DrawMainMenuWindow(int windowId)
         {
+            bool devEnabled = CorePlugin.Settings.DeveloperMode.Value;
+            if (!devEnabled && _selectedTab == 2)
+            {
+                _selectedTab = 1;
+            }
+
             GUILayout.BeginHorizontal();
             if (GUILayout.Toggle(_selectedTab == 0, "1. Подключение (Radmin VPN)", "Button")) _selectedTab = 0;
             if (GUILayout.Toggle(_selectedTab == 1, "2. Правила, Руль и AFK", "Button")) _selectedTab = 1;
+            if (devEnabled && GUILayout.Toggle(_selectedTab == 2, "3. Разработчик", "Button")) _selectedTab = 2;
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
@@ -352,9 +380,13 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 DrawConnectionTab();
             }
-            else
+            else if (_selectedTab == 1)
             {
                 DrawRulesAndControlsTab();
+            }
+            else if (devEnabled)
+            {
+                DrawDeveloperTab();
             }
 
             GUI.DragWindow(new Rect(0f, 0f, 10000f, 26f));
@@ -363,6 +395,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private void DrawConnectionTab()
         {
             var net = CorePlugin.Net;
+            _connTabScroll = GUILayout.BeginScrollView(_connTabScroll);
 
             GUILayout.Label("Ваш профиль и адрес в Radmin VPN", _headerStyle);
             GUILayout.Label($"Обнаруженный IP Radmin VPN (26.x.x.x): { _detectedRadminIp }");
@@ -454,8 +487,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 GUILayout.EndVertical();
             }
 
-            GUILayout.Space(8f);
-            GUILayout.Label("Подсказка: на любых выборах (развилки, события, товары, навыки, цели в бою) правая кнопка мыши (ПКМ) ставит пинг напарнику.");
+            GUILayout.EndScrollView();
         }
 
         private void DrawRulesAndControlsTab()
@@ -463,6 +495,7 @@ namespace Dd2RadminCoop.Plugin.UI
             var net = CorePlugin.Net;
             var rules = CorePlugin.Rules;
             bool canEditRules = !net.IsGuest; // Offline or Host can configure rules
+            _rulesTabScroll = GUILayout.BeginScrollView(_rulesTabScroll);
 
             GUILayout.Label("Оперативное управление в игре", _headerStyle);
 
@@ -479,21 +512,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 CorePlugin.ToggleLocalAfkDelegation();
             }
             GUILayout.EndHorizontal();
-
-            if (net.IsHost && net.IsPartnerConnected)
-            {
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("Мягкий JSON-ресинк (без выхода в меню)"))
-                {
-                    CorePlugin.SoftResync.BroadcastAuthoritativeSoftPatch("manual-f8");
-                    PushToast("Мягкий JSON-ресинк отправлен Гостю");
-                }
-                if (GUILayout.Button("Полная перезаливка сейва"))
-                {
-                    CorePlugin.Checkpoints.RequestHostCheckpointTransfer("manual-full-resync");
-                }
-                GUILayout.EndHorizontal();
-            }
 
             GUILayout.Space(10f);
             GUILayout.Label(canEditRules
@@ -553,6 +571,203 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 CorePlugin.Settings.ShowHudOverlay.Value = showHud;
             }
+
+            bool devMode = GUILayout.Toggle(CorePlugin.Settings.DeveloperMode.Value,
+                " Режим разработчика (открывает вкладку «3. Разработчик» в F8)");
+            if (devMode != CorePlugin.Settings.DeveloperMode.Value)
+            {
+                CorePlugin.Settings.DeveloperMode.Value = devMode;
+                if (!devMode && _selectedTab == 2)
+                {
+                    _selectedTab = 1;
+                }
+            }
+            GUILayout.EndScrollView();
+        }
+
+        private void DrawDeveloperTab()
+        {
+            var net = CorePlugin.Net;
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+
+            _devTabScroll = GUILayout.BeginScrollView(_devTabScroll);
+
+            GUILayout.Label("Hot Reload кода (Dd2RadminCoop.Core + Runtime)", _headerStyle);
+            GUILayout.BeginVertical("box");
+            GUILayout.Label($"Поколение сборки: #{CorePlugin.HotReloadGeneration}  (загружено в {CorePlugin.HotReloadLoadedAtText})");
+
+            string reloadStatus = CorePlugin.GetHotReloadStatus();
+            if (!string.IsNullOrEmpty(reloadStatus))
+            {
+                GUILayout.Label($"Статус: {reloadStatus}");
+            }
+
+            string lastError = CorePlugin.GetHotReloadLastError();
+            if (!string.IsNullOrEmpty(lastError))
+            {
+                GUILayout.Label($"<color=#ff7070>Последняя ошибка: {lastError}</color>", _hudLabelStyle);
+            }
+
+            if (!string.IsNullOrEmpty(CorePlugin.HotReloadRuntimeDirectory))
+            {
+                GUILayout.Label($"Папка runtime: {CorePlugin.HotReloadRuntimeDirectory}");
+            }
+
+            bool autoReload = GUILayout.Toggle(CorePlugin.Settings.AutoHotReloadOnBuild.Value,
+                " Авто-reload при сборке (по маркеру deploy.ps1 -HotReload)");
+            if (autoReload != CorePlugin.Settings.AutoHotReloadOnBuild.Value)
+            {
+                CorePlugin.Settings.AutoHotReloadOnBuild.Value = autoReload;
+            }
+
+            GUILayout.Space(4f);
+            if (GUILayout.Button("⟳ Перезагрузить код сейчас (Hot Reload)", GUILayout.Height(28f)))
+            {
+                CorePlugin.RequestHotReload("manual-dev-tab");
+            }
+            GUILayout.Label("Активная сессия автоматически переподключится (песочница Гостя сохраняется, без перезаливки сейва в той же сцене).");
+            GUILayout.EndVertical();
+
+            GUILayout.Space(8f);
+            GUILayout.Label("Аккуратная перезагрузка сейва и быстрый старт (только Хост / Оффлайн)", _headerStyle);
+            GUILayout.BeginVertical("box");
+            GUILayout.Label($"Текущий режим: {mode}  |  Песочница Гостя: {(SaveSandboxPatch.IsSandboxActive ? "АКТИВНА" : "выкл")}");
+
+            if (!string.IsNullOrEmpty(CorePlugin.CleanReload.StatusText))
+            {
+                GUILayout.Label($"Перезагрузка сейва: {CorePlugin.CleanReload.StatusText}");
+            }
+            if (!string.IsNullOrEmpty(CorePlugin.DevScenarios.StatusText))
+            {
+                GUILayout.Label($"Быстрый сценарий: {CorePlugin.DevScenarios.StatusText}");
+            }
+
+            if (net.IsGuest)
+            {
+                GUILayout.Label("<color=#cccccc>Перезагрузка сейва, старт новой игры и запуск тестовых событий доступны только Хосту (или в оффлайне). При запуске у Хоста Гость синхронизируется автоматически.</color>", _hudLabelStyle);
+            }
+            else
+            {
+                bool busy = CorePlugin.IsAnyDevTransitionActive;
+
+                // All save-loading buttons are unlocked from ANY screen (Main Menu, Road, Inn, Combat, Altar, Crossroads)
+                GUI.enabled = !busy;
+                if (GUILayout.Button("⟳ Перезагрузить сейв с диска (без сохранения)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.TriggerDevCleanSaveReload();
+                }
+
+                GUILayout.Space(4f);
+                if (GUILayout.Button("▶ Новая игра (с самого начала после катсцены)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.StartNewGameAfterCutscene();
+                }
+                if (GUILayout.Button("▶ Начать с Долины (вшитый эталон «Darkest»)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.StartNewGameFromValley();
+                }
+                GUI.enabled = true;
+
+                if (net.IsHost && net.IsPartnerConnected)
+                {
+                    GUILayout.Label("Работает с любого экрана. Перед перезаписью активного профиля делается автобэкап (dev_backups), Гость переподключается автоматически.");
+                }
+                else
+                {
+                    GUILayout.Label("Кнопки загрузки сейвов работают с любого экрана. Перед перезаписью активного профиля сохраняется автобэкап в dev_backups.");
+                }
+
+                GUILayout.Space(8f);
+                GUILayout.Label("Свои защищённые сейвы (Трактир, бои, точки теста)", _headerStyle);
+
+                GUI.enabled = !busy;
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Название:", GUILayout.Width(72f));
+                _devSaveNameInput = GUILayout.TextField(_devSaveNameInput, 48);
+                if (GUILayout.Button("Сохранить сейв", GUILayout.Width(125f), GUILayout.Height(24f)))
+                {
+                    if (DevSaveSnapshotService.TrySaveCurrentProfileAsSnapshot(_devSaveNameInput, CorePlugin.Logger, out string savedName, out string saveErr))
+                    {
+                        _devSaveNameInput = string.Empty;
+                        _nextDevSnapshotsRefresh = 0f;
+                        PushToast($"Сейв «{savedName}» сохранён в dev_saves!");
+                    }
+                    else
+                    {
+                        PushToast($"Ошибка сохранения сейва: {saveErr}");
+                    }
+                }
+                GUILayout.EndHorizontal();
+
+                if (Time.unscaledTime >= _nextDevSnapshotsRefresh)
+                {
+                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
+                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
+                }
+
+                if (_cachedDevSnapshots.Count == 0)
+                {
+                    GUILayout.Label("<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>", _hudLabelStyle);
+                }
+                else
+                {
+                    string deletePath = null;
+                    foreach (var snap in _cachedDevSnapshots)
+                    {
+                        GUILayout.BeginHorizontal("box");
+                        long kb = Math.Max(1L, snap.SizeBytes / 1024L);
+                        GUILayout.Label($"{snap.Name}  <color=#aaaaaa>({snap.LastWriteTime:dd.MM HH:mm}, {kb} КБ)</color>", _hudLabelStyle);
+                        if (GUILayout.Button("Загрузить", GUILayout.Width(86f)))
+                        {
+                            CorePlugin.CleanReload.StartHostOrOfflineLoadSnapshotFile(snap.FilePath, $"Загрузка сейва «{snap.Name}»");
+                        }
+                        if (GUILayout.Button("✕", GUILayout.Width(28f)))
+                        {
+                            deletePath = snap.FilePath;
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    if (!string.IsNullOrEmpty(deletePath))
+                    {
+                        DevSaveSnapshotService.DeleteSnapshot(deletePath, CorePlugin.Logger);
+                        _nextDevSnapshotsRefresh = 0f;
+                        PushToast("Сохранённый снимок удалён.");
+                    }
+                }
+                GUI.enabled = true;
+
+                GUILayout.Space(6f);
+                GUILayout.Label("Запуск событий в пути (синхронно Хосту и Гостю)", _headerStyle);
+
+                bool canTriggerRoad = CorePlugin.DevScenarios.CanTriggerRoadEventNow(out string roadBlockReason);
+                GUI.enabled = canTriggerRoad;
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("⚔ Бой (1-й бой Долины)", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.TriggerValleyCombat();
+                }
+                if (GUILayout.Button("⚑ Посещение страждущих", GUILayout.Height(28f)))
+                {
+                    CorePlugin.DevScenarios.TriggerAssistanceStory();
+                }
+                GUILayout.EndHorizontal();
+                GUI.enabled = true;
+
+                if (!canTriggerRoad && !string.IsNullOrEmpty(roadBlockReason))
+                {
+                    GUILayout.Label($"<color=#aaaaaa>{roadBlockReason}</color>", _hudLabelStyle);
+                }
+            }
+            GUILayout.EndVertical();
+
+            GUILayout.Space(8f);
+            GUILayout.Label("Диагностика рантайма", _headerStyle);
+            GUILayout.BeginVertical("box");
+            GUILayout.Label($"Протокол: v{ProtocolConstants.ProtocolVersion}  |  Чекпоинт: #{CorePlugin.Checkpoints.CurrentCheckpointId}  |  Мягких ресинков: {CorePlugin.SoftResync.SoftResyncsApplied}");
+            GUILayout.Label($"RunSeed: {DeterministicRngPatch.ReadCurrentRunSeed()}  |  NextActorGuid: {DeterministicRngPatch.GetNextActorGuid()}");
+            GUILayout.EndVertical();
+
+            GUILayout.EndScrollView();
         }
     }
 }
