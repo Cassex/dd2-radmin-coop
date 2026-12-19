@@ -141,6 +141,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 postfix: nameof(IsPlayerInputEnabledPostfix));
             PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "OnClick", prefix: nameof(RoadIndicatorClickPrefix));
             PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
+            PatchIfFound(harmony, typeof(RoadEventBhv), "OnTriggerEnter", prefix: nameof(RoadEventTriggerEnterPrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
             PatchIfFound(harmony, typeof(HeroRibbonContainerBhv), "OnHeroRibbonRelease", postfix: nameof(OnHeroRibbonReleasePostfix));
@@ -366,6 +367,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
                     else
                     {
+                        if (ev.GetTriggerState() != TriggerState.None) continue;
                         if (!string.Equals(ev.RoadEventId, roadEventId, StringComparison.Ordinal)) continue;
                     }
 
@@ -377,7 +379,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
                 }
 
-                if (best == null || (isIntersection && bestDist > 30f)) return;
+                if (best == null || bestDist > 30f) return;
 
                 if (best.GetTriggerState() == TriggerState.None && RunInteractionSequenceMethod != null)
                 {
@@ -909,6 +911,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
             int idx = ++inst._reachedNodeCounter;
             inst._softResync.ReportAndVerifyState($"road-node-{idx}");
+        }
+
+        private static bool RoadEventTriggerEnterPrefix(RoadEventBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return true;
+            // Prevent Passenger's physics wagon from independently triggering road obstacles/potholes
+            // or incrementing m_collisionCount while Driver steers around them.
+            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || inst.IsIntersectionRoadEvent(__instance);
         }
 
         private static bool RoadEventUpdatePrefix(RoadEventBhv __instance)

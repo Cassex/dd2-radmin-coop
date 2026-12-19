@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <DefineConstants>$(DefineConstants);SIMULATE_NETWORK;LITENETLIB_UNSAFE</DefineConstants>
     <NoWarn>1701;1702;1705;1591</NoWarn>
-    <Version>1.2.6</Version>
+    <Version>1.2.7</Version>
   </PropertyGroup>
 
   <ItemGroup>

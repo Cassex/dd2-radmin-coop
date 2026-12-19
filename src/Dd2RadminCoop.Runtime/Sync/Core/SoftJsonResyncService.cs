@@ -111,11 +111,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static readonly FieldInfo RunValuesMapField =
             AccessTools.Field(typeof(RunValues), "m_Values");
 
+        private static readonly MethodInfo RunValuesUpdateCachedMinMaxMethod =
+            AccessTools.Method(typeof(RunValues), "UpdateCachedRunStatMinMaxValues");
+
         private static readonly MethodInfo InvUiPopulateSlotsMethod = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
         private static readonly MethodInfo CharSheetPopulateMethod = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
         private static readonly MethodInfo StageCoachRefreshMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
         private static readonly MethodInfo StageCoachRefreshStatsMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "RefreshStats");
-        private static readonly MethodInfo StageCoachUiStatsUpdateMethod = AccessTools.Method(typeof(StageCoachUiStatsBhv), "UpdateStats");
+        private static readonly MethodInfo StageCoachUiStatsUpdateMethod = AccessTools.Method(typeof(StageCoachUiStatsBhv), "UpdateStats", new[] { typeof(bool) });
         private static readonly MethodInfo TrainerUpdatePointsMethod = AccessTools.Method(typeof(InnUpgradeSkillsBhv), "UpdateSkillPointLabel");
         private static readonly MethodInfo CurrencyRefreshMethod = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
         private static readonly MethodInfo HospitalUpdateValuesMethod = AccessTools.Method(typeof(HospitalScreenBhv), "UpdateValues");
@@ -346,7 +349,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                                     {
                                         if (keyObj is RunValueType rvt && runValues.GetIsValueTypeActive(rvt))
                                         {
-                                            string k = rvt.ToString();
+                                            string k = rvt.GetName();
                                             if (!string.IsNullOrEmpty(k) && addedKeys.Add(k))
                                             {
                                                 valuesObj[k] = runValues.GetValue(rvt);
@@ -508,6 +511,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             // Clearing them here prevents equipped Pets/Trophies/Flames/Stagecoach items from stacking Max HP & stats on every resync!
                             ClearStageCoachSlotDataContainers(coach);
                             coach.LoadFromJson(coachObj);
+
+                            // Refresh cached RunValues min/max BEFORE SetValue so +1 max wheel/armor upgrades don't get clamped to stale max!
+                            var rvForMinMax = RunValuesRef(gt);
+                            if (rvForMinMax != null && RunValuesUpdateCachedMinMaxMethod != null)
+                            {
+                                try { RunValuesUpdateCachedMinMaxMethod.Invoke(rvForMinMax, null); } catch { }
+                            }
                         }
                     }
 
@@ -753,7 +763,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     foreach (var statsUi in UnityEngine.Object.FindObjectsOfType<StageCoachUiStatsBhv>())
                     {
                         if (statsUi == null || !statsUi.isActiveAndEnabled) continue;
-                        try { StageCoachUiStatsUpdateMethod.Invoke(statsUi, null); } catch { }
+                        try { StageCoachUiStatsUpdateMethod.Invoke(statsUi, new object[] { false }); } catch { }
                     }
                 }
 

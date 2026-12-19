@@ -6,6 +6,17 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.7` (протокол `v7`, исправление поломки и рассинхрона колёс и брони дилижанса)
+- **Устранено двойное списание колёс и брони у Гостя (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
+  - В `RunValuesSetValuePostfix` дебаунс отправки патча `runvalues-*` увеличен с `0.15 с` до `0.55 с`, чтобы корутина `RoadEventBhv.RunInteractionSequence` на Госте завершалась до прихода авторитетного `SetValue`, а ложная рассылка во время смены сцен (`GameModeMgr.IsChangingState()`) заблокирована.
+  - Заблокирован `RoadEventBhv.OnTriggerEnter` у пассажира (кроме развилок), чтобы физический дилижанс пассажира не накручивал `m_collisionCount` и не триггерил препятствия самостоятельно.
+  - В `OnRoadEventPacketReceived` добавлен фильтр `GetTriggerState() == TriggerState.None` и ограничение дистанции `<= 30 м` для всех дорожных событий (не только развилок).
+- **Исправлены пересчёт максимума и отображение UI колёс и брони (`SoftJsonResyncService`):**
+  - После `StageCoach.LoadFromJson` вызывается `RunValues.UpdateCachedRunStatMinMaxValues()` до применения `runValues`, чтобы предметы дилижанса на `+1` к макс. колёсам/броне не обрезались (`Clamp`) по устаревшему максимуму; для ключей используется `RunValueType.GetName()`.
+  - Исправлен вызов `StageCoachUiStatsBhv.UpdateStats(bool)` (передаётся `false` вместо `null`, что ранее молча падало и оставляло пипсы колёс/брони не обновлёнными).
+
+---
+
 ### `v1.2.6` (протокол `v7`, усиленные кнопки «⟳ Синхронизация» и «⟳ Перезагрузка»)
 - **Улучшенная кнопка «⟳ Синхронизация» (мягкий ресинк без загрузки):**
   - Принудительное снятие зависших барьеров вкладок (`WindowTabSyncController.ForceUnstickAndReleaseBarrier`) и боевых таймеров ожидания на Госте (`CombatAndShrineSyncController.ClearStuckWaitBarriers`) при нажатии любым игроком.

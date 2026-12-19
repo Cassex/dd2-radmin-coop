@@ -1371,9 +1371,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
+
+            // Ignore RunValues initialization during save/scene loading transitions
+            var gm = Singleton<GameModeMgr>.Instance;
+            if (gm != null && gm.IsChangingState()) return;
+            if (!ProfileCheckpointCoordinator.IsInPlayableCampaignMode(ProfileCheckpointCoordinator.GetCurrentGameMode())) return;
+
             if (runValueType == RunValueType.STAGE_COACH_WHEELS || runValueType == RunValueType.STAGE_COACH_ARMOR)
             {
-                inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.15f;
+                // Debounce long enough (0.55s) for Guest's RoadEventBhv.RunInteractionSequence coroutine to finish
+                // BEFORE Host's authoritative SetValue soft patch lands (prevents double wheel/armor loss!).
+                inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.55f;
             }
         }
 
