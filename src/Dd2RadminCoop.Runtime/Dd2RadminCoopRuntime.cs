@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.4";
+        public const string PluginVersion = "1.2.5";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -1176,6 +1176,10 @@ namespace Dd2RadminCoop.Plugin
                     CombatSync.OnCombatTurnRngSyncReceived(round, turn, actorGuid, payload);
                     break;
                 }
+
+                case PacketType.CombatActionSync:
+                    CombatSync.OnCombatActionSyncReceived(CombatActionSyncPacket.Read(reader));
+                    break;
 
                 case PacketType.InnAndEconomyCommand:
                     InnSync.ApplyIncomingCommand(InnEconomyCommandPacket.Read(reader));

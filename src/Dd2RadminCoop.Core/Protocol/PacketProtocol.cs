@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 6;
+        public const int ProtocolVersion = 7;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -57,6 +57,7 @@ namespace Dd2RadminCoop.Core.Protocol
         CombatScenarioSync = 61,
         CombatTurnOrderSync = 62,
         CombatTurnRngSync = 63,
+        CombatActionSync = 64,
         InnAndEconomyCommand = 70,
         SpendApprovalRequested = 71,
         SpendApprovalResolved = 72,
@@ -464,6 +465,54 @@ namespace Dd2RadminCoop.Core.Protocol
                 SkillId = r.GetString(),
                 Round = r.GetInt(),
                 Turn = r.GetInt(),
+                RngBundleCompressed = r.GetBytesWithLength()
+            };
+        }
+    }
+
+    public enum CombatActionSyncPhase : byte
+    {
+        PreCalculate = 0,
+        PrePerform = 1
+    }
+
+    public sealed class CombatActionSyncPacket
+    {
+        public int Round { get; set; }
+        public int Turn { get; set; }
+        public int ActionIndex { get; set; }
+        public CombatActionSyncPhase Phase { get; set; }
+        public uint PerformerGuid { get; set; }
+        public uint TargetGuid { get; set; }
+        public string SkillId { get; set; }
+        public uint NextActorGuid { get; set; }
+        public byte[] RngBundleCompressed { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(Round);
+            w.Put(Turn);
+            w.Put(ActionIndex);
+            w.Put((byte)Phase);
+            w.Put(PerformerGuid);
+            w.Put(TargetGuid);
+            w.Put(SkillId ?? string.Empty);
+            w.Put(NextActorGuid);
+            w.PutBytesWithLength(RngBundleCompressed ?? Array.Empty<byte>());
+        }
+
+        public static CombatActionSyncPacket Read(NetDataReader r)
+        {
+            return new CombatActionSyncPacket
+            {
+                Round = r.GetInt(),
+                Turn = r.GetInt(),
+                ActionIndex = r.GetInt(),
+                Phase = (CombatActionSyncPhase)r.GetByte(),
+                PerformerGuid = r.GetUInt(),
+                TargetGuid = r.GetUInt(),
+                SkillId = r.GetString(),
+                NextActorGuid = r.GetUInt(),
                 RngBundleCompressed = r.GetBytesWithLength()
             };
         }

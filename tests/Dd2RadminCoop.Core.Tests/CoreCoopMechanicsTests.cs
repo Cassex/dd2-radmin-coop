@@ -347,9 +347,34 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV6_StoryChoicesCombatRngAndDevPackets_RoundTrip()
+        public void ProtocolV7_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
         {
-            Assert.Equal(6, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(7, ProtocolConstants.ProtocolVersion);
+
+            var actionSync = new CombatActionSyncPacket
+            {
+                Round = 3,
+                Turn = 2,
+                ActionIndex = 1,
+                Phase = CombatActionSyncPhase.PreCalculate,
+                PerformerGuid = 345,
+                TargetGuid = 102,
+                SkillId = "enemy_summon_reinforcement",
+                NextActorGuid = 348,
+                RngBundleCompressed = new byte[] { 11, 22, 33, 44 }
+            };
+            var aw = new LiteNetLib.Utils.NetDataWriter();
+            actionSync.Write(aw);
+            var decodedAction = CombatActionSyncPacket.Read(new LiteNetLib.Utils.NetDataReader(aw.CopyData()));
+            Assert.Equal(3, decodedAction.Round);
+            Assert.Equal(2, decodedAction.Turn);
+            Assert.Equal(1, decodedAction.ActionIndex);
+            Assert.Equal(CombatActionSyncPhase.PreCalculate, decodedAction.Phase);
+            Assert.Equal(345u, decodedAction.PerformerGuid);
+            Assert.Equal(102u, decodedAction.TargetGuid);
+            Assert.Equal("enemy_summon_reinforcement", decodedAction.SkillId);
+            Assert.Equal(348u, decodedAction.NextActorGuid);
+            Assert.Equal(new byte[] { 11, 22, 33, 44 }, decodedAction.RngBundleCompressed);
 
             var story = new StoryChoicesSyncPacket
             {

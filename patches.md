@@ -6,6 +6,22 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.5` (протокол `v7`, устранение боевых рассинхронов, синхронизация ИИ врагов и многоволновых боёв)
+- **Точные барьеры `BattleStateMachine` ДО `SetState(...)` (`CombatAndShrineSyncController`):**
+  - В `BsmUpdatePrefix` на Госте барьеры теперь проверяют `m_NextStateQueue.Peek()` до вызова `SetState` / `OnEnterState` / `EventBattleStateChanged.Trigger`:
+    - Перед `BEFORE_TURN` (начало нового раунда) Гость ждёт `CombatTurnOrderSync` для `round + 1`, чтобы `BattleTurnOrder` и RNG Хоста применялись до `EventBattleStartRound.Trigger`.
+    - Перед `START_TURN` Гость применяет `CombatTurnRngSync` Хоста до тиков DoT, квирков, токенов, тринкетов и баффов начала хода.
+- **Авторитетная синхронизация каждого действия боя (`PacketType.CombatActionSync`, протокол `v7`):**
+  - Перед `IN_TURN_CALCULATE` (`PreCalculate`) Хост отправляет Гостю точные `SkillId`, `TargetGuid`, `NextActorGuid`, индекс действия в ходе (поддержка свободных действий / Combat Items) и снимок `RandomContainer` + `UnityEngine.Random.state`. Если локальный ИИ врага на Госте выбрал другой скилл или цель, выбор принудительно приводится к выбору Хоста.
+  - Перед `IN_TURN_PERFORM` (`PrePerform`) Хост отправляет финальный снимок RNG и `NextActorGuid` прямо перед `ApplySkillStartEffects()` и `FinalizeResults()` — урон, криты, уклонения, сопротивления, токены и призывы совпадают 1:1.
+  - Добавлена защита от зависания ИИ врага на Госте в `IN_TURN_SELECT` (> 0.35 с ожидания при уже полученном `PreCalculate`).
+- **Надёжный детектор волн в Логовах (`CombatAndShrineSyncController`):**
+  - Смена волны теперь определяется по сбросу раунда или полной замене состава врагов (0 пересечений GUID) вместо `min(enemyGuid)`, что исключило ложные сбросы при смерти отдельных врагов/трупов.
+  - При реальной смене волны корректно сбрасывается `_lastAppliedTurnOrderRound` (сохраняя уже пришедшие пакеты новой волны), а тег боевого дайджеста переведён на стабильный `combat-w{waveIndex}-r{round}-t{turn}`.
+- **Тесты:** обновлён тест протокола `ProtocolV7_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip` (11/11 тестов ядра).
+
+---
+
 ### `v1.2.4` (протокол `v6`, переработка выбора управляемых героев 2 + 2 по `ActorGuid`)
 - **Авторитетное распределение героев строго 2 + 2 по `ActorGuid` (`HeroOwnershipRegistry`, `Dd2RadminCoopRuntime`):**
   - Вместо привязки к номерам слотов введена сверка `ReconcileWithParty`: владелец сохраняется за конкретным персонажем при любых перестановках в строю, отправке чекпоинтов и перезагрузках.
