@@ -5,21 +5,28 @@ using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Actor.Events;
 using Assets.Code.Boss;
-using Assets.Code.Boss.Events;
 using Assets.Code.Campaign;
 using Assets.Code.Game;
 using Assets.Code.Library;
+using Assets.Code.Options;
 using Assets.Code.Profile;
+using Assets.Code.Run;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
 using Assets.Code.UI.HeroSelect;
+using Assets.Code.UI.Options;
 using Assets.Code.UI.Screens;
+using Assets.Code.UI.Widgets;
 using Assets.Code.Unlock;
 using Assets.Code.Utils;
+using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
 using HarmonyLib;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using TMPro;
+using UnityEngine;
+using UnityEngine.UI;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
@@ -35,6 +42,51 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private static readonly AccessTools.FieldRef<HeroSelectBhv, List<uint>> SelectedActorGuidsRef =
             AccessTools.FieldRefAccess<HeroSelectBhv, List<uint>>("m_SelectedActorGuids");
 
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, string> HeroSelectSelectedPathIdRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, string>("m_SelectedPathId");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, Dictionary<GameObject, string>> HeroSelectPathsAddedRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, Dictionary<GameObject, string>>("m_pathsAdded");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, ActorPathComparisonBhv> HeroSelectPathComparisonRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, ActorPathComparisonBhv>("m_pathComparisonBhv");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, Button> HeroSelectPathConfirmBtnRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, Button>("m_pathConfirmButton");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, TMP_InputField> HeroSelectTextInputRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, TMP_InputField>("m_textInput");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, string> HeroSelectLastValidNameRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, string>("m_lastValidName");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, Dictionary<uint, HeroSelectActorUIBhv>> HeroSelectActorBhvsRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, Dictionary<uint, HeroSelectActorUIBhv>>("m_heroSelectActorBhvs");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, Dictionary<uint, ActorBhv>> HeroSelectSpawnedCacheRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, Dictionary<uint, ActorBhv>>("m_spawnedActorCache");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, ActorBhv> HeroSelectSpawnedActorRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, ActorBhv>("m_SpawnedActor");
+
+        private static readonly AccessTools.FieldRef<BossSelectWidgetBhv, SelectBossOptionBhv> BossSelectedOptionRef =
+            AccessTools.FieldRefAccess<BossSelectWidgetBhv, SelectBossOptionBhv>("m_selectedOption");
+
+        private static readonly AccessTools.FieldRef<BossSelectWidgetBhv, Button> BossContinueBtnRef =
+            AccessTools.FieldRefAccess<BossSelectWidgetBhv, Button>("m_continueButton");
+
+        private static readonly MethodInfo HeroSelectPopulatePathUiMethod =
+            AccessTools.Method(typeof(HeroSelectBhv), "PopulatePathUI", new[] { typeof(ActorDataPath), typeof(ActorInstance) });
+
+        private static readonly MethodInfo HeroSelectPopulateRankPipsMethod =
+            AccessTools.Method(typeof(HeroSelectBhv), "PopulateRankPips", new[] { typeof(ActorInstance) });
+
+        private static readonly MethodInfo HeroSelectPopulateActorMethod =
+            AccessTools.Method(typeof(HeroSelectBhv), "PopulateActor", new[] { typeof(ActorInstance) });
+
+        private static readonly MethodInfo HeroSelectSpawnActorMethod =
+            AccessTools.Method(typeof(HeroSelectBhv), "SpawnActor", new[] { typeof(uint) });
+
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
         private readonly ReadyBarrier _barrier;
@@ -45,6 +97,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private bool _applyingRemote;
         private int _localCrossroadsMutationDepth;
+
+        // Dual-signature Confession confirmation state
+        private string _localBossSignedId;
+        private string _remoteBossSignedId;
+        private string _signedBossDisplayName;
+        private bool _waitingPartnerBossSignature;
+
+        // Overlay assets for Confession dual-signature barrier
+        private Texture2D _sigDimTex;
+        private Texture2D _sigPlateTex;
+        private GUIStyle _sigTitleStyle;
+        private GUIStyle _sigSubStyle;
+        private GUIStyle _sigBannerStyle;
 
         public AltarAndCrossroadsSyncController(
             Harmony harmony,
@@ -70,6 +135,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private void InstallPatches(Harmony harmony)
         {
+            // Altar of Hope: candles, items, embark/exit, and "Подпруда" (AltarOptionsSubscreenBhv / OptionsItemBhv)
             TryPatch(harmony, typeof(AltarProgressTrackBaseBhv), "OnTrackSpendAttempt",
                 prefix: nameof(AltarSpendPrefix));
             TryPatch(harmony, typeof(AltarItemRewardButtonBhv), "Purchase",
@@ -80,7 +146,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(AltarEmbarkPrefix));
             TryPatch(harmony, typeof(AltarOfHopeUiBhv), "ExitAltar",
                 prefix: nameof(AltarExitPrefix));
+            TryPatch(harmony, typeof(OptionsItemBhv), "OnOptionsToggle",
+                prefix: nameof(AltarOptionTogglePrefix));
+            TryPatch(harmony, typeof(AltarOptionsSubscreenBhv), "OnScreenPushed",
+                postfix: nameof(AltarOptionsScreenPushedPostfix));
 
+            // Crossroads: roster slots, swaps, clear, random, loadouts, path, rename dice, reset, skills, embark
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
                 prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "AddToFirstPossibleSlot",
@@ -95,19 +166,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "SetPartyLoadout",
                 prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "SetSelectedActorPath",
+                prefix: nameof(HeroSelectSetPathPrefix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "RollNewActorName",
+                postfix: nameof(HeroSelectRollNamePostfix));
+            TryPatch(harmony, typeof(LibraryActors), "ResetActor",
+                postfix: nameof(CrossroadsResetActorPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
-            TryPatch(harmony, typeof(EventHeroSelectPathChange), "Trigger",
-                prefix: nameof(HeroPathChangePrefix));
+
+            // Character Sheet skills & saved hero loadouts
             TryPatch(harmony, typeof(CharacterSheetSkillButtonBhv), "OnClick",
                 prefix: nameof(CharacterSheetSkillButtonOnClickPrefix));
             TryPatch(harmony, typeof(LoadoutSelectBhv), "OnClickSubmit",
-                prefix: nameof(LoadoutSelectSubmitPrefix));
+                prefix: nameof(LoadoutSelectSubmitPrefix), postfix: nameof(LoadoutSelectSubmitPostfix));
             TryPatch(harmony, typeof(EventActorChangeSkillEquipped), "Trigger",
                 prefix: nameof(ChangeSkillEquippedPrefix));
-            TryPatch(harmony, typeof(EventSelectBoss), "Trigger",
-                prefix: nameof(SelectBossPrefix));
-            TryPatch(harmony, typeof(Assets.Code.UI.Widgets.BossSelectWidgetBhv), "OnConfirm",
+
+            // Confession / Act selection & dual-signature barrier
+            TryPatch(harmony, typeof(BossSelectWidgetBhv), "OnBossSelect",
+                postfix: nameof(BossOptionSelectedPostfix));
+            TryPatch(harmony, typeof(BossSelectWidgetBhv), "OnConfirm",
                 prefix: nameof(BossConfirmPrefix));
         }
 
@@ -131,12 +210,30 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        public void Reset()
+        {
+            _localCrossroadsMutationDepth = 0;
+            ClearBossSignatureState(restoreButtons: true);
+        }
+
+        public void DisposeResources()
+        {
+            if (_sigDimTex != null) { UnityEngine.Object.Destroy(_sigDimTex); _sigDimTex = null; }
+            if (_sigPlateTex != null) { UnityEngine.Object.Destroy(_sigPlateTex); _sigPlateTex = null; }
+        }
+
         public void OnModeChanged(GameModeType newMode)
         {
             _localCrossroadsMutationDepth = 0;
+            ClearBossSignatureState(restoreButtons: false);
+
             if (newMode == GameModeType.ALTAR_OF_HOPE)
             {
                 _barrier.BeginStage(BarrierStage.AltarEmbark);
+                if (_net.IsHost && _net.IsPartnerConnected)
+                {
+                    BroadcastAltarOptionsSnapshot();
+                }
             }
             else if (newMode == GameModeType.HERO_SELECT)
             {
@@ -201,8 +298,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         ApplyRemoteAltarCandleSpend(pkt.StringArg1);
                         break;
 
+                    case CampaignActionType.AltarToggleOption:
+                        ApplyRemoteAltarOption(pkt.StringArg1, pkt.BoolArg, fromPartner: pkt.SenderPeerId != _net.LocalPeerId);
+                        break;
+
+                    case CampaignActionType.AltarSyncAllOptions:
+                        ApplyRemoteAltarOptionsSnapshot(pkt.StringArg1);
+                        break;
+
                     case CampaignActionType.AltarSelectBossConfession:
-                        ApplyRemoteBossConfession(pkt.StringArg1);
+                        ApplyRemoteBossOptionSelected(pkt.StringArg1, pkt.SenderPeerId);
+                        break;
+
+                    case CampaignActionType.BossConfessionSign:
+                        ApplyRemoteBossSignature(pkt.SenderPeerId, pkt.StringArg1);
+                        break;
+
+                    case CampaignActionType.BossConfessionCommit:
+                        ApplyRemoteBossCommit(pkt.StringArg1);
                         break;
 
                     case CampaignActionType.CrossroadsAssignHeroSlot:
@@ -226,32 +339,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     case CampaignActionType.CrossroadsSelectPath:
                     {
-                        var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
-                        if (hs != null && pkt.ActorGuid != 0)
-                        {
-                            AccessTools.Method(typeof(HeroSelectBhv), "SpawnActor")?.Invoke(hs, new object[] { pkt.ActorGuid });
-                            Traverse.Create(hs).Field("m_SelectedPathId").SetValue(pkt.StringArg1);
-                            AccessTools.Method(typeof(HeroSelectBhv), "SetSelectedActorPath")?.Invoke(hs, null);
-                            EventHeroSelectPathChange.Trigger(pkt.StringArg1);
-                            _pushToast($"Напарник сменил Путь героя ({pkt.StringArg1})");
-                        }
+                        ApplyRemoteCrossroadsPath(pkt.ActorGuid, pkt.StringArg1, fromPartner: pkt.SenderPeerId != _net.LocalPeerId);
+                        break;
+                    }
+
+                    case CampaignActionType.CrossroadsSyncHeroState:
+                    {
+                        ApplyRemoteCrossroadsHeroState(pkt.ActorGuid, pkt.StringArg1);
+                        break;
+                    }
+
+                    case CampaignActionType.CrossroadsResetHero:
+                    {
+                        ApplyRemoteCrossroadsResetHero(pkt.ActorGuid, fromPartner: pkt.SenderPeerId != _net.LocalPeerId);
                         break;
                     }
 
                     case CampaignActionType.CrossroadsToggleSkillEquipped:
                     {
-                        ActorInstance actor = null;
-                        if (SingletonMonoBehaviour<Library<uint, ActorInstance>>.HasInstance(false)
-                            && SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance != null)
-                        {
-                            SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance.TryGetLibraryElement(pkt.ActorGuid, out actor);
-                        }
-                        if (actor == null)
-                        {
-                            actor = SoftJsonResyncService.GetPartyActors()
-                                .FirstOrDefault(a => a != null && a.ActorGuid == pkt.ActorGuid);
-                        }
-
+                        ActorInstance actor = FindActorInstance(pkt.ActorGuid);
                         if (actor != null)
                         {
                             actor.SetCombatSkillEquipped(pkt.StringArg1, pkt.BoolArg, true);
@@ -262,6 +368,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         }
 
                         RefreshOpenSkillButtonsUi();
+                        RefreshCrossroadsHeroPipsIfViewing(pkt.ActorGuid, actor);
                         CoopDiagLog.Write("SKILL_EQUIP_APPLY", $"actor={pkt.ActorGuid} skill={pkt.StringArg1} equipped={pkt.BoolArg} foundActor={actor != null}");
                         break;
                     }
@@ -298,7 +405,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private void HandleGuestRequestOnHost(CampaignCommandPacket req)
         {
             var rules = _getRules();
-            double now = UnityEngine.Time.unscaledTime;
+            double now = Time.unscaledTime;
 
             switch (req.ActionType)
             {
@@ -354,19 +461,45 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     break;
                 }
 
-                case CampaignActionType.AltarSelectBossConfession:
+                case CampaignActionType.AltarToggleOption:
                 {
+                    if (string.IsNullOrEmpty(req.StringArg1)) return;
                     if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме Исповедь выбирает Хост"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме модификаторы Подпруды меняет Хост"));
+                        BroadcastAltarOptionsSnapshot();
                         return;
                     }
-                    if (!_arbiter.TryClaim("altar-confession", now, 0.6)) return;
+
+                    if (!_arbiter.TryClaim($"altar-opt:{req.StringArg1}", now, 0.25)) return;
 
                     _applyingRemote = true;
                     try
                     {
-                        ApplyRemoteBossConfession(req.StringArg1);
+                        ApplyRemoteAltarOption(req.StringArg1, req.BoolArg, fromPartner: true);
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.AltarToggleOption,
+                        StringArg1 = req.StringArg1,
+                        BoolArg = req.BoolArg
+                    }.Write);
+                    break;
+                }
+
+                case CampaignActionType.AltarSelectBossConfession:
+                {
+                    _applyingRemote = true;
+                    try
+                    {
+                        ApplyRemoteBossOptionSelected(req.StringArg1, req.SenderPeerId);
                     }
                     finally
                     {
@@ -444,6 +577,32 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     _barrier.SetReady(req.SenderPeerId, false);
                     BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                    break;
+                }
+
+                case CampaignActionType.CrossroadsSelectPath:
+                {
+                    if (req.ActorGuid == 0 || string.IsNullOrEmpty(req.StringArg1)) return;
+                    if (!_arbiter.TryClaim($"cr-path:{req.ActorGuid}", now, 0.25)) return;
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        ApplyRemoteCrossroadsPath(req.ActorGuid, req.StringArg1, fromPartner: true);
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.CrossroadsSelectPath,
+                        ActorGuid = req.ActorGuid,
+                        StringArg1 = req.StringArg1
+                    }.Write);
                     break;
                 }
 
@@ -537,6 +696,667 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        // =========================================================================
+        // ALTAR OF HOPE: PODPRUDA (ALTAR OPTIONS SUBSCREEN) SYNC
+        // =========================================================================
+
+        public void BroadcastAltarOptionsSnapshot()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+
+            try
+            {
+                var allOpts = CustomEnum<OptionsValue>.GetInstances();
+                if (allOpts == null) return;
+
+                var entries = new List<string>();
+                for (int i = 0; i < allOpts.Count; i++)
+                {
+                    OptionsValue opt = allOpts[i];
+                    if (opt == null || opt.m_optionGroup != OptionsValue.OptionGroup.ALTAR) continue;
+                    bool val = ReadAltarOptionBool(opt);
+                    entries.Add($"{opt.GetName()}={(val ? "1" : "0")}");
+                }
+
+                if (entries.Count == 0) return;
+
+                string payload = string.Join(";", entries);
+                CoopDiagLog.Write("ALTAR_OPTS_SNAPSHOT_OUT", payload);
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.AltarSyncAllOptions,
+                    StringArg1 = payload
+                }.Write);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка отправки настроек Подпруды: {ex.Message}");
+            }
+        }
+
+        private static bool ReadAltarOptionBool(OptionsValue opt)
+        {
+            if (opt == null) return false;
+            switch (opt.m_saveType)
+            {
+                case OptionsValue.OptionSaveType.PROFILE:
+                {
+                    var profile = SingletonMonoBehaviour<ProfileBhv>.HasInstance(false)
+                        ? SingletonMonoBehaviour<ProfileBhv>.Instance?.GetCurrentProfile()
+                        : null;
+                    if (profile != null) return profile.GetBoolValue(opt);
+                    return OptionsGame.Instance != null && OptionsGame.Instance.ProfileOptions != null
+                        && OptionsGame.Instance.ProfileOptions.GetBoolValue(opt);
+                }
+                case OptionsValue.OptionSaveType.RUN:
+                {
+                    var runBhv = SingletonMonoBehaviour<RunBhv>.HasInstance(false) ? SingletonMonoBehaviour<RunBhv>.Instance : null;
+                    if (runBhv != null && runBhv.RunOptions != null) return runBhv.RunOptions.GetBoolValue(opt);
+                    return false;
+                }
+                case OptionsValue.OptionSaveType.DEVICE:
+                {
+                    var dev = SingletonMonoBehaviour<OptionsDeviceBhv>.HasInstance(false) ? SingletonMonoBehaviour<OptionsDeviceBhv>.Instance : null;
+                    return dev != null && dev.GetBoolPref(opt);
+                }
+                default:
+                    return OptionsGame.Instance != null && OptionsGame.Instance.ProfileOptions != null
+                        && OptionsGame.Instance.ProfileOptions.GetBoolValue(opt);
+            }
+        }
+
+        private static OptionsValue FindAltarOptionByName(string optionName)
+        {
+            if (string.IsNullOrEmpty(optionName)) return null;
+            var allOpts = CustomEnum<OptionsValue>.GetInstances();
+            if (allOpts == null) return null;
+            for (int i = 0; i < allOpts.Count; i++)
+            {
+                OptionsValue opt = allOpts[i];
+                if (opt != null
+                    && opt.m_optionGroup == OptionsValue.OptionGroup.ALTAR
+                    && string.Equals(opt.GetName(), optionName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return opt;
+                }
+            }
+            return null;
+        }
+
+        private void ApplyRemoteAltarOption(string optionName, bool newValue, bool fromPartner)
+        {
+            OptionsValue opt = FindAltarOptionByName(optionName);
+            if (opt == null)
+            {
+                _log.LogWarning($"[CampaignSync] Не найдена опция Подпруды '{optionName}'.");
+                return;
+            }
+
+            ApplyAltarOptionLocally(opt, newValue);
+            CoopDiagLog.Write("ALTAR_OPT_APPLY", $"opt={optionName} val={newValue}");
+
+            if (fromPartner)
+            {
+                string label = ResolveAltarOptionDisplayName(opt);
+                _pushToast($"Подпруда: «{label}» — {(newValue ? "ВКЛ" : "ВЫКЛ")}");
+            }
+        }
+
+        private void ApplyRemoteAltarOptionsSnapshot(string payload)
+        {
+            if (string.IsNullOrWhiteSpace(payload)) return;
+            string[] pairs = payload.Split(';');
+            int applied = 0;
+            for (int i = 0; i < pairs.Length; i++)
+            {
+                int eq = pairs[i].IndexOf('=');
+                if (eq <= 0 || eq >= pairs[i].Length - 1) continue;
+                string name = pairs[i].Substring(0, eq).Trim();
+                bool val = pairs[i].Substring(eq + 1).Trim() == "1";
+                OptionsValue opt = FindAltarOptionByName(name);
+                if (opt != null)
+                {
+                    ApplyAltarOptionLocally(opt, val);
+                    applied++;
+                }
+            }
+            CoopDiagLog.Write("ALTAR_OPTS_SNAPSHOT_APPLY", $"count={applied}");
+        }
+
+        private static void ApplyAltarOptionLocally(OptionsValue opt, bool newValue)
+        {
+            if (opt == null) return;
+
+            try
+            {
+                if (opt.m_saveType == OptionsValue.OptionSaveType.GAME)
+                {
+                    OptionsGame.Instance?.ProfileOptions?.SetBoolValue(opt, newValue);
+                }
+                else if (opt.m_saveType == OptionsValue.OptionSaveType.DEVICE)
+                {
+                    if (SingletonMonoBehaviour<OptionsDeviceBhv>.HasInstance(false))
+                    {
+                        SingletonMonoBehaviour<OptionsDeviceBhv>.Instance?.SaveBoolPref(opt, newValue);
+                    }
+                }
+                else if (opt.m_saveType == OptionsValue.OptionSaveType.RUN)
+                {
+                    if (SingletonMonoBehaviour<RunBhv>.HasInstance(false))
+                    {
+                        SingletonMonoBehaviour<RunBhv>.Instance?.RunOptions?.SetBoolValue(opt, newValue);
+                    }
+                }
+                else if (opt.m_saveType == OptionsValue.OptionSaveType.PROFILE)
+                {
+                    OptionsGame.Instance?.ProfileOptions?.SetBoolValue(opt, newValue);
+                    if (SingletonMonoBehaviour<ProfileBhv>.HasInstance(false))
+                    {
+                        SingletonMonoBehaviour<ProfileBhv>.Instance?.GetCurrentProfile()?.SetBoolValue(opt, newValue);
+                    }
+                }
+
+                EventOptionsValueChanged.Trigger(opt);
+
+                foreach (var item in UnityEngine.Object.FindObjectsOfType<OptionsItemBhv>())
+                {
+                    if (item == null || item.OptionValue != opt) continue;
+                    var toggle = item.GetComponentInChildren<Toggle>(true);
+                    if (toggle != null)
+                    {
+                        toggle.SetIsOnWithoutNotify(newValue);
+                    }
+                    try { item.Refresh(false); } catch { }
+                }
+
+                if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.ALTAR_OF_HOPE)
+                {
+                    try { SaveUtils.SaveCurrentProfile(); } catch { }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static string ResolveAltarOptionDisplayName(OptionsValue opt)
+        {
+            if (opt == null) return string.Empty;
+            try
+            {
+                foreach (var item in UnityEngine.Object.FindObjectsOfType<OptionsItemBhv>())
+                {
+                    if (item != null && item.OptionValue == opt)
+                    {
+                        var lbl = Traverse.Create(item).Field("m_optionNameLabel").GetValue<TextMeshProUGUI>();
+                        if (lbl != null && !string.IsNullOrWhiteSpace(lbl.text))
+                        {
+                            return lbl.text.Trim();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return opt.GetName();
+        }
+
+        private static bool AltarOptionTogglePrefix(OptionsItemBhv __instance, GameObject parent)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            OptionsValue optVal = __instance.OptionValue;
+            if (optVal == null || optVal.m_optionGroup != OptionsValue.OptionGroup.ALTAR) return true;
+
+            Toggle toggle = parent != null
+                ? parent.GetComponentInChildren<Toggle>()
+                : __instance.GetComponentInChildren<Toggle>();
+            if (toggle == null) return true;
+
+            bool newVal = toggle.isOn;
+            string optName = optVal.GetName();
+
+            if (inst._net.IsGuest)
+            {
+                var rules = inst._getRules();
+                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                {
+                    inst._applyingRemote = true;
+                    try { toggle.SetIsOnWithoutNotify(!newVal); }
+                    finally { inst._applyingRemote = false; }
+                    inst._pushToast("В этом режиме модификаторы Подпруды меняет Хост");
+                    return false;
+                }
+
+                // Revert visually until Host commits authoritative state
+                inst._applyingRemote = true;
+                try { toggle.SetIsOnWithoutNotify(!newVal); }
+                finally { inst._applyingRemote = false; }
+
+                CoopDiagLog.Write("ALTAR_OPT_REQ", $"opt={optName} val={newVal}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.AltarToggleOption,
+                    StringArg1 = optName,
+                    BoolArg = newVal
+                }.Write);
+                return false;
+            }
+
+            CoopDiagLog.Write("ALTAR_OPT_OUT", $"opt={optName} val={newVal}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.AltarToggleOption,
+                StringArg1 = optName,
+                BoolArg = newVal
+            }.Write);
+            return true;
+        }
+
+        private static void AltarOptionsScreenPushedPostfix()
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsHost || !inst._net.IsPartnerConnected) return;
+            inst.BroadcastAltarOptionsSnapshot();
+        }
+
+        // =========================================================================
+        // CONFESSION / ACT SELECTION & DUAL-SIGNATURE BARRIER
+        // =========================================================================
+
+        private void ClearBossSignatureState(bool restoreButtons)
+        {
+            bool wasWaiting = _waitingPartnerBossSignature;
+            _localBossSignedId = null;
+            _remoteBossSignedId = null;
+            _signedBossDisplayName = null;
+            _waitingPartnerBossSignature = false;
+
+            if (restoreButtons && wasWaiting)
+            {
+                var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+                if (widget != null)
+                {
+                    SetBossWidgetButtonsInteractable(widget, true);
+                }
+            }
+        }
+
+        private static void SetBossWidgetButtonsInteractable(BossSelectWidgetBhv widget, bool interactable)
+        {
+            if (widget == null) return;
+            try
+            {
+                foreach (var btn in widget.GetComponentsInChildren<Button>(true))
+                {
+                    if (btn != null) btn.interactable = interactable;
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static SelectBossOptionBhv FindBossOptionWidget(BossSelectWidgetBhv widget, string bossId)
+        {
+            if (widget == null || string.IsNullOrEmpty(bossId)) return null;
+            foreach (var opt in widget.GetComponentsInChildren<SelectBossOptionBhv>(true))
+            {
+                if (opt == null) continue;
+                BossDefinition def = opt.GetBossDefinition();
+                if (def != null && string.Equals(def.m_Id, bossId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return opt;
+                }
+            }
+            return null;
+        }
+
+        private static string ExtractBossOptionDisplayName(SelectBossOptionBhv option, string fallbackId)
+        {
+            if (option != null)
+            {
+                try
+                {
+                    var tmp = option.GetComponentInChildren<TMP_Text>();
+                    if (tmp != null && !string.IsNullOrWhiteSpace(tmp.text))
+                    {
+                        return tmp.text.Trim();
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return fallbackId ?? string.Empty;
+        }
+
+        private bool SelectBossOptionLocally(string bossId, out SelectBossOptionBhv matchedOption)
+        {
+            matchedOption = null;
+            if (string.IsNullOrEmpty(bossId)) return false;
+
+            var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            if (widget == null || !widget.isActiveAndEnabled) return false;
+
+            matchedOption = FindBossOptionWidget(widget, bossId);
+            if (matchedOption == null) return false;
+
+            SelectBossOptionBhv cur = BossSelectedOptionRef(widget);
+            if (cur != matchedOption)
+            {
+                matchedOption.OnSelected();
+            }
+            return true;
+        }
+
+        private void ApplyRemoteBossOptionSelected(string bossId, byte senderPeerId)
+        {
+            if (string.IsNullOrEmpty(bossId)) return;
+
+            bool hadPendingForDifferent = (!string.IsNullOrEmpty(_localBossSignedId) && !string.Equals(_localBossSignedId, bossId, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrEmpty(_remoteBossSignedId) && !string.Equals(_remoteBossSignedId, bossId, StringComparison.OrdinalIgnoreCase));
+
+            if (hadPendingForDifferent)
+            {
+                ClearBossSignatureState(restoreButtons: true);
+                if (senderPeerId != _net.LocalPeerId)
+                {
+                    _pushToast($"{_net.PartnerName} выбрал другую главу — подписи сброшены");
+                }
+            }
+
+            if (SelectBossOptionLocally(bossId, out var matched))
+            {
+                string label = ExtractBossOptionDisplayName(matched, bossId);
+                CoopDiagLog.Write("BOSS_OPTION_APPLY", $"bossId={bossId} label='{label}'");
+            }
+        }
+
+        private void ApplyRemoteBossSignature(byte senderPeerId, string bossId)
+        {
+            if (string.IsNullOrEmpty(bossId)) return;
+
+            _remoteBossSignedId = bossId;
+            SelectBossOptionLocally(bossId, out var matched);
+            string label = ExtractBossOptionDisplayName(matched, bossId);
+            CoopDiagLog.Write("BOSS_SIGN_IN", $"from={senderPeerId} bossId={bossId} localSigned={_localBossSignedId}");
+
+            if (string.Equals(_localBossSignedId, bossId, StringComparison.OrdinalIgnoreCase))
+            {
+                // Both players have now signed the exact same chapter!
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = _net.LocalPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.BossConfessionCommit,
+                    StringArg1 = bossId
+                }.Write);
+                ExecuteBossConfirmLocally(bossId);
+                return;
+            }
+
+            _signedBossDisplayName = label;
+            _pushToast($"{_net.PartnerName} подписал главу «{label}» — поставьте вашу подпись!");
+        }
+
+        private void ApplyRemoteBossCommit(string bossId)
+        {
+            CoopDiagLog.Write("BOSS_COMMIT_IN", $"bossId={bossId}");
+            ExecuteBossConfirmLocally(bossId);
+        }
+
+        private void ExecuteBossConfirmLocally(string bossId)
+        {
+            ClearBossSignatureState(restoreButtons: true);
+
+            var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            if (widget == null || !widget.isActiveAndEnabled) return;
+
+            bool prevApplying = _applyingRemote;
+            _applyingRemote = true;
+            try
+            {
+                if (!string.IsNullOrEmpty(bossId))
+                {
+                    SelectBossOptionLocally(bossId, out _);
+                }
+                SetBossWidgetButtonsInteractable(widget, true);
+                AccessTools.Method(typeof(BossSelectWidgetBhv), "OnConfirm")?.Invoke(widget, null);
+                CoopDiagLog.Write("BOSS_CONFIRM_EXEC", $"bossId={bossId}");
+            }
+            finally
+            {
+                _applyingRemote = prevApplying;
+            }
+        }
+
+        private static void BossOptionSelectedPostfix(BossSelectWidgetBhv __instance, SelectBossOptionBhv selectedOption)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || selectedOption == null) return;
+
+            BossDefinition def = selectedOption.GetBossDefinition();
+            if (def == null || string.IsNullOrEmpty(def.m_Id)) return;
+
+            string bossId = def.m_Id;
+            if (!string.IsNullOrEmpty(inst._remoteBossSignedId)
+                && !string.Equals(inst._remoteBossSignedId, bossId, StringComparison.OrdinalIgnoreCase))
+            {
+                inst.ClearBossSignatureState(restoreButtons: true);
+            }
+
+            CoopDiagLog.Write("BOSS_OPTION_OUT", $"bossId={bossId}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = inst._net.LocalPeerId,
+                IsRequestToHost = inst._net.IsGuest,
+                ActionType = CampaignActionType.AltarSelectBossConfession,
+                StringArg1 = bossId
+            }.Write);
+        }
+
+        private static bool BossConfirmPrefix(BossSelectWidgetBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            SelectBossOptionBhv selectedOpt = BossSelectedOptionRef(__instance);
+            BossDefinition def = selectedOpt?.GetBossDefinition();
+            if (def == null || string.IsNullOrEmpty(def.m_Id)) return true;
+
+            string bossId = def.m_Id;
+            string label = ExtractBossOptionDisplayName(selectedOpt, bossId);
+
+            if (inst._waitingPartnerBossSignature)
+            {
+                return false;
+            }
+
+            inst._localBossSignedId = bossId;
+            inst._signedBossDisplayName = label;
+
+            CoopDiagLog.Write("BOSS_SIGN_OUT", $"bossId={bossId} remoteSigned={inst._remoteBossSignedId}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = inst._net.LocalPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.BossConfessionSign,
+                StringArg1 = bossId
+            }.Write);
+
+            if (string.Equals(inst._remoteBossSignedId, bossId, StringComparison.OrdinalIgnoreCase))
+            {
+                // Companion already signed this exact chapter -> both proceed immediately!
+                inst.ClearBossSignatureState(restoreButtons: false);
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = inst._net.LocalPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.BossConfessionCommit,
+                    StringArg1 = bossId
+                }.Write);
+                return true;
+            }
+
+            // First signer: block input and wait for companion's signature!
+            inst._waitingPartnerBossSignature = true;
+            SetBossWidgetButtonsInteractable(__instance, false);
+            return false;
+        }
+
+        public void DrawBossSignatureOverlayOnGui()
+        {
+            if (!_net.IsPartnerConnected)
+            {
+                if (_waitingPartnerBossSignature || !string.IsNullOrEmpty(_remoteBossSignedId))
+                {
+                    ClearBossSignatureState(restoreButtons: true);
+                }
+                return;
+            }
+
+            if (!_waitingPartnerBossSignature && string.IsNullOrEmpty(_remoteBossSignedId)) return;
+
+            var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            if (widget == null || !widget.isActiveAndEnabled)
+            {
+                ClearBossSignatureState(restoreButtons: false);
+                return;
+            }
+
+            EnsureSignatureOverlayAssets();
+
+            if (_waitingPartnerBossSignature)
+            {
+                if (Event.current != null)
+                {
+                    EventType et = Event.current.type;
+                    if (et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag
+                        || et == EventType.ScrollWheel || et == EventType.KeyDown || et == EventType.KeyUp)
+                    {
+                        Event.current.Use();
+                    }
+                }
+
+                if (Event.current != null && Event.current.type != EventType.Repaint) return;
+
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _sigDimTex);
+
+                int dots = ((int)(Time.unscaledTime * 2.5f)) % 4;
+                string dotStr = new string('.', dots);
+
+                float w = 440f;
+                float h = string.IsNullOrEmpty(_signedBossDisplayName) ? 78f : 100f;
+                Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+
+                GUI.Box(box, GUIContent.none, _sigTitleStyle);
+                GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
+                    $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
+
+                if (!string.IsNullOrEmpty(_signedBossDisplayName))
+                {
+                    GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
+                        $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                }
+                return;
+            }
+
+            // Companion already signed, local player hasn't signed yet -> non-blocking prompt banner
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
+
+            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+            string prompt = string.IsNullOrEmpty(_signedBossDisplayName)
+                ? $"{partnerName} поставил подпись — подтвердите выбранную главу"
+                : $"{partnerName} подписал «{_signedBossDisplayName}» — поставьте подпись для старта";
+
+            float bw = Mathf.Clamp(prompt.Length * 8.2f + 44f, 360f, Screen.width - 40f);
+            Rect banner = new Rect((Screen.width - bw) * 0.5f, Screen.height - 62f, bw, 38f);
+            GUI.Box(banner, prompt, _sigBannerStyle);
+        }
+
+        private void EnsureSignatureOverlayAssets()
+        {
+            if (_sigDimTex == null)
+            {
+                _sigDimTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+                _sigDimTex.SetPixel(0, 0, new Color(0.02f, 0.02f, 0.03f, 0.54f));
+                _sigDimTex.Apply();
+                _sigDimTex.hideFlags = HideFlags.HideAndDontSave;
+            }
+            if (_sigPlateTex == null)
+            {
+                const int size = 24;
+                _sigPlateTex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+                {
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                Color outer = new Color(0.03f, 0.02f, 0.02f, 0.98f);
+                Color trim = new Color(0.78f, 0.60f, 0.28f, 0.96f);
+                Color bg = new Color(0.07f, 0.06f, 0.05f, 0.95f);
+                for (int y = 0; y < size; y++)
+                {
+                    for (int x = 0; x < size; x++)
+                    {
+                        bool isOuter = x == 0 || x == size - 1 || y == 0 || y == size - 1;
+                        bool isTrim = x == 1 || x == size - 2 || y == 1 || y == size - 2;
+                        _sigPlateTex.SetPixel(x, y, isOuter ? outer : (isTrim ? trim : bg));
+                    }
+                }
+                _sigPlateTex.Apply();
+            }
+            if (_sigTitleStyle == null)
+            {
+                _sigTitleStyle = new GUIStyle(GUI.skin.box)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 17,
+                    fontStyle = FontStyle.Bold,
+                    border = new RectOffset(4, 4, 4, 4),
+                    padding = new RectOffset(14, 14, 10, 10)
+                };
+                _sigTitleStyle.normal.background = _sigPlateTex;
+                _sigTitleStyle.normal.textColor = new Color(0.96f, 0.84f, 0.52f, 1f);
+            }
+            if (_sigSubStyle == null)
+            {
+                _sigSubStyle = new GUIStyle(GUI.skin.label)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 13,
+                    fontStyle = FontStyle.Normal
+                };
+                _sigSubStyle.normal.textColor = new Color(0.84f, 0.79f, 0.70f, 1f);
+            }
+            if (_sigBannerStyle == null)
+            {
+                _sigBannerStyle = new GUIStyle(GUI.skin.box)
+                {
+                    alignment = TextAnchor.MiddleCenter,
+                    fontSize = 14,
+                    fontStyle = FontStyle.Bold,
+                    border = new RectOffset(4, 4, 4, 4),
+                    padding = new RectOffset(14, 14, 6, 6)
+                };
+                _sigBannerStyle.normal.background = _sigPlateTex;
+                _sigBannerStyle.normal.textColor = new Color(0.96f, 0.86f, 0.56f, 1f);
+            }
+        }
+
+        // =========================================================================
+        // ALTAR OF HOPE: CANDLES, ITEMS, EMBARK
+        // =========================================================================
+
         private void TriggerLocalAltarExit()
         {
             var altarUi = UnityEngine.Object.FindObjectOfType<AltarOfHopeUiBhv>();
@@ -612,7 +1432,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     spent = profile.TryUnlockTrackSpend(trackId, ProfileValueType.CANDLES, spendValue);
                     if (!spent)
                     {
-                        // Mirror DD2's fallback: spend whatever candles remain on the profile if partial spend requested
                         float available = profile.ProfileValues != null ? profile.ProfileValues.GetValue(ProfileValueType.CANDLES) : 0f;
                         if (available > 0f)
                         {
@@ -655,40 +1474,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
-        private void ApplyRemoteBossConfession(string bossId)
-        {
-            if (string.IsNullOrEmpty(bossId)) return;
-
-            if (bossId == "CONFIRM_CONTRACT")
-            {
-                var widget = UnityEngine.Object.FindObjectOfType<Assets.Code.UI.Widgets.BossSelectWidgetBhv>();
-                if (widget != null && widget.isActiveAndEnabled)
-                {
-                    AccessTools.Method(typeof(Assets.Code.UI.Widgets.BossSelectWidgetBhv), "OnConfirm")?.Invoke(widget, null);
-                }
-                CoopDiagLog.Write("BOSS_CONFIRM_APPLY", $"foundWidget={widget != null}");
-                return;
-            }
-
-            try
-            {
-                var lib = SingletonMonoBehaviour<Library<string, BossDefinition>>.HasInstance(false)
-                    ? SingletonMonoBehaviour<Library<string, BossDefinition>>.Instance
-                    : null;
-                if (lib != null && lib.TryGetLibraryElement(bossId, out BossDefinition def) && def != null)
-                {
-                    EventSelectBoss.Trigger(def);
-                }
-                CoopDiagLog.Write("BOSS_SELECT_APPLY", $"bossId={bossId}");
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning($"[CampaignSync] Ошибка ApplyRemoteBossConfession({bossId}): {ex.Message}");
-            }
-
-            _pushToast($"Выбрана Исповедь: {bossId}");
-        }
-
         private static string ReadTrackId(AltarProgressTrackBaseBhv track)
         {
             if (track == null) return string.Empty;
@@ -726,7 +1511,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
-            if (!inst._arbiter.TryClaim($"altar-spend:{trackId}", UnityEngine.Time.unscaledTime, 0.5))
+            if (!inst._arbiter.TryClaim($"altar-spend:{trackId}", Time.unscaledTime, 0.5))
             {
                 return false;
             }
@@ -817,7 +1602,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (inst._net.IsGuest)
             {
-                // Reset hold state immediately so Update() doesn't spam 8+ requests per click!
                 try
                 {
                     AccessTools.Method(typeof(AltarItemRewardButtonBhv), "ResetPress")?.Invoke(__instance, new object[] { true });
@@ -825,7 +1609,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 catch
                 {
                 }
-                if (!inst._arbiter.TryClaim($"altar-item-req:{tableId}", UnityEngine.Time.unscaledTime, 0.8))
+                if (!inst._arbiter.TryClaim($"altar-item-req:{tableId}", Time.unscaledTime, 0.8))
                 {
                     return false;
                 }
@@ -841,7 +1625,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
-            if (!inst._arbiter.TryClaim($"altar-item:{tableId}", UnityEngine.Time.unscaledTime, 0.8))
+            if (!inst._arbiter.TryClaim($"altar-item:{tableId}", Time.unscaledTime, 0.8))
             {
                 return false;
             }
@@ -907,7 +1691,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
-            if (!inst._arbiter.TryClaim("altar-embark", UnityEngine.Time.unscaledTime, 2.0))
+            if (!inst._arbiter.TryClaim("altar-embark", Time.unscaledTime, 2.0))
             {
                 return false;
             }
@@ -922,96 +1706,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        private static bool BossConfirmPrefix()
+        // =========================================================================
+        // CROSSROADS: ROSTER, PATH, SKILLS, RENAME, COSMETICS, RESET, LOADOUTS
+        // =========================================================================
+
+        private static ActorInstance FindActorInstance(uint actorGuid)
         {
-            var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-
-            var rules = inst._getRules();
-            if (inst._net.IsGuest)
+            if (actorGuid == 0) return null;
+            if (SingletonMonoBehaviour<Library<uint, ActorInstance>>.HasInstance(false)
+                && SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance != null
+                && SingletonMonoBehaviour<Library<uint, ActorInstance>>.Instance.TryGetLibraryElement(actorGuid, out ActorInstance found)
+                && found != null)
             {
-                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
-                {
-                    inst._pushToast("В этом режиме Исповедь подтверждает Хост");
-                    return false;
-                }
-
-                CoopDiagLog.Write("BOSS_CONFIRM_REQ", "guest confirm contract");
-                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-                {
-                    SenderPeerId = SessionRules.GuestPeerId,
-                    IsRequestToHost = true,
-                    ActionType = CampaignActionType.AltarSelectBossConfession,
-                    StringArg1 = "CONFIRM_CONTRACT"
-                }.Write);
-                return false;
+                return found;
             }
 
-            if (!inst._arbiter.TryClaim("altar-confession-confirm", UnityEngine.Time.unscaledTime, 0.8))
-            {
-                return false;
-            }
-
-            CoopDiagLog.Write("BOSS_CONFIRM_OUT", "host confirm contract");
-            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-            {
-                SenderPeerId = SessionRules.HostPeerId,
-                IsRequestToHost = false,
-                ActionType = CampaignActionType.AltarSelectBossConfession,
-                StringArg1 = "CONFIRM_CONTRACT"
-            }.Write);
-            return true;
-        }
-
-        private static bool SelectBossPrefix(object __0)
-        {
-            var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
-
-            var rules = inst._getRules();
-            string bossId = string.Empty;
-            if (__0 is BossDefinition bd)
-            {
-                bossId = bd.m_Id ?? string.Empty;
-            }
-            else if (__0 != null)
-            {
-                bossId = Traverse.Create(__0).Field("m_Id").GetValue<string>()
-                    ?? Traverse.Create(__0).Property("Id").GetValue<string>()
-                    ?? __0.ToString();
-            }
-
-            if (inst._net.IsGuest)
-            {
-                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
-                {
-                    inst._pushToast("В этом режиме Исповедь выбирает Хост (ПКМ — пинг предложения)");
-                    return false;
-                }
-
-                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-                {
-                    SenderPeerId = SessionRules.GuestPeerId,
-                    IsRequestToHost = true,
-                    ActionType = CampaignActionType.AltarSelectBossConfession,
-                    StringArg1 = bossId
-                }.Write);
-                return false;
-            }
-
-            if (!inst._arbiter.TryClaim("altar-confession", UnityEngine.Time.unscaledTime, 0.6))
-            {
-                return false;
-            }
-
-            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-            {
-                SenderPeerId = SessionRules.HostPeerId,
-                IsRequestToHost = false,
-                ActionType = CampaignActionType.AltarSelectBossConfession,
-                StringArg1 = bossId
-            }.Write);
-            return true;
+            return SoftJsonResyncService.GetPartyActors()
+                .FirstOrDefault(a => a != null && a.ActorGuid == actorGuid);
         }
 
         public void BroadcastCurrentCrossroadsRoster(bool isFullShuffle = false)
@@ -1034,6 +1745,251 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 BoolArg = true
             }.Write);
             CaptureCurrentCrossroadsOwnership(forceBroadcast: true);
+
+            if (isFullShuffle)
+            {
+                // Sync path, skills, name and cosmetics for every selected hero (e.g. after Party Loadout / Random / ForceSync)
+                for (int i = 0; i < selected.Count; i++)
+                {
+                    if (selected[i] != 0)
+                    {
+                        BroadcastCrossroadsHeroState(selected[i]);
+                    }
+                }
+            }
+        }
+
+        public void BroadcastCrossroadsHeroState(uint actorGuid)
+        {
+            if (!_net.IsPartnerConnected || actorGuid == 0) return;
+            ActorInstance actor = FindActorInstance(actorGuid);
+            if (actor == null) return;
+
+            try
+            {
+                var skillIds = actor.GetBaseEquippedCombatSkillIds();
+                var payload = new JObject
+                {
+                    ["path"] = actor.ActorDataPath != null ? (actor.ActorDataPath.Id ?? string.Empty) : string.Empty,
+                    ["name"] = actor.ActorName ?? string.Empty,
+                    ["pal"] = actor.ActorPaletteId ?? string.Empty,
+                    ["kit"] = actor.ActorWeaponKitId ?? string.Empty,
+                    ["skin"] = actor.ActorSkinId ?? string.Empty,
+                    ["skills"] = skillIds != null ? new JArray(skillIds) : new JArray()
+                };
+
+                string json = payload.ToString(Formatting.None);
+                CoopDiagLog.Write("CROSSROADS_HERO_STATE_OUT", $"actor={actorGuid} path={payload["path"]} skills={skillIds?.Count ?? 0}");
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = _net.LocalPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.CrossroadsSyncHeroState,
+                    ActorGuid = actorGuid,
+                    StringArg1 = json
+                }.Write);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка отправки состояния героя {actorGuid}: {ex.Message}");
+            }
+        }
+
+        private void ApplyRemoteCrossroadsHeroState(uint actorGuid, string json)
+        {
+            if (actorGuid == 0 || string.IsNullOrWhiteSpace(json)) return;
+            ActorInstance actor = FindActorInstance(actorGuid);
+            if (actor == null) return;
+
+            try
+            {
+                JObject obj = JObject.Parse(json);
+                string pathId = obj["path"]?.Value<string>() ?? string.Empty;
+                string name = obj["name"]?.Value<string>() ?? string.Empty;
+                string pal = obj["pal"]?.Value<string>() ?? string.Empty;
+                string kit = obj["kit"]?.Value<string>() ?? string.Empty;
+                string skin = obj["skin"]?.Value<string>() ?? string.Empty;
+
+                if (!string.IsNullOrEmpty(pathId)
+                    && (actor.ActorDataPath == null || !string.Equals(actor.ActorDataPath.Id, pathId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ApplyRemoteCrossroadsPath(actorGuid, pathId, fromPartner: false);
+                }
+
+                if (obj["skills"] is JArray skillsArr && skillsArr.Count > 0)
+                {
+                    var skillList = skillsArr.Select(t => t.Value<string>()).Where(s => !string.IsNullOrEmpty(s)).ToList();
+                    if (skillList.Count > 0)
+                    {
+                        actor.SetBaseCombatSkillIdsEquipped(skillList);
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(name) && !string.Equals(actor.ActorName, name, StringComparison.Ordinal))
+                {
+                    actor.SetActorName(name);
+                    EventHeroNameChanged.Trigger(actorGuid);
+                    var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                    if (hs != null && hs.isActiveAndEnabled && hs.GetSpawnedActorGuid() == actorGuid)
+                    {
+                        var inp = HeroSelectTextInputRef(hs);
+                        if (inp != null) inp.text = name;
+                        HeroSelectLastValidNameRef(hs) = name;
+                    }
+                }
+
+                bool cosmeticsChanged = !string.Equals(actor.ActorPaletteId ?? string.Empty, pal, StringComparison.Ordinal)
+                    || !string.Equals(actor.ActorWeaponKitId ?? string.Empty, kit, StringComparison.Ordinal)
+                    || !string.Equals(actor.ActorSkinId ?? string.Empty, skin, StringComparison.Ordinal);
+
+                if (cosmeticsChanged)
+                {
+                    var tr = Traverse.Create(actor);
+                    tr.Field("m_ActorPaletteId").SetValue(string.IsNullOrEmpty(pal) ? null : pal);
+                    tr.Field("m_ActorWeaponKitId").SetValue(string.IsNullOrEmpty(kit) ? null : kit);
+                    tr.Field("m_ActorSkinId").SetValue(string.IsNullOrEmpty(skin) ? null : skin);
+
+                    foreach (var bhv in UnityEngine.Object.FindObjectsOfType<ActorBhv>())
+                    {
+                        if (bhv != null && bhv.isActiveAndEnabled && bhv.GetActorGuid() == actorGuid)
+                        {
+                            try { bhv.RefreshCosmetics(); } catch { }
+                        }
+                    }
+                    EventActorChangedCosmetics.Trigger(actorGuid);
+                }
+
+                actor.RefreshStats();
+                RefreshOpenSkillButtonsUi();
+                RefreshCrossroadsHeroPipsIfViewing(actorGuid, actor);
+                RefreshOpenCharacterSheetForActor(actorGuid);
+                CoopDiagLog.Write("CROSSROADS_HERO_STATE_APPLY", $"actor={actorGuid} path={pathId} name={name}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка применения состояния героя {actorGuid}: {ex.Message}");
+            }
+        }
+
+        private void ApplyRemoteCrossroadsPath(uint actorGuid, string pathId, bool fromPartner)
+        {
+            if (actorGuid == 0 || string.IsNullOrEmpty(pathId)) return;
+
+            ActorInstance actor = FindActorInstance(actorGuid);
+            if (actor == null) return;
+
+            if (!SingletonMonoBehaviour<Library<string, ActorDataPath>>.HasInstance(false)
+                || SingletonMonoBehaviour<Library<string, ActorDataPath>>.Instance == null
+                || !SingletonMonoBehaviour<Library<string, ActorDataPath>>.Instance.TryGetLibraryElement(pathId, out ActorDataPath pathDef)
+                || pathDef == null)
+            {
+                _log.LogWarning($"[CampaignSync] Не найден Путь героя '{pathId}' в Library<string, ActorDataPath>.");
+                return;
+            }
+
+            actor.SetActorPath(pathDef, true);
+            actor.RefreshStats();
+
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs != null && hs.isActiveAndEnabled && hs.GetSpawnedActorGuid() == actorGuid)
+            {
+                HeroSelectSelectedPathIdRef(hs) = pathId;
+                try { HeroSelectPopulatePathUiMethod?.Invoke(hs, new object[] { pathDef, actor }); } catch { }
+                try { HeroSelectPathComparisonRef(hs)?.SetNewActivePath(pathDef); } catch { }
+
+                var confirmBtn = HeroSelectPathConfirmBtnRef(hs);
+                if (confirmBtn != null) confirmBtn.interactable = false;
+
+                var pathsAdded = HeroSelectPathsAddedRef(hs);
+                if (pathsAdded != null)
+                {
+                    foreach (var kv in pathsAdded)
+                    {
+                        if (kv.Key == null) continue;
+                        var btn = kv.Key.GetComponent<HighlightableIconButtonBhv>();
+                        if (btn == null) continue;
+                        if (string.Equals(kv.Value, pathId, StringComparison.OrdinalIgnoreCase)) btn.Select();
+                        else btn.Deselect();
+                    }
+                }
+
+                try { HeroSelectPopulateRankPipsMethod?.Invoke(hs, new object[] { actor }); } catch { }
+                EventHeroSelectPathChange.Trigger(pathId);
+            }
+
+            RefreshOpenCharacterSheetForActor(actorGuid);
+            RefreshOpenSkillButtonsUi();
+
+            CoopDiagLog.Write("CROSSROADS_PATH_APPLY", $"actor={actorGuid} path={pathId}");
+            if (fromPartner)
+            {
+                string heroLabel = !string.IsNullOrWhiteSpace(actor.ActorName) ? actor.ActorName : actor.ActorDataId;
+                _pushToast($"{_net.PartnerName} сменил Путь героя {heroLabel} ({pathId})");
+            }
+        }
+
+        private void ApplyRemoteCrossroadsResetHero(uint actorGuid, bool fromPartner)
+        {
+            if (actorGuid == 0) return;
+
+            try
+            {
+                LibraryActors.LibraryActorsInstance?.ResetActor(actorGuid);
+                ActorInstance actor = FindActorInstance(actorGuid);
+                if (actor != null)
+                {
+                    actor.SetActorArt(null);
+                    actor.SetActorPalette((ResourceActorPalette)null);
+                }
+
+                var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                if (hs != null && hs.isActiveAndEnabled)
+                {
+                    var uiMap = HeroSelectActorBhvsRef(hs);
+                    if (uiMap != null && uiMap.TryGetValue(actorGuid, out var uiBhv) && uiBhv != null)
+                    {
+                        uiBhv.ResetMemoryObj();
+                    }
+
+                    if (hs.GetSpawnedActorGuid() == actorGuid && actor != null)
+                    {
+                        if (HeroSelectPopulateActorMethod?.Invoke(hs, new object[] { actor }) is System.Collections.IEnumerator co)
+                        {
+                            hs.StartCoroutine(co);
+                        }
+
+                        var cache = HeroSelectSpawnedCacheRef(hs);
+                        cache?.Remove(actorGuid);
+
+                        ActorBhv oldSpawned = HeroSelectSpawnedActorRef(hs);
+                        if (oldSpawned != null)
+                        {
+                            UnityEngine.Object.Destroy(oldSpawned.gameObject);
+                        }
+
+                        HeroSelectSpawnActorMethod?.Invoke(hs, new object[] { actorGuid });
+                        ActorBhv newSpawned = HeroSelectSpawnedActorRef(hs);
+                        if (cache != null && newSpawned != null)
+                        {
+                            cache[actorGuid] = newSpawned;
+                        }
+                    }
+                }
+
+                EventActorChangedCosmetics.Trigger(actorGuid);
+                RefreshOpenCharacterSheetForActor(actorGuid);
+                RefreshOpenSkillButtonsUi();
+                CoopDiagLog.Write("CROSSROADS_RESET_APPLY", $"actor={actorGuid}");
+
+                if (fromPartner)
+                {
+                    _pushToast($"{_net.PartnerName} сбросил героя на Перекрёстке");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка сброса героя {actorGuid}: {ex.Message}");
+            }
         }
 
         private void ApplyRemoteCrossroadsFullRoster(byte senderPeerId, string encodedGuids, bool applyAllSlots)
@@ -1248,9 +2204,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 w.Put(false);
             });
 
-            bool isRandom = __originalMethod != null
+            bool isFullShuffle = __originalMethod != null
                 && (__originalMethod.Name == "OnRandomCompositionButton" || __originalMethod.Name == "SetPartyLoadout");
-            inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isRandom);
+            inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isFullShuffle);
         }
 
         private static bool SetHeroSelectionPrefix(HeroSelectBhv __instance, uint replaceActorGuid, int index)
@@ -1277,30 +2233,71 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        private static bool HeroPathChangePrefix(string pathId)
+        private static bool HeroSelectSetPathPrefix(HeroSelectBhv __instance)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
 
-            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
-            if (hs == null) return true;
+            uint guid = __instance.GetSpawnedActorGuid();
+            string pathId = HeroSelectSelectedPathIdRef(__instance) ?? string.Empty;
+            if (guid == 0 || string.IsNullOrEmpty(pathId)) return true;
 
-            uint guid = hs.GetSpawnedActorGuid();
-            inst.CaptureCurrentCrossroadsOwnership();
-            if (guid != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, guid, inst._getRules(), inst._net.IsPartnerConnected))
+            if (inst._net.IsGuest)
             {
-                inst._pushToast("Путь этого героя настраивает напарник!");
+                CoopDiagLog.Write("CROSSROADS_PATH_REQ", $"actor={guid} path={pathId}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsSelectPath,
+                    ActorGuid = guid,
+                    StringArg1 = pathId
+                }.Write);
                 return false;
             }
 
+            CoopDiagLog.Write("CROSSROADS_PATH_OUT", $"actor={guid} path={pathId}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.CrossroadsSelectPath,
+                ActorGuid = guid,
+                StringArg1 = pathId
+            }.Write);
+            return true;
+        }
+
+        private static void HeroSelectRollNamePostfix(HeroSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
+
+            uint guid = __instance.GetSpawnedActorGuid();
+            if (guid != 0)
+            {
+                // HeroSelectBhv.RollNewActorName does not fire EventHeroNameChanged; trigger it so InnSync broadcasts the new name!
+                EventHeroNameChanged.Trigger(guid);
+            }
+        }
+
+        private static void CrossroadsResetActorPostfix(uint actorGuid)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || actorGuid == 0) return;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
+
+            CoopDiagLog.Write("CROSSROADS_RESET_OUT", $"actor={actorGuid}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = inst._net.LocalPeerId,
-                ActionType = CampaignActionType.CrossroadsSelectPath,
-                ActorGuid = guid,
-                StringArg1 = pathId ?? string.Empty
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.CrossroadsResetHero,
+                ActorGuid = actorGuid
             }.Write);
-            return true;
+
+            // Follow up with exact post-reset state (rolled name, default path, skills)
+            inst.BroadcastCrossroadsHeroState(actorGuid);
         }
 
         private void EnsureOwnershipLoadedForMode(GameModeType mode)
@@ -1328,6 +2325,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        private bool CanCustomizeHeroInMode(GameModeType mode, uint actorGuid)
+        {
+            if (actorGuid == 0) return true;
+
+            // On Crossroads, heroes not yet assigned into the 4-slot party can be customized freely by either player!
+            if (mode == GameModeType.HERO_SELECT && !_ownership.TryGetOwner(actorGuid, out _))
+            {
+                return true;
+            }
+
+            return _ownership.CanControlHero(_net.LocalPeerId, actorGuid, _getRules(), _net.IsPartnerConnected);
+        }
+
         private static void RefreshOpenSkillButtonsUi()
         {
             try
@@ -1342,6 +2352,40 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 {
                     if (btn == null || !btn.isActiveAndEnabled) continue;
                     try { btn.Refresh(); } catch { }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RefreshCrossroadsHeroPipsIfViewing(uint actorGuid, ActorInstance actor)
+        {
+            if (actorGuid == 0 || actor == null) return;
+            try
+            {
+                var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                if (hs != null && hs.isActiveAndEnabled && hs.GetSpawnedActorGuid() == actorGuid)
+                {
+                    HeroSelectPopulateRankPipsMethod?.Invoke(hs, new object[] { actor });
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RefreshOpenCharacterSheetForActor(uint actorGuid)
+        {
+            if (actorGuid == 0) return;
+            try
+            {
+                foreach (var sheet in UnityEngine.Object.FindObjectsOfType<CharacterSheetUiBhv>())
+                {
+                    if (sheet != null && sheet.isActiveAndEnabled && sheet.ActorGuid == actorGuid)
+                    {
+                        AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet")?.Invoke(sheet, null);
+                    }
                 }
             }
             catch
@@ -1364,7 +2408,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             inst.EnsureOwnershipLoadedForMode(mode);
 
-            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            if (!inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
                 inst._pushToast("Навыки этого героя выбирает его владелец!");
                 return false;
@@ -1384,13 +2428,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             inst.EnsureOwnershipLoadedForMode(mode);
 
-            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actor.ActorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
             {
                 inst._pushToast("Наборы навыков этого героя меняет его владелец!");
                 return false;
             }
 
             return true;
+        }
+
+        private static void LoadoutSelectSubmitPostfix(LoadoutSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
+
+            var actor = Traverse.Create(__instance).Field("m_actorInstance").GetValue<ActorInstance>();
+            if (actor != null && actor.ActorGuid != 0)
+            {
+                inst.BroadcastCrossroadsHeroState(actor.ActorGuid);
+            }
         }
 
         private static bool ChangeSkillEquippedPrefix(uint actorGuid, string skillId, bool isEquipped)
@@ -1401,8 +2457,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             inst.EnsureOwnershipLoadedForMode(mode);
 
-            // Only broadcast skill changes for heroes controlled by the local player (prevents internal init noise from overwriting partner's heroes)
-            if (actorGuid != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            if (actorGuid != 0 && !inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
                 return true;
             }
@@ -1443,7 +2498,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
-            if (!inst._arbiter.TryClaim("crossroads-embark", UnityEngine.Time.unscaledTime, 2.0))
+            if (!inst._arbiter.TryClaim("crossroads-embark", Time.unscaledTime, 2.0))
             {
                 return false;
             }

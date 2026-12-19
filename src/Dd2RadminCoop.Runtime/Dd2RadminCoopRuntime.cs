@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.7";
+        public const string PluginVersion = "1.2.8";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -204,6 +204,7 @@ namespace Dd2RadminCoop.Plugin
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
             TabSync.Reset();
+            CampaignSync.Reset();
             CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
@@ -235,6 +236,7 @@ namespace Dd2RadminCoop.Plugin
 
                 // SessionRules primitives
                 bag["RulesFullSync"] = Rules.FullSyncMode;
+                bag["RulesSyncInnCrossroadsTabs"] = Rules.SyncInnAndCrossroadsTabs;
                 bag["RulesDriverPeerId"] = Rules.DriverPeerId;
                 bag["RulesHostAfk"] = Rules.HostAfkDelegated;
                 bag["RulesGuestAfk"] = Rules.GuestAfkDelegated;
@@ -267,6 +269,7 @@ namespace Dd2RadminCoop.Plugin
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 TabSync?.DisposeResources();
+                CampaignSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
                 Instance = null;
             }
@@ -296,6 +299,7 @@ namespace Dd2RadminCoop.Plugin
 
                 // 2) Restore SessionRules
                 if (bag.TryGetValue("RulesFullSync", out object fsObj) && fsObj is bool fs) Rules.FullSyncMode = fs;
+                if (bag.TryGetValue("RulesSyncInnCrossroadsTabs", out object stObj) && stObj is bool st) Rules.SyncInnAndCrossroadsTabs = st;
                 if (bag.TryGetValue("RulesDriverPeerId", out object drObj) && drObj is byte dr) Rules.DriverPeerId = dr;
                 if (bag.TryGetValue("RulesHostAfk", out object haObj) && haObj is bool ha) Rules.HostAfkDelegated = ha;
                 if (bag.TryGetValue("RulesGuestAfk", out object gaObj) && gaObj is bool ga) Rules.GuestAfkDelegated = ga;
@@ -441,6 +445,7 @@ namespace Dd2RadminCoop.Plugin
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 TabSync?.DisposeResources();
+                CampaignSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
             }
             catch
@@ -654,9 +659,13 @@ namespace Dd2RadminCoop.Plugin
             ReconcileOwnershipWithActiveParty(forceBroadcast: true);
             RoadSync.BroadcastCurrentPartyOrder();
 
-            if (mode == GameModeType.HERO_SELECT)
+            if (mode == GameModeType.ALTAR_OF_HOPE)
             {
-                CampaignSync.BroadcastCurrentCrossroadsRoster();
+                CampaignSync.BroadcastAltarOptionsSnapshot();
+            }
+            else if (mode == GameModeType.HERO_SELECT)
+            {
+                CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
             }
             else if (mode == GameModeType.COMBAT)
             {
@@ -935,6 +944,7 @@ namespace Dd2RadminCoop.Plugin
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
             TabSync.Reset();
+            CampaignSync.Reset();
             CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
@@ -981,6 +991,7 @@ namespace Dd2RadminCoop.Plugin
                     {
                         byte prevDriver = Rules.DriverPeerId;
                         bool prevFullSync = Rules.FullSyncMode;
+                        bool prevSyncInnCrossroads = Rules.SyncInnAndCrossroadsTabs;
                         Rules = incoming;
                         if (prevDriver != Rules.DriverPeerId)
                         {
@@ -994,6 +1005,13 @@ namespace Dd2RadminCoop.Plugin
                             Ui.PushToast(Rules.FullSyncMode
                                 ? "Хост включил режим полной синхронизации окон и действий"
                                 : "Хост отключил полную синхронизацию (вкладки независимы, решения у Хоста)");
+                        }
+                        else if (prevSyncInnCrossroads != Rules.SyncInnAndCrossroadsTabs)
+                        {
+                            TabSync.Reset();
+                            Ui.PushToast(Rules.SyncInnAndCrossroadsTabs
+                                ? "Хост включил синхронизацию вкладок Трактира и Перекрёстка"
+                                : "Хост отключил синхронизацию вкладок Трактира и Перекрёстка");
                         }
                     }
                     break;
@@ -1075,6 +1093,10 @@ namespace Dd2RadminCoop.Plugin
                             RoadSync.ForceCoachSyncAndSnap();
                             InnSync.BroadcastActiveStoryIfRunning();
                             RoadSync.BroadcastActiveIntersectionIfAny();
+                        }
+                        else if (curMode == GameModeType.ALTAR_OF_HOPE)
+                        {
+                            CampaignSync.BroadcastAltarOptionsSnapshot();
                         }
                         else if (curMode == GameModeType.HERO_SELECT)
                         {

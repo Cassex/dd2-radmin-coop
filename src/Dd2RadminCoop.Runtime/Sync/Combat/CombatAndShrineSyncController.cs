@@ -910,7 +910,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         {
             if (Time.unscaledTime - _lastBlockedToastAt < 2.0f) return;
             _lastBlockedToastAt = Time.unscaledTime;
-            _pushToast($"Сейчас ход героя {_net.PartnerName} (ПКМ — тактический пинг, осмотр статов открыт)");
+            _pushToast($"Сейчас ход героя {_net.PartnerName} (осмотр статов открыт)");
         }
 
         private static bool SetCombatScenarioPrefix(GameTypeMgr __instance, ref CombatScenarioData combatScenarioData, bool isLoad)

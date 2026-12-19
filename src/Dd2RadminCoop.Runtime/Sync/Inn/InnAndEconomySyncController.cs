@@ -1146,7 +1146,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (!allowed)
                 {
-                    _pushToast("В текущем режиме ключевые решения принимает Хост (ПКМ — пинг)");
+                    _pushToast("В текущем режиме ключевые решения принимает Хост");
                     return false;
                 }
             }
@@ -1434,6 +1434,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             string paletteId = actor.ActorPaletteId ?? string.Empty;
             string kitId = actor.ActorWeaponKitId ?? string.Empty;
+            string skinId = actor.ActorSkinId ?? string.Empty;
 
             inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
             {
@@ -1441,7 +1442,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 IsRequestToHost = false,
                 ActionType = InnEconomyActionType.CloseSubScreen,
                 ActorGuid = actorGuid,
-                ItemOrSkillId = $"SyncCosmetics|{paletteId}|{kitId}"
+                ItemOrSkillId = $"SyncCosmetics|{paletteId}|{kitId}|{skinId}"
             }.Write);
         }
 
@@ -2472,6 +2473,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
+            if (applied)
+            {
+                foreach (var sheet in UnityEngine.Object.FindObjectsOfType<CharacterSheetUiBhv>())
+                {
+                    if (sheet != null && sheet.isActiveAndEnabled && sheet.ActorGuid == actorGuid)
+                    {
+                        try { AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet")?.Invoke(sheet, null); } catch { }
+                    }
+                }
+                foreach (var sel in UnityEngine.Object.FindObjectsOfType<SkillSelectionBhv>())
+                {
+                    if (sel != null && sel.isActiveAndEnabled)
+                    {
+                        try { sel.RefreshButtons(); } catch { }
+                    }
+                }
+            }
+
             if (fromPartner && applied)
             {
                 _pushToast($"{_net.PartnerName} сменил Путь героя ({pathId})");
@@ -2539,8 +2558,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
             if (hs != null && hs.isActiveAndEnabled && hs.GetSpawnedActorGuid() == actorGuid)
             {
-                var field = Traverse.Create(hs).Field("m_actorNameInputLabel").GetValue<TMP_InputField>();
+                var field = Traverse.Create(hs).Field("m_textInput").GetValue<TMP_InputField>();
                 if (field != null) field.text = newName;
+                Traverse.Create(hs).Field("m_lastValidName").SetValue(newName);
             }
         }
 
@@ -2568,14 +2588,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             ActorInstance actor = FindActorByGuid(actorGuid);
             if (actor == null) return;
 
-            string[] parts = payload.Split(new[] { '|' }, 2);
+            string[] parts = payload.Split('|');
             string paletteId = parts.Length > 0 ? parts[0] : string.Empty;
             string kitId = parts.Length > 1 ? parts[1] : string.Empty;
+            string skinId = parts.Length > 2 ? parts[2] : string.Empty;
 
             try
             {
-                actor.SetActorPalette(string.IsNullOrEmpty(paletteId) ? null : paletteId);
-                Traverse.Create(actor).Field("m_ActorWeaponKitId").SetValue(string.IsNullOrEmpty(kitId) ? null : kitId);
+                var tr = Traverse.Create(actor);
+                tr.Field("m_ActorPaletteId").SetValue(string.IsNullOrEmpty(paletteId) ? null : paletteId);
+                tr.Field("m_ActorWeaponKitId").SetValue(string.IsNullOrEmpty(kitId) ? null : kitId);
+                tr.Field("m_ActorSkinId").SetValue(string.IsNullOrEmpty(skinId) ? null : skinId);
 
                 foreach (var bhv in UnityEngine.Object.FindObjectsOfType<ActorBhv>())
                 {
@@ -2583,6 +2606,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     if (bhv.GetActorGuid() == actorGuid)
                     {
                         try { bhv.RefreshCosmetics(); } catch { }
+                    }
+                }
+
+                foreach (var cosUi in UnityEngine.Object.FindObjectsOfType<CharacterSheetCosmeticsBhv>())
+                {
+                    if (cosUi == null || !cosUi.isActiveAndEnabled) continue;
+                    try
+                    {
+                        AccessTools.Method(typeof(CharacterSheetCosmeticsBhv), "UpdateToggleStates")?.Invoke(cosUi, new object[] { actor });
+                    }
+                    catch
+                    {
                     }
                 }
 

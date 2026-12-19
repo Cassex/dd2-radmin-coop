@@ -210,15 +210,23 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void SessionRules_FullSyncMode_RoundTripAndPermissions()
         {
-            var fullSync = new SessionRules { FullSyncMode = true, GuestHeroSlots = new[] { 1, 3 } };
+            var fullSync = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = true, GuestHeroSlots = new[] { 1, 3 } };
             Assert.True(fullSync.ShouldSyncWindows());
+            Assert.True(fullSync.ShouldSyncAltarWindows());
+            Assert.True(fullSync.ShouldSyncInnAndCrossroadsWindows());
             Assert.False(fullSync.ShouldShowReadyBarrier());
             Assert.True(fullSync.CanTriggerKeyDecision(SessionRules.GuestPeerId));
             Assert.True(fullSync.CanTriggerEmbark(SessionRules.GuestPeerId));
             Assert.True(fullSync.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
-            var hostMode = new SessionRules { FullSyncMode = false };
+            var fullSyncIndependentTabs = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = false };
+            Assert.True(fullSyncIndependentTabs.ShouldSyncAltarWindows());
+            Assert.False(fullSyncIndependentTabs.ShouldSyncInnAndCrossroadsWindows());
+
+            var hostMode = new SessionRules { FullSyncMode = false, SyncInnAndCrossroadsTabs = true };
             Assert.False(hostMode.ShouldSyncWindows());
+            Assert.False(hostMode.ShouldSyncAltarWindows());
+            Assert.False(hostMode.ShouldSyncInnAndCrossroadsWindows());
             Assert.True(hostMode.ShouldShowReadyBarrier());
             Assert.True(hostMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
             Assert.False(hostMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
@@ -226,10 +234,11 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(hostMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
             var writer = new LiteNetLib.Utils.NetDataWriter();
-            hostMode.Write(writer);
+            fullSyncIndependentTabs.Write(writer);
             var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
             var decoded = SessionRules.Read(reader);
-            Assert.False(decoded.FullSyncMode);
+            Assert.True(decoded.FullSyncMode);
+            Assert.False(decoded.SyncInnAndCrossroadsTabs);
         }
 
         [Fact]
@@ -318,7 +327,8 @@ namespace Dd2RadminCoop.Core.Tests
                 NormX = 0.625f,
                 NormY = 0.375f,
                 ActiveContext = UiContextIcon.RoadMap,
-                IsLocalOverlayOpen = true
+                IsLocalOverlayOpen = true,
+                IsWindowFocused = false
             });
 
             guest.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
@@ -339,6 +349,7 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(receivedCursor.HasValue);
             Assert.Equal(UiContextIcon.RoadMap, receivedCursor.Value.ActiveContext);
             Assert.True(receivedCursor.Value.IsLocalOverlayOpen);
+            Assert.False(receivedCursor.Value.IsWindowFocused);
             Assert.Equal(0.625f, receivedCursor.Value.NormX, 3);
 
             Assert.NotNull(receivedOrder);
@@ -347,9 +358,9 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV7_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
+        public void ProtocolV8_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
         {
-            Assert.Equal(7, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(8, ProtocolConstants.ProtocolVersion);
 
             var actionSync = new CombatActionSyncPacket
             {

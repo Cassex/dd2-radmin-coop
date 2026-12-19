@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using Assets.Code.Campaign;
 using Assets.Code.Game;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
@@ -35,6 +36,27 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
         private static readonly AccessTools.FieldRef<SubScreenCollectionBhv, List<ISubscreenContent>> DynamicContentRef =
             AccessTools.FieldRefAccess<SubScreenCollectionBhv, List<ISubscreenContent>>("m_DynamicContent");
+
+        private static readonly AccessTools.FieldRef<CharacterSheetTabBhv, CharacterSheetUiBhv> CharSheetTabOwnerRef =
+            AccessTools.FieldRefAccess<CharacterSheetTabBhv, CharacterSheetUiBhv>("m_charSheetBhv");
+
+        private static readonly AccessTools.FieldRef<CharacterSheetUiBhv, CharacterSheetTopBarUiBhv> CharSheetTopBarRef =
+            AccessTools.FieldRefAccess<CharacterSheetUiBhv, CharacterSheetTopBarUiBhv>("m_characterSheetTopBarBhv");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, bool> HeroSelectPathPanelOpenRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, bool>("m_pathPanelOpen");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, bool> HeroSelectLoadoutPanelOpenRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, bool>("m_partyLoadoutOpen");
+
+        private static readonly MethodInfo CharSheetGetTabPanelMethod =
+            AccessTools.Method(typeof(CharacterSheetUiBhv), "GetTabPanel", new[] { typeof(CharacterSheetUiBhv.Tab) });
+
+        private static readonly MethodInfo CharSheetSetPanelActiveMethod =
+            AccessTools.Method(typeof(CharacterSheetUiBhv), "SetPanelActive", new[] { typeof(GameObject) });
+
+        private static readonly MethodInfo CharSheetSelectTabMethod =
+            AccessTools.Method(typeof(CharacterSheetUiBhv), "SelectTab", new[] { typeof(CharacterSheetUiBhv.Tab) });
 
         private readonly CoopNetworkTransport _net;
         private readonly TabSyncCoordinator _coordinator;
@@ -112,6 +134,18 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                 postfix: nameof(CharacterSheetCloseStartPostfix));
             PatchIfFound(harmony, typeof(InventoryUiBhv), "OnScreenCloseStart",
                 postfix: nameof(InventoryCloseStartPostfix));
+
+            // Character Sheet 5 sub-tabs (Skills, Relationships, Conditions, HeroStory, Cosmetic) — Inn & Crossroads only!
+            PatchIfFound(harmony, typeof(CharacterSheetTabBhv), "HandleButtonClick",
+                prefix: nameof(CharacterSheetTabClickPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(CharacterSheetUiBhv), "MoveToTab",
+                prefix: nameof(CharacterSheetMoveToTabPrefix), finalizer: nameof(NestedHookFinalizer));
+
+            // Crossroads sub-panels (Path selection & Party Loadouts) — synced when Inn/Crossroads tab sync is ON
+            PatchIfFound(harmony, typeof(HeroSelectBhv), "TogglePathSelectionPanel",
+                prefix: nameof(CrossroadsTogglePathPanelPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HeroSelectBhv), "TogglePartyLoadoutPanel",
+                prefix: nameof(CrossroadsToggleLoadoutPanelPrefix), finalizer: nameof(NestedHookFinalizer));
         }
 
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null, string finalizer = null)
@@ -221,7 +255,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         public void OnTabSwitchRequestReceived(TabSwitchPacket req)
         {
             if (!_net.IsHost || req == null) return;
-            if (!IsFullSyncActive()) return;
+            if (!IsSyncActiveForScope(req.Scope)) return;
 
             if (_coordinator.TryAcceptGuestRequestOnHost(req, Time.unscaledTime, out var commit))
             {
@@ -248,7 +282,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         public void OnTabSwitchCommitReceived(TabSwitchPacket commit)
         {
             if (!_net.IsGuest || commit == null) return;
-            if (!IsFullSyncActive())
+            if (!IsSyncActiveForScope(commit.Scope))
             {
                 _coordinator.Reset();
                 return;
@@ -310,11 +344,50 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             }
         }
 
-        private bool IsFullSyncActive()
+        private bool IsAltarTabSyncActive()
         {
             if (!_net.IsPartnerConnected) return false;
             var rules = _getRules();
-            return rules != null && rules.ShouldSyncWindows();
+            return rules != null && rules.ShouldSyncAltarWindows();
+        }
+
+        private bool IsInnOrCrossroadsTabSyncActive()
+        {
+            if (!_net.IsPartnerConnected) return false;
+            var rules = _getRules();
+            return rules != null && rules.ShouldSyncInnAndCrossroadsWindows();
+        }
+
+        private bool IsSyncActiveForCurrentMode()
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.DRIVING)
+            {
+                return IsAltarTabSyncActive();
+            }
+            if (mode == GameModeType.INN || mode == GameModeType.EMBARK || mode == GameModeType.HERO_SELECT)
+            {
+                return IsInnOrCrossroadsTabSyncActive();
+            }
+            return false;
+        }
+
+        private bool IsSyncActiveForScope(TabSwitchScope scope)
+        {
+            if (scope == TabSwitchScope.AltarSubScreen)
+            {
+                return IsAltarTabSyncActive();
+            }
+            if (scope == TabSwitchScope.CrossroadsSubPanel || scope == TabSwitchScope.CharacterSheetSubTab)
+            {
+                return IsInnOrCrossroadsTabSyncActive();
+            }
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.DRIVING)
+            {
+                return IsAltarTabSyncActive();
+            }
+            return IsInnOrCrossroadsTabSyncActive();
         }
 
         private bool InitiateLocalSwitch(TabSwitchScope scope, TabSwitchAction action, string targetKey, int subIndex, uint actorGuid)
@@ -427,6 +500,18 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                                 EventPartyBrowsed.Trigger(pkt.ActorGuid);
                             }
                         }
+                        break;
+                    }
+
+                    case TabSwitchScope.CharacterSheetSubTab:
+                    {
+                        ApplyCharacterSheetSubTab(pkt);
+                        break;
+                    }
+
+                    case TabSwitchScope.CrossroadsSubPanel:
+                    {
+                        ApplyCrossroadsSubPanel(pkt);
                         break;
                     }
                 }
@@ -657,12 +742,86 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             }
         }
 
+        private static void ApplyCharacterSheetSubTab(TabSwitchPacket pkt)
+        {
+            if (pkt == null || pkt.SubIndex < 0) return;
+            CharacterSheetUiBhv.Tab targetTab = (CharacterSheetUiBhv.Tab)pkt.SubIndex;
+
+            var cui = SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                ? SingletonMonoBehaviour<CommonUiBhv>.Instance
+                : null;
+
+            if (cui != null && !cui.IsCharacterSheetOpen)
+            {
+                uint guid = pkt.ActorGuid;
+                if (guid == 0)
+                {
+                    var actors = SoftJsonResyncService.GetPartyActors();
+                    if (actors.Count > 0) guid = actors[0].ActorGuid;
+                }
+                if (guid != 0)
+                {
+                    cui.ShowCharacterSheet(targetTab, guid, true, true, false, false);
+                }
+                return;
+            }
+
+            var sheet = UnityEngine.Object.FindObjectOfType<CharacterSheetUiBhv>();
+            if (sheet == null || !sheet.isActiveAndEnabled) return;
+
+            if (pkt.ActorGuid != 0 && sheet.ActorGuid != pkt.ActorGuid && cui != null)
+            {
+                cui.SetActiveCharacterSheetActor(pkt.ActorGuid);
+            }
+
+            object panel = CharSheetGetTabPanelMethod?.Invoke(sheet, new object[] { targetTab });
+            if (panel is GameObject panelGo && panelGo != null)
+            {
+                CharSheetSetPanelActiveMethod?.Invoke(sheet, new object[] { panelGo });
+            }
+            CharSheetSelectTabMethod?.Invoke(sheet, new object[] { targetTab });
+            CoopDiagLog.Write("TAB_EXEC_CHARSHEET_SUB", $"tab={targetTab} actor={pkt.ActorGuid}");
+        }
+
+        private static void ApplyCrossroadsSubPanel(TabSwitchPacket pkt)
+        {
+            if (pkt == null) return;
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs == null || !hs.isActiveAndEnabled) return;
+
+            bool wantOpen = pkt.SubIndex != 0;
+            if (pkt.TargetKey == "CrossroadsPathPanel")
+            {
+                if (wantOpen && pkt.ActorGuid != 0 && hs.GetSpawnedActorGuid() != pkt.ActorGuid)
+                {
+                    var heroObj = hs.GetHeroSelectObject(pkt.ActorGuid);
+                    if (heroObj != null)
+                    {
+                        hs.OnActorSelected(heroObj, false);
+                    }
+                }
+
+                if (HeroSelectPathPanelOpenRef(hs) != wantOpen)
+                {
+                    hs.TogglePathSelectionPanel();
+                }
+            }
+            else if (pkt.TargetKey == "CrossroadsLoadoutPanel")
+            {
+                if (HeroSelectLoadoutPanelOpenRef(hs) != wantOpen)
+                {
+                    hs.TogglePartyLoadoutPanel();
+                }
+            }
+        }
+
         private static bool ToggleSubScreenPrefix(SubScreenCollectionBhv __instance, ISubscreenContent element, out bool __state)
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || element == null) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || element == null) return true;
             if (!IsSyncableSubScreenMode(out var scope)) return true;
+            if (!inst.IsSyncActiveForScope(scope)) return true;
 
             string key = BuildElementKey(element);
             return BeginGuardedSwitch(inst, scope, TabSwitchAction.ToggleOrOpen, key, element.ChildIndex, 0u, out __state);
@@ -672,8 +831,9 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || toggleSubscreenElement == null) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || toggleSubscreenElement == null) return true;
             if (!IsSyncableSubScreenMode(out var scope)) return true;
+            if (!inst.IsSyncActiveForScope(scope)) return true;
 
             string key = BuildElementKey(toggleSubscreenElement);
             int childIdx = ((ISubscreenContent)toggleSubscreenElement).ChildIndex;
@@ -684,7 +844,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "StoreUiBhv", 0, 0u, out __state);
         }
 
@@ -692,7 +852,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "HospitalScreenBhv", 0, 0u, out __state);
         }
 
@@ -700,7 +860,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.StandaloneScreenClose, TabSwitchAction.Close, "InnUpgradeSkillsBhv", 0, 0u, out __state);
         }
 
@@ -708,7 +868,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.HospitalSubTab, TabSwitchAction.SelectActorOrSubTab, "HospitalTab", newIndex, 0u, out __state);
         }
 
@@ -716,7 +876,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || newActorGuid == 0) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode() || newActorGuid == 0) return true;
 
             // When opening Mastery Trainer / Hospital itself, DD2 auto-fires PartyBrowserBhv.OnBrowse for the initial hero
             // while the parent InnSubScreen barrier is still active — let it run locally instead of dropping it!
@@ -756,7 +916,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             int tabIdx = tab.HasValue ? (int)tab.Value : -1;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonCharacterSheet", tabIdx, actorGuid, out __state);
         }
@@ -765,7 +925,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsCharacterSheetOpen)
             {
                 CoopDiagLog.Write("TAB_SKIP", "HideCharacterSheet skipped: IsCharacterSheetOpen=False");
@@ -778,7 +938,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode() || actorGuid == 0) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode() || actorGuid == 0) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, actorGuid, out __state);
         }
 
@@ -786,15 +946,70 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode() || newActorGuid == 0) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode() || newActorGuid == 0) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.SelectActorOrSubTab, "CommonCharacterSheet", -1, newActorGuid, out __state);
+        }
+
+        private static bool CharacterSheetTabClickPrefix(CharacterSheetTabBhv __instance, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || __instance == null) return true;
+            if (!inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
+
+            var sheet = CharSheetTabOwnerRef(__instance);
+            uint actorGuid = sheet != null ? sheet.ActorGuid : 0u;
+            int tabIdx = (int)__instance.Tab;
+            return BeginGuardedSwitch(inst, TabSwitchScope.CharacterSheetSubTab, TabSwitchAction.SelectActorOrSubTab, "CharSheetTab", tabIdx, actorGuid, out __state);
+        }
+
+        private static bool CharacterSheetMoveToTabPrefix(CharacterSheetUiBhv __instance, int index, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || __instance == null) return true;
+            if (!inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
+
+            var topBar = CharSheetTopBarRef(__instance);
+            if (topBar == null || topBar.TabCount <= 0) return true;
+
+            int count = topBar.TabCount;
+            int wrapped = ((index % count) + count) % count;
+            var tabBhv = topBar.GetTab(wrapped);
+            if (tabBhv == null) return true;
+
+            int tabIdx = (int)tabBhv.Tab;
+            return BeginGuardedSwitch(inst, TabSwitchScope.CharacterSheetSubTab, TabSwitchAction.SelectActorOrSubTab, "CharSheetTab", tabIdx, __instance.ActorGuid, out __state);
+        }
+
+        private static bool CrossroadsTogglePathPanelPrefix(HeroSelectBhv __instance, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || __instance == null) return true;
+            if (!inst.IsInnOrCrossroadsTabSyncActive() || ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return true;
+
+            bool willOpen = !HeroSelectPathPanelOpenRef(__instance);
+            uint actorGuid = __instance.GetSpawnedActorGuid();
+            return BeginGuardedSwitch(inst, TabSwitchScope.CrossroadsSubPanel, TabSwitchAction.ToggleOrOpen, "CrossroadsPathPanel", willOpen ? 1 : 0, actorGuid, out __state);
+        }
+
+        private static bool CrossroadsToggleLoadoutPanelPrefix(HeroSelectBhv __instance, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || __instance == null) return true;
+            if (!inst.IsInnOrCrossroadsTabSyncActive() || ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return true;
+
+            bool willOpen = !HeroSelectLoadoutPanelOpenRef(__instance);
+            return BeginGuardedSwitch(inst, TabSwitchScope.CrossroadsSubPanel, TabSwitchAction.ToggleOrOpen, "CrossroadsLoadoutPanel", willOpen ? 1 : 0, 0u, out __state);
         }
 
         private static bool ToggleStageCoachSheetPrefix(out bool __state)
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonStageCoachSheet", 0, 0u, out __state);
         }
 
@@ -802,7 +1017,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsStageCoachSheetActive)
             {
                 CoopDiagLog.Write("TAB_SKIP", "HideStageCoachSheet skipped: IsStageCoachSheetActive=False");
@@ -815,7 +1030,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             return BeginGuardedSwitch(inst, TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "CommonPlayerInventory", 0, 0u, out __state);
         }
 
@@ -823,7 +1038,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         {
             __state = false;
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return true;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return true;
             if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null && !SingletonMonoBehaviour<CommonUiBhv>.Instance.IsInventoryActive)
             {
                 CoopDiagLog.Write("TAB_SKIP", "HidePlayerInventory skipped: IsInventoryActive=False");
@@ -835,7 +1050,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         private static void CharacterSheetCloseStartPostfix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return;
             var gm = Singleton<GameModeMgr>.Instance;
             if ((gm != null && gm.IsChangingState()) || inst._coordinator.IsBarrierActive) return;
             CoopDiagLog.Write("TAB_CLOSE_HOOK", "CharacterSheetUiBhv.OnScreenCloseStart()");
@@ -845,7 +1060,7 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         private static void InventoryCloseStartPostfix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsFullSyncActive() || !IsInnOnlyMode()) return;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsInnOrCrossroadsTabSyncActive() || !IsInnOnlyMode()) return;
             var gm = Singleton<GameModeMgr>.Instance;
             if ((gm != null && gm.IsChangingState()) || inst._coordinator.IsBarrierActive) return;
             CoopDiagLog.Write("TAB_CLOSE_HOOK", "InventoryUiBhv.OnScreenCloseStart()");

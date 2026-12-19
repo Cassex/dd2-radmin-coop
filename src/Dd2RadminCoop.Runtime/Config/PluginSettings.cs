@@ -21,6 +21,7 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<int> DisconnectTimeoutMs { get; }
 
         public ConfigEntry<bool> DefaultFullSyncMode { get; }
+        public ConfigEntry<bool> DefaultSyncInnAndCrossroadsTabs { get; }
         public ConfigEntry<bool> DefaultForkVoting { get; }
         public ConfigEntry<bool> DefaultEncounterVoting { get; }
         public ConfigEntry<bool> DefaultRequireSpendApproval { get; }
@@ -34,7 +35,7 @@ namespace Dd2RadminCoop.Plugin.Config
         public PluginSettings(ConfigFile config)
         {
             PlayerName = config.Bind("Сессия", "ИмяИгрока", "Игрок",
-                "Ваше имя, которое видит напарник в лобби, HUD и на ПКМ-пингах.");
+                "Ваше имя, которое видит напарник в лобби, HUD и у указателя.");
             LastHostAddress = config.Bind("Сессия", "АдресХоста", "26.0.0.1",
                 "Последний IP-адрес хоста в Radmin VPN для быстрого ручного подключения.");
             GamePort = config.Bind("Сессия", "ПортИгры", ProtocolConstants.DefaultGamePort,
@@ -61,9 +62,11 @@ namespace Dd2RadminCoop.Plugin.Config
 
             DefaultFullSyncMode = config.Bind("ПравилаХоста", "РежимПолнойСинхронизации", true,
                 "Вкл (по умолчанию): оба переключают вкладки Алтаря/Трактира с барьером синхронизации, оба покупают, выбирают и отправляются в путь. Выкл: вкладки независимы, ключевые выборы и выезд у Хоста.");
+            DefaultSyncInnAndCrossroadsTabs = config.Bind("ПравилаХоста", "СинхронизацияВкладокТрактираИПерекрестка", true,
+                "Вкл (по умолчанию): в режиме полной синхронизации вкладки Трактира и Перекрёстка (включая разделы карточки героя) синхронизируются между игроками. Выкл: вкладки Трактира и Перекрёстка независимы.");
 
             DefaultForkVoting = config.Bind("ПравилаХоста", "ГолосованиеНаРазвилках", false,
-                "По умолчанию Выкл (решает Хост, Гость ставит ПКМ-пинги). Вкл — голосование ЛКМ с монеткой 50/50 при ничьей.");
+                "Устаревший параметр (голосование отключено; решения принимаются по правилам режима сессии).");
             DefaultEncounterVoting = config.Bind("ПравилаХоста", "ГолосованиеВСобытиях", false,
                 "Голосование у страждущих, в логовах, при выборе региона, сборе лута и отступлении.");
             DefaultRequireSpendApproval = config.Bind("ПравилаХоста", "ОдобрениеТратГостя", false,
@@ -87,6 +90,7 @@ namespace Dd2RadminCoop.Plugin.Config
             var rules = new SessionRules
             {
                 FullSyncMode = DefaultFullSyncMode.Value,
+                SyncInnAndCrossroadsTabs = DefaultSyncInnAndCrossroadsTabs.Value,
                 ForkVotingEnabled = DefaultForkVoting.Value,
                 EncounterVotingEnabled = DefaultEncounterVoting.Value,
                 RequireApprovalForGuestSpend = DefaultRequireSpendApproval.Value,
@@ -103,6 +107,7 @@ namespace Dd2RadminCoop.Plugin.Config
             if (rules == null) return;
             rules.Normalize();
             DefaultFullSyncMode.Value = rules.FullSyncMode;
+            DefaultSyncInnAndCrossroadsTabs.Value = rules.SyncInnAndCrossroadsTabs;
             DefaultForkVoting.Value = rules.ForkVotingEnabled;
             DefaultEncounterVoting.Value = rules.EncounterVotingEnabled;
             DefaultRequireSpendApproval.Value = rules.RequireApprovalForGuestSpend;
