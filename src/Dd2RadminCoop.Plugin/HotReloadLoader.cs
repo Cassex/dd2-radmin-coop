@@ -32,6 +32,8 @@ namespace Dd2RadminCoop.Plugin
         private readonly ManualLogSource _log;
         private readonly Dictionary<string, Assembly> _loadedBySimpleName = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private bool _resolverInstalled;
+        private long _lastStampTicks = -1L;
+        private string _lastStampSignature = string.Empty;
 
         public string RuntimeDirectory { get; }
 
@@ -64,15 +66,22 @@ namespace Dd2RadminCoop.Plugin
         {
             try
             {
-                string dir = ResolveRuntimeDirectory();
+                string dir = RuntimeDirectory;
                 string stampPath = Path.Combine(dir, StampFileName);
                 if (File.Exists(stampPath))
                 {
+                    long ticks = File.GetLastWriteTimeUtc(stampPath).Ticks;
+                    if (ticks == _lastStampTicks && !string.IsNullOrEmpty(_lastStampSignature))
+                    {
+                        return _lastStampSignature;
+                    }
                     string text = File.ReadAllText(stampPath).Trim();
-                    DateTime stampTime = File.GetLastWriteTimeUtc(stampPath);
-                    return $"stamp:{text}@{stampTime.Ticks}";
+                    _lastStampTicks = ticks;
+                    _lastStampSignature = $"stamp:{text}@{ticks}";
+                    return _lastStampSignature;
                 }
 
+                dir = ResolveRuntimeDirectory();
                 string rtPath = Path.Combine(dir, RuntimeBaseName + ".dll");
                 string corePath = Path.Combine(dir, CoreBaseName + ".dll");
                 long rtTicks = File.Exists(rtPath) ? File.GetLastWriteTimeUtc(rtPath).Ticks : 0L;

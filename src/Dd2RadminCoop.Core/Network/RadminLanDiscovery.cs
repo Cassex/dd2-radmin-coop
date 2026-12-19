@@ -31,6 +31,10 @@ namespace Dd2RadminCoop.Core.Network
         private readonly ConcurrentDictionary<string, DiscoveredLanRoom> _rooms =
             new ConcurrentDictionary<string, DiscoveredLanRoom>(StringComparer.OrdinalIgnoreCase);
 
+        private List<IPEndPoint> _cachedBroadcastTargets;
+        private DateTime _broadcastTargetsExpiresUtc = DateTime.MinValue;
+        private DateTime _nextRoomExpiryCheckUtc = DateTime.MinValue;
+
         public RadminLanDiscovery(int discoveryPort = ProtocolConstants.DefaultDiscoveryPort)
         {
             _discoveryPort = discoveryPort;
@@ -132,6 +136,18 @@ namespace Dd2RadminCoop.Core.Network
             }
         }
 
+        private List<IPEndPoint> GetCachedBroadcastTargets(bool forceRefresh = false)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (!forceRefresh && _cachedBroadcastTargets != null && now < _broadcastTargetsExpiresUtc)
+            {
+                return _cachedBroadcastTargets;
+            }
+            _cachedBroadcastTargets = BuildBroadcastTargets(_discoveryPort);
+            _broadcastTargetsExpiresUtc = now.AddSeconds(25);
+            return _cachedBroadcastTargets;
+        }
+
         public void BroadcastHostBeacon(string hostName, int gamePort, string gameVersion, string stageLabel)
         {
             if (_udp == null) return;
@@ -140,7 +156,7 @@ namespace Dd2RadminCoop.Core.Network
             string safeStage = SanitizePipe(stageLabel, "В меню");
             byte[] payload = Encoding.UTF8.GetBytes($"{BeaconPrefix}{safeName}|{gamePort}|{safeVer}|{safeStage}");
 
-            foreach (IPEndPoint ep in BuildBroadcastTargets(_discoveryPort))
+            foreach (IPEndPoint ep in GetCachedBroadcastTargets())
             {
                 try
                 {
@@ -157,7 +173,7 @@ namespace Dd2RadminCoop.Core.Network
         {
             if (_udp == null) return;
             byte[] payload = Encoding.UTF8.GetBytes(ProbeMessage);
-            foreach (IPEndPoint ep in BuildBroadcastTargets(_discoveryPort))
+            foreach (IPEndPoint ep in GetCachedBroadcastTargets(forceRefresh: true))
             {
                 try
                 {
@@ -204,13 +220,21 @@ namespace Dd2RadminCoop.Core.Network
             {
             }
 
-            // Expire rooms silent for > 8 seconds
-            DateTime cutoff = DateTime.UtcNow.AddSeconds(-8);
-            foreach (var kv in _rooms.ToArray())
+            // Expire rooms silent for > 8 seconds (throttled to 1 Hz, zero alloc when empty)
+            if (!_rooms.IsEmpty)
             {
-                if (kv.Value.LastSeenUtc < cutoff)
+                DateTime now = DateTime.UtcNow;
+                if (now >= _nextRoomExpiryCheckUtc)
                 {
-                    _rooms.TryRemove(kv.Key, out _);
+                    _nextRoomExpiryCheckUtc = now.AddSeconds(1);
+                    DateTime cutoff = now.AddSeconds(-8);
+                    foreach (var kv in _rooms)
+                    {
+                        if (kv.Value.LastSeenUtc < cutoff)
+                        {
+                            _rooms.TryRemove(kv.Key, out _);
+                        }
+                    }
                 }
             }
         }

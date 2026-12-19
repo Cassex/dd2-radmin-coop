@@ -6,6 +6,27 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.2` (протокол `v6`, крупная оптимизация FPS, памяти и устранение фризов)
+Глубокая оптимизация производительности рантайма, сетевого ядра и IMGUI-интерфейса (без изменения сетевого протокола и игровой логики):
+
+- **Устранены постоянные полные сканы сцены (`FindObjectOfType`) в реальном времени:**
+  - В `PartnerCursorOverlay.DetectLocalUiContext()` окна `CharacterSheet`, `Inventory` и `StageCoach` теперь читаются за `O(1)` через синглтон `CommonUiBhv.Instance`; остальные экраны кешируются по ссылке с кулдауном повторного поиска (вместо 11–13 вызовов `FindObjectOfType` каждые 160 мс); текст бейджа напарника кешируется.
+  - В `StagecoachAndRoadSyncController.Tick()` закешированы ссылки на `StageCoachVehicleControlBhv` и `DrivingSimulationBhv` (убраны 2 покадровых `FindObjectOfType` в самой тяжёлой 3D-сцене дороги).
+  - В `InnAndEconomySyncController.IsStoryCurrentlyRunning()` закешированы `Type`, `MethodInfo` и инстанс `StoryBhv`, а проверка в `Tick()` затроттлена до 4 Гц (убран покадровый обход всех сборок `AppDomain` во время дорожных событий).
+- **Переработан угловой HUD (`CoopUiController.DrawHudCorner`):** убран `GUILayout` из постоянно видимого HUD (переход на фиксированные `GUI.Box`/`GUI.Label`/`GUI.Button`), добавлено кеширование строк (обновление ≤ 4 Гц или при смене состояния) и пропуск неиспользуемых `OnGUI`-событий (`Layout`/ввод без клика).
+- **Устранены периодические Win32-микрофризы и лишний поллинг:**
+  - Обновление IP Radmin (`NetworkInterface.GetAllNetworkInterfaces()`) теперь выполняется только при открытой вкладке подключения в меню `F8`, а broadcast-адреса в `RadminLanDiscovery` кешируются на 25 с.
+  - `RadminLanDiscovery.Poll()` отключён во время активной кооп-сессии (`IsPartnerConnected`) и больше не аллоцирует `_rooms.ToArray()` каждый кадр.
+- **Снижено GC-давление и оверхед рефлексии:**
+  - `CoopNetworkTransport` переиспользует буферы `NetDataWriter`/`NetDataReader` и использует очередь структур вместо замыканий-делегатов на каждый пакет (~38 пак/с); `OnNetworkLatencyUpdate` обновляет `volatile int` напрямую.
+  - В `CoopInput.WasKeyPressedThisFrame()` добавлен кеш `KeyCode → Key` (убран покадровый `ToString()` + `Enum.TryParse`).
+  - В `SoftJsonResyncService` закешированы `FieldRefAccess`, `MethodInfo` и `FieldInfo` (`GameTypeMgr`, `CombatBhv`, `RandomContainer`, `UnityEngine.Random.State`, `ItemInstance`); в `CombatAndShrineSyncController` убраны покадровые строковые ключи `round:turn`.
+  - Подробное диагностическое логирование `CoopDiagLog` (повторная сериализация RNG, пополевой JSON-diff и `AutoFlush` на диск) теперь активно **только при включённом «Режиме разработчика»** в `F8` (0 накладных расходов для обычной игры).
+  - Оптимизирован `HotReloadLoader.ReadCurrentStampSignature()` (проверка mtime без повторного чтения файла).
+- **Устранены утечки памяти и ресурсов:** удалена пустая не отписывающаяся подписка `EventManager.AddListener<EventIntersectionCalculatedChoices>` в `StagecoachAndRoadSyncController`; добавлено освобождение `Texture2D` в `PartnerCursorOverlay.DisposeResources()` и `WindowTabSyncController.DisposeResources()` при Hot Reload / выходе.
+
+---
+
 ### `v1.2.1` (протокол `v4`, релиз исправлений по итогам 2-оконного тестирования)
 Пакет критических исправлений синхронизации боя, событий в пути, Перекрёстка, загрузки сейвов и физики дилижанса:
 

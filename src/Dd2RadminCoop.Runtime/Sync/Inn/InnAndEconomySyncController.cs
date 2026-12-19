@@ -41,6 +41,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private static readonly AccessTools.FieldRef<StoryStateMachine, StoryState> StorySmStateRef =
             AccessTools.FieldRefAccess<StoryStateMachine, StoryState>("m_CurrentState");
 
+        private static readonly Type StoryBhvType = AccessTools.TypeByName("Assets.Code.Story.StoryBhv");
+        private static readonly MethodInfo StoryIsRunningMethod =
+            StoryBhvType != null ? AccessTools.Method(StoryBhvType, "IsRunning") : null;
+
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
         private readonly FirstWinsArbiter _arbiter;
@@ -63,6 +67,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private float _pendingStorySelectionQueuedAt;
         private float _pendingEnterNodeInteractUntil = -1f;
         private StoryChoicesSyncPacket _lastHostStoryChoicesPacket;
+        private UnityEngine.Object _cachedStoryBhv;
+        private float _nextStoryCheckTime;
 
         public InnAndEconomySyncController(
             Harmony harmony,
@@ -186,6 +192,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _pendingEnterNodeInteractUntil = -1f;
             _lastHostStoryChoicesPacket = null;
             _pendingGearPatchAt = -1f;
+            _cachedStoryBhv = null;
+            _nextStoryCheckTime = 0f;
 
             if (newMode == GameModeType.INN || newMode == GameModeType.EMBARK)
             {
@@ -228,15 +236,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
-            // Reset story sync flags once story finishes
-            if (_storyChoicesAppliedForCurrentStory && !IsStoryCurrentlyRunning())
+            // Reset story sync flags once story finishes (throttled to 4 Hz, cached Type/MethodInfo/instance)
+            if ((_storyChoicesAppliedForCurrentStory || _lastHostStoryChoicesPacket != null)
+                && Time.unscaledTime >= _nextStoryCheckTime)
             {
-                _storyChoicesAppliedForCurrentStory = false;
-                _guestWaitingStoryChoicesSince = -1f;
-            }
-            if (_lastHostStoryChoicesPacket != null && !IsStoryCurrentlyRunning())
-            {
-                _lastHostStoryChoicesPacket = null;
+                _nextStoryCheckTime = Time.unscaledTime + 0.25f;
+                if (!IsStoryCurrentlyRunning())
+                {
+                    _storyChoicesAppliedForCurrentStory = false;
+                    _guestWaitingStoryChoicesSince = -1f;
+                    _lastHostStoryChoicesPacket = null;
+                }
             }
 
             // Retry deferred StoryChoiceSelect once Guest's StoryScreenBhv & StoryChoiceButtonBhv have spawned
@@ -260,15 +270,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
         }
 
-        private static bool IsStoryCurrentlyRunning()
+        private bool IsStoryCurrentlyRunning()
         {
             try
             {
-                Type storyBhvType = AccessTools.TypeByName("Assets.Code.Story.StoryBhv");
-                if (storyBhvType == null) return false;
-                object inst = UnityEngine.Object.FindObjectOfType(storyBhvType);
-                if (inst == null) return false;
-                return Traverse.Create(inst).Method("IsRunning").GetValue<bool>();
+                if (StoryBhvType == null || StoryIsRunningMethod == null) return false;
+                if (_cachedStoryBhv == null)
+                {
+                    _cachedStoryBhv = UnityEngine.Object.FindObjectOfType(StoryBhvType);
+                }
+                if (_cachedStoryBhv == null) return false;
+                object res = StoryIsRunningMethod.Invoke(_cachedStoryBhv, null);
+                return res is bool b && b;
             }
             catch
             {

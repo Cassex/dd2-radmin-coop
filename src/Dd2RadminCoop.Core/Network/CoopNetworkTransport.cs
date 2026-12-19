@@ -20,18 +20,51 @@ namespace Dd2RadminCoop.Core.Network
 
     public sealed class CoopNetworkTransport : INetEventListener, IDisposable
     {
-        private readonly ConcurrentQueue<Action> _mainThreadQueue = new ConcurrentQueue<Action>();
+        private enum IncomingEventKind : byte
+        {
+            Packet = 0,
+            Callback = 1
+        }
+
+        private readonly struct IncomingEvent
+        {
+            public readonly IncomingEventKind Kind;
+            public readonly byte[] Payload;
+            public readonly Action Callback;
+
+            public IncomingEvent(byte[] payload)
+            {
+                Kind = IncomingEventKind.Packet;
+                Payload = payload;
+                Callback = null;
+            }
+
+            public IncomingEvent(Action callback)
+            {
+                Kind = IncomingEventKind.Callback;
+                Payload = null;
+                Callback = callback;
+            }
+        }
+
+        private readonly ConcurrentQueue<IncomingEvent> _mainThreadQueue = new ConcurrentQueue<IncomingEvent>();
+        private readonly object _sendLock = new object();
+        private readonly NetDataWriter _sendWriter = new NetDataWriter(true, 256);
+        private readonly NetDataReader _recvReader = new NetDataReader();
         private NetManager _net;
         private NetPeer _partnerPeer;
         private readonly Action<string> _logInfo;
         private readonly Action<string> _logWarn;
+        private volatile int _partnerPingMs;
+        private int _appliedSimLatency = -1;
+        private int _appliedSimLoss = -1;
 
         public TransportRole Role { get; private set; } = TransportRole.Offline;
         public byte LocalPeerId => Role == TransportRole.Hosting ? SessionRules.HostPeerId : SessionRules.GuestPeerId;
         public bool IsHost => Role == TransportRole.Hosting;
         public bool IsGuest => Role == TransportRole.ConnectedGuest || Role == TransportRole.Connecting;
         public bool IsPartnerConnected => _partnerPeer != null && _partnerPeer.ConnectionState == ConnectionState.Connected;
-        public int PartnerPingMs { get; private set; }
+        public int PartnerPingMs => _partnerPingMs;
         public string PartnerName { get; private set; } = "Напарник";
         public string PartnerGameVersion { get; private set; } = string.Empty;
         public string LocalPlayerName { get; set; } = "Игрок";
@@ -121,7 +154,9 @@ namespace Dd2RadminCoop.Core.Network
 
             _net = null;
             _partnerPeer = null;
-            PartnerPingMs = 0;
+            _partnerPingMs = 0;
+            _appliedSimLatency = -1;
+            _appliedSimLoss = -1;
             Role = TransportRole.Offline;
             IncomingSaveAssembler.Reset();
             while (_mainThreadQueue.TryDequeue(out _)) { }
@@ -131,15 +166,25 @@ namespace Dd2RadminCoop.Core.Network
         {
             if (_net != null)
             {
-                ApplySimulationSettings();
+                if (_appliedSimLatency != SimulatedLatencyMs || _appliedSimLoss != SimulatedPacketLossPercent)
+                {
+                    ApplySimulationSettings();
+                }
                 _net.PollEvents();
             }
 
-            while (_mainThreadQueue.TryDequeue(out var action))
+            while (_mainThreadQueue.TryDequeue(out var ev))
             {
                 try
                 {
-                    action();
+                    if (ev.Kind == IncomingEventKind.Packet)
+                    {
+                        DispatchPacketOnMainThread(ev.Payload);
+                    }
+                    else
+                    {
+                        ev.Callback?.Invoke();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -209,10 +254,13 @@ namespace Dd2RadminCoop.Core.Network
             var peer = _partnerPeer;
             if (peer == null || peer.ConnectionState != ConnectionState.Connected) return;
 
-            var writer = new NetDataWriter();
-            writer.Put((byte)type);
-            writePayload?.Invoke(writer);
-            peer.Send(writer, channel, method);
+            lock (_sendLock)
+            {
+                _sendWriter.Reset();
+                _sendWriter.Put((byte)type);
+                writePayload?.Invoke(_sendWriter);
+                peer.Send(_sendWriter, channel, method);
+            }
         }
 
         private NetManager CreateNetManager()
@@ -233,6 +281,8 @@ namespace Dd2RadminCoop.Core.Network
         {
             var mgr = target ?? _net;
             if (mgr == null) return;
+            _appliedSimLatency = SimulatedLatencyMs;
+            _appliedSimLoss = SimulatedPacketLossPercent;
             bool sim = SimulatedLatencyMs > 0 || SimulatedPacketLossPercent > 0;
             mgr.SimulateLatency = sim;
             mgr.SimulatePacketLoss = SimulatedPacketLossPercent > 0;
@@ -287,7 +337,7 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnPeerConnected(NetPeer peer)
         {
-            _mainThreadQueue.Enqueue(() =>
+            _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
                 _partnerPeer = peer;
                 if (Role == TransportRole.Connecting)
@@ -304,7 +354,7 @@ namespace Dd2RadminCoop.Core.Network
 
                 _logInfo($"[Net] Подключён напарник ({peer.Address}:{peer.Port}).");
                 PartnerConnected?.Invoke();
-            });
+            }));
         }
 
         public void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
@@ -322,12 +372,12 @@ namespace Dd2RadminCoop.Core.Network
                 }
             }
 
-            _mainThreadQueue.Enqueue(() =>
+            _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
                 if (_partnerPeer == peer || Role == TransportRole.Connecting)
                 {
                     _partnerPeer = null;
-                    PartnerPingMs = 0;
+                    _partnerPingMs = 0;
                     IncomingSaveAssembler.Reset();
                     if (Role == TransportRole.Connecting || Role == TransportRole.ConnectedGuest)
                     {
@@ -336,65 +386,75 @@ namespace Dd2RadminCoop.Core.Network
                     _logWarn($"[Net] Соединение с напарником разорвано ({reason}).");
                     PartnerDisconnected?.Invoke(reason);
                 }
-            });
+            }));
         }
 
         public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
-            byte[] copy = new byte[reader.AvailableBytes];
-            reader.GetBytes(copy, copy.Length);
+            int len = reader.AvailableBytes;
+            if (len <= 0)
+            {
+                reader.Recycle();
+                return;
+            }
+
+            byte[] copy = new byte[len];
+            reader.GetBytes(copy, len);
             reader.Recycle();
 
-            _mainThreadQueue.Enqueue(() =>
+            _mainThreadQueue.Enqueue(new IncomingEvent(copy));
+        }
+
+        private void DispatchPacketOnMainThread(byte[] copy)
+        {
+            if (copy == null || copy.Length == 0) return;
+
+            _recvReader.SetSource(copy);
+            var pktType = (PacketType)_recvReader.GetByte();
+
+            if (pktType == PacketType.HelloHandshake)
             {
-                if (copy.Length == 0) return;
-                var localReader = new NetDataReader(copy);
-                var pktType = (PacketType)localReader.GetByte();
+                PartnerName = _recvReader.GetString();
+                PartnerGameVersion = _recvReader.GetString();
+                int proto = _recvReader.GetInt();
+                _logInfo($"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}");
+                return;
+            }
 
-                if (pktType == PacketType.HelloHandshake)
+            if (pktType == PacketType.SaveTransferBegin)
+            {
+                var meta = new SaveBundleMetadata
                 {
-                    PartnerName = localReader.GetString();
-                    PartnerGameVersion = localReader.GetString();
-                    int proto = localReader.GetInt();
-                    _logInfo($"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}");
-                    return;
-                }
+                    CheckpointId = _recvReader.GetInt(),
+                    ProfileGuid = _recvReader.GetUInt(),
+                    NextActorGuid = _recvReader.GetUInt(),
+                    RunSeed = _recvReader.GetInt(),
+                    HostGameMode = _recvReader.GetString(),
+                    Reason = _recvReader.GetString(),
+                    ContentHashHex = _recvReader.GetString(),
+                    FileCount = _recvReader.GetInt()
+                };
+                int totalChunks = _recvReader.GetInt();
+                IncomingSaveAssembler.BeginCheckpoint(meta, totalChunks);
+                return;
+            }
 
-                if (pktType == PacketType.SaveTransferBegin)
-                {
-                    var meta = new SaveBundleMetadata
-                    {
-                        CheckpointId = localReader.GetInt(),
-                        ProfileGuid = localReader.GetUInt(),
-                        NextActorGuid = localReader.GetUInt(),
-                        RunSeed = localReader.GetInt(),
-                        HostGameMode = localReader.GetString(),
-                        Reason = localReader.GetString(),
-                        ContentHashHex = localReader.GetString(),
-                        FileCount = localReader.GetInt()
-                    };
-                    int totalChunks = localReader.GetInt();
-                    IncomingSaveAssembler.BeginCheckpoint(meta, totalChunks);
-                    return;
-                }
+            if (pktType == PacketType.SaveTransferChunk)
+            {
+                int cp = _recvReader.GetInt();
+                int idx = _recvReader.GetInt();
+                int total = _recvReader.GetInt();
+                byte[] chunk = _recvReader.GetBytesWithLength();
+                IncomingSaveAssembler.PushChunk(cp, idx, total, chunk);
+                return;
+            }
 
-                if (pktType == PacketType.SaveTransferChunk)
-                {
-                    int cp = localReader.GetInt();
-                    int idx = localReader.GetInt();
-                    int total = localReader.GetInt();
-                    byte[] chunk = localReader.GetBytesWithLength();
-                    IncomingSaveAssembler.PushChunk(cp, idx, total, chunk);
-                    return;
-                }
-
-                PacketReceived?.Invoke(pktType, localReader);
-            });
+            PacketReceived?.Invoke(pktType, _recvReader);
         }
 
         public void OnNetworkError(IPEndPoint endPoint, SocketError socketError)
         {
-            _mainThreadQueue.Enqueue(() => _logWarn($"[Net] Ошибка сокета ({endPoint}): {socketError}"));
+            _mainThreadQueue.Enqueue(new IncomingEvent(() => _logWarn($"[Net] Ошибка сокета ({endPoint}): {socketError}")));
         }
 
         public void OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
@@ -404,7 +464,7 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnNetworkLatencyUpdate(NetPeer peer, int latency)
         {
-            _mainThreadQueue.Enqueue(() => PartnerPingMs = latency);
+            _partnerPingMs = latency;
         }
 
         public void Dispose()

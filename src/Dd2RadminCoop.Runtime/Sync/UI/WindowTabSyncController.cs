@@ -150,6 +150,12 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             _pendingSendAckAfterExec = false;
         }
 
+        public void DisposeResources()
+        {
+            if (_dimTex != null) { UnityEngine.Object.Destroy(_dimTex); _dimTex = null; }
+            if (_boxTex != null) { UnityEngine.Object.Destroy(_boxTex); _boxTex = null; }
+        }
+
         public void Tick()
         {
             if (!_net.IsPartnerConnected)

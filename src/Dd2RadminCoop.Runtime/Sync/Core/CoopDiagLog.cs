@@ -20,53 +20,98 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static string _roleTag = "OFFLINE";
         private static string _logPath = string.Empty;
         private static int _pid;
+        private static int _generation;
+        private static volatile bool _enabled;
 
+        public static bool IsEnabled => _enabled;
         public static string LogFilePath => _logPath;
 
-        public static void Initialize(int generation, string roleTag)
+        public static void Initialize(int generation, string roleTag, bool enabled)
         {
             lock (SyncLock)
             {
-                try
-                {
-                    _pid = Process.GetCurrentProcess().Id;
-                    _roleTag = string.IsNullOrWhiteSpace(roleTag) ? "OFFLINE" : roleTag;
+                _generation = generation;
+                _pid = Process.GetCurrentProcess().Id;
+                _roleTag = string.IsNullOrWhiteSpace(roleTag) ? "OFFLINE" : roleTag;
+                _enabled = enabled;
 
-                    if (_writer == null)
+                if (_enabled)
+                {
+                    EnsureWriterLocked();
+                    WriteLocked("BOOT", $"=== GEN #{_generation} pid={_pid} role={_roleTag} runInBg={Application.runInBackground} timeScale={Time.timeScale:F2} screen={Screen.width}x{Screen.height} ===");
+                }
+            }
+        }
+
+        public static void SetEnabled(bool enabled)
+        {
+            if (_enabled == enabled) return;
+            lock (SyncLock)
+            {
+                _enabled = enabled;
+                if (_enabled)
+                {
+                    EnsureWriterLocked();
+                    WriteLocked("BOOT", $"=== Diag log enabled (GEN #{_generation} pid={_pid} role={_roleTag}) ===");
+                }
+                else if (_writer != null)
+                {
+                    try
                     {
-                        string dir = Path.Combine(Paths.BepInExRootPath, "coop_logs");
-                        Directory.CreateDirectory(dir);
-                        _logPath = Path.Combine(dir, $"coop_pid{_pid}.log");
-
-                        var fs = new FileStream(_logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
-                        _writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
+                        WriteLocked("BOOT", "=== Diag log disabled ===");
+                        _writer.Flush();
+                        _writer.Dispose();
                     }
+                    catch
+                    {
+                    }
+                    finally
+                    {
+                        _writer = null;
+                    }
+                }
+            }
+        }
 
-                    WriteLocked("BOOT", $"=== GEN #{generation} pid={_pid} role={_roleTag} runInBg={Application.runInBackground} timeScale={Time.timeScale:F2} screen={Screen.width}x{Screen.height} ===");
-                }
-                catch
-                {
-                }
+        private static void EnsureWriterLocked()
+        {
+            if (_writer != null) return;
+            try
+            {
+                string dir = Path.Combine(Paths.BepInExRootPath, "coop_logs");
+                Directory.CreateDirectory(dir);
+                _logPath = Path.Combine(dir, $"coop_pid{_pid}.log");
+
+                var fs = new FileStream(_logPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                _writer = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
+            }
+            catch
+            {
             }
         }
 
         public static void SetRole(string roleTag)
         {
+            string next = string.IsNullOrWhiteSpace(roleTag) ? "OFFLINE" : roleTag;
             lock (SyncLock)
             {
-                string next = string.IsNullOrWhiteSpace(roleTag) ? "OFFLINE" : roleTag;
                 if (!string.Equals(_roleTag, next, StringComparison.Ordinal))
                 {
                     _roleTag = next;
-                    WriteLocked("ROLE", $"Role changed -> {_roleTag}");
+                    if (_enabled)
+                    {
+                        WriteLocked("ROLE", $"Role changed -> {_roleTag}");
+                    }
                 }
             }
         }
 
         public static void Write(string tag, string message)
         {
+            if (!_enabled) return;
             lock (SyncLock)
             {
+                if (!_enabled) return;
                 WriteLocked(tag, message);
             }
         }
@@ -93,6 +138,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public static string BuildRngSummary()
         {
+            if (!_enabled) return string.Empty;
             try
             {
                 JObject rng = SoftJsonResyncService.CaptureRandomContainersJson();
@@ -115,6 +161,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public static string BuildActorsSummary(IReadOnlyList<ActorInstance> actors)
         {
+            if (!_enabled) return string.Empty;
             if (actors == null || actors.Count == 0) return "[]";
             var sb = new StringBuilder(256);
             sb.Append('[');
@@ -136,6 +183,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         public static void LogIncomingPatchDiff(string contextTag, JObject hostRoot, Dictionary<uint, ActorInstance> localActorsByGuid, JObject localInvJson, JObject localRngJson)
         {
+            if (!_enabled) return;
             try
             {
                 var diffs = new List<string>();

@@ -1,12 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Text;
 using Assets.Code.Actor;
 using Assets.Code.Combat;
 using Assets.Code.Game;
 using Assets.Code.Item;
 using Assets.Code.Math;
+using Assets.Code.Roster;
 using Assets.Code.Run;
 using Assets.Code.UI;
 using Assets.Code.UI.Items;
@@ -26,6 +28,50 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 {
     public sealed class SoftJsonResyncService
     {
+        private static readonly AccessTools.FieldRef<GameTypeMgr, RosterManager> RosterMgrRef =
+            AccessTools.FieldRefAccess<GameTypeMgr, RosterManager>("m_RosterManager");
+
+        private static readonly AccessTools.FieldRef<GameTypeMgr, ItemInventory> PlayerInvRef =
+            AccessTools.FieldRefAccess<GameTypeMgr, ItemInventory>("m_PlayerInventory");
+
+        private static readonly AccessTools.FieldRef<GameTypeMgr, Assets.Code.Game.StageCoach.StageCoach> StageCoachRef =
+            AccessTools.FieldRefAccess<GameTypeMgr, Assets.Code.Game.StageCoach.StageCoach>("m_StageCoach");
+
+        private static readonly AccessTools.FieldRef<GameTypeMgr, RunValues> RunValuesRef =
+            AccessTools.FieldRefAccess<GameTypeMgr, RunValues>("m_RunValues");
+
+        private static readonly AccessTools.FieldRef<CombatBhv, Battle> CombatBattleRef =
+            AccessTools.FieldRefAccess<CombatBhv, Battle>("m_Battle");
+
+        private static readonly AccessTools.FieldRef<Battle, BattleTeams> BattleTeamsRef =
+            AccessTools.FieldRefAccess<Battle, BattleTeams>("m_BattleTeams");
+
+        private static readonly PropertyInfo SavedRcProp = AccessTools.Property(typeof(RandomContainer), "s_Saved");
+        private static readonly FieldInfo SavedRcField = AccessTools.Field(typeof(RandomContainer), "s_SavedInstance");
+        private static readonly PropertyInfo UnsavedRcProp = AccessTools.Property(typeof(RandomContainer), "s_Unsaved");
+        private static readonly FieldInfo UnsavedRcField = AccessTools.Field(typeof(RandomContainer), "s_UnsavedInstance");
+        private static readonly MethodInfo SaveCurrentStateMethod = AccessTools.Method(typeof(RandomContainer), "SaveCurrentState");
+        private static readonly FieldInfo CurrentStateContainerField = AccessTools.Field(typeof(RandomContainer), "m_currentStateIdentifierContainer");
+
+        private static readonly string[] UnityStateFieldNames = { "s0", "s1", "s2", "s3" };
+        private static readonly FieldInfo[] UnityStateFields =
+        {
+            AccessTools.Field(typeof(UnityEngine.Random.State), "s0"),
+            AccessTools.Field(typeof(UnityEngine.Random.State), "s1"),
+            AccessTools.Field(typeof(UnityEngine.Random.State), "s2"),
+            AccessTools.Field(typeof(UnityEngine.Random.State), "s3")
+        };
+
+        private static readonly string[] TrackedRunValueKeys = { "gold", "relics", "baubles", "mastery", "torch" };
+        private static readonly PropertyInfo ItemIdProp = AccessTools.Property(typeof(ItemInstance), "ItemId");
+        private static readonly FieldInfo ItemIdField = AccessTools.Field(typeof(ItemInstance), "m_ItemId");
+        private static readonly PropertyInfo ItemQtyProp = AccessTools.Property(typeof(ItemInstance), "Quantity");
+
+        private static readonly MethodInfo InvUiPopulateSlotsMethod = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
+        private static readonly MethodInfo CharSheetPopulateMethod = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
+        private static readonly MethodInfo StageCoachRefreshMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
+        private static readonly MethodInfo CurrencyRefreshMethod = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
+
         private readonly CoopNetworkTransport _net;
         private readonly ManualLogSource _log;
         private readonly Dictionary<string, string> _localDigests = new Dictionary<string, string>();
@@ -52,7 +98,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             try
             {
                 var gt = Singleton<GameTypeMgr>.Instance;
-                var roster = gt != null ? Traverse.Create(gt).Field("m_RosterManager").GetValue<Assets.Code.Roster.RosterManager>() : null;
+                var roster = gt != null ? RosterMgrRef(gt) : null;
                 if (roster != null)
                 {
                     return roster.GetPartyActors() ?? Array.Empty<ActorInstance>();
@@ -106,7 +152,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 try
                 {
                     var gt = Singleton<GameTypeMgr>.Instance;
-                    var inv = gt != null ? Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>() : null;
+                    var inv = gt != null ? PlayerInvRef(gt) : null;
                     if (inv != null)
                     {
                         sb.Append("|bag=");
@@ -134,7 +180,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 w.Put(myHash);
             });
 
-            CoopDiagLog.Write("DIGEST_OUT", $"ctx={contextTag} hash={myHash} {CoopDiagLog.BuildRngSummary()} party={CoopDiagLog.BuildActorsSummary(GetPartyActors())}");
+            if (CoopDiagLog.IsEnabled)
+            {
+                CoopDiagLog.Write("DIGEST_OUT", $"ctx={contextTag} hash={myHash} {CoopDiagLog.BuildRngSummary()} party={CoopDiagLog.BuildActorsSummary(GetPartyActors())}");
+            }
             EvaluateContext(contextTag);
         }
 
@@ -194,14 +243,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
-                    var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
+                    var inv = PlayerInvRef(gt);
                     if (inv != null)
                     {
                         JToken invJson = inv.SaveToJson();
                         if (invJson != null) root["playerInventory"] = invJson;
                     }
 
-                    var coach = Traverse.Create(gt).Field("m_StageCoach").GetValue<Assets.Code.Game.StageCoach.StageCoach>();
+                    var coach = StageCoachRef(gt);
                     if (coach != null)
                     {
                         JToken coachJson = coach.SaveToJson();
@@ -210,11 +259,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                     if (includeRngAndRunValues)
                     {
-                        var runValues = Traverse.Create(gt).Field("m_RunValues").GetValue<RunValues>();
+                        var runValues = RunValuesRef(gt);
                         if (runValues != null)
                         {
                             var valuesObj = new JObject();
-                            foreach (string key in new[] { "gold", "relics", "baubles", "mastery", "torch" })
+                            foreach (string key in TrackedRunValueKeys)
                             {
                                 try
                                 {
@@ -255,7 +304,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _net.SendReliable(PacketType.SoftJsonStatePatch, pkt.Write);
                 _lastSoftPatchTime = UnityEngine.Time.unscaledTime;
                 _log.LogInfo($"[SoftResync] Отправлен мягкий JSON-патч состояния '{reasonTag}' ({compressed.Length} байт, без выхода в меню).");
-                CoopDiagLog.Write("PATCH_OUT", $"ctx={reasonTag} bytes={compressed.Length} postHash={postHash} isPeerGear={!includeRngAndRunValues} {CoopDiagLog.BuildRngSummary()}");
+                if (CoopDiagLog.IsEnabled)
+                {
+                    CoopDiagLog.Write("PATCH_OUT", $"ctx={reasonTag} bytes={compressed.Length} postHash={postHash} isPeerGear={!includeRngAndRunValues} {CoopDiagLog.BuildRngSummary()}");
+                }
             }
             catch (Exception ex)
             {
@@ -295,17 +347,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (a != null) actorsByGuid[a.ActorGuid] = a;
                 }
 
-                // Log field-by-field diff BEFORE mutating local actors/inventory/RNG
-                try
+                // Log field-by-field diff BEFORE mutating local actors/inventory/RNG (only when DeveloperMode diag is enabled!)
+                if (CoopDiagLog.IsEnabled)
                 {
-                    var gtPre = Singleton<GameTypeMgr>.Instance;
-                    var invPre = gtPre != null ? Traverse.Create(gtPre).Field("m_PlayerInventory").GetValue<ItemInventory>() : null;
-                    JObject localInvJson = invPre != null ? invPre.SaveToJson() as JObject : null;
-                    JObject localRngJson = CaptureRandomContainersJson();
-                    CoopDiagLog.LogIncomingPatchDiff(packet.ContextTag, root, actorsByGuid, localInvJson, localRngJson);
-                }
-                catch
-                {
+                    try
+                    {
+                        var gtPre = Singleton<GameTypeMgr>.Instance;
+                        var invPre = gtPre != null ? PlayerInvRef(gtPre) : null;
+                        JObject localInvJson = invPre != null ? invPre.SaveToJson() as JObject : null;
+                        JObject localRngJson = CaptureRandomContainersJson();
+                        CoopDiagLog.LogIncomingPatchDiff(packet.ContextTag, root, actorsByGuid, localInvJson, localRngJson);
+                    }
+                    catch
+                    {
+                    }
                 }
 
                 if (root["actors"] is JArray actorsArr)
@@ -327,7 +382,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     if (root["playerInventory"] is JObject invObj)
                     {
-                        var inv = Traverse.Create(gt).Field("m_PlayerInventory").GetValue<ItemInventory>();
+                        var inv = PlayerInvRef(gt);
                         if (inv != null)
                         {
                             inv.LoadFromJson(invObj);
@@ -337,13 +392,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                     if (root["stageCoach"] is JObject coachObj)
                     {
-                        var coach = Traverse.Create(gt).Field("m_StageCoach").GetValue<Assets.Code.Game.StageCoach.StageCoach>();
+                        var coach = StageCoachRef(gt);
                         coach?.LoadFromJson(coachObj);
                     }
 
                     if (!isPeerGearPatch && root["runValues"] is JObject rvObj)
                     {
-                        var runValues = Traverse.Create(gt).Field("m_RunValues").GetValue<RunValues>();
+                        var runValues = RunValuesRef(gt);
                         if (runValues != null)
                         {
                             foreach (var prop in rvObj.Properties())
@@ -441,7 +496,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                if (updatedInv != null)
+                if (updatedInv != null && CoopDiagLog.IsEnabled)
                 {
                     var slots = new List<string>();
                     if (updatedInv.SaveToJson() is JObject ij && ij["m_items"] is JArray arr)
@@ -458,43 +513,39 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     CoopDiagLog.Write("INV_REFRESH", $"containers={invContainers} errs={invErrors} firstErr='{firstErr}' slots=[{string.Join(", ", slots)}]");
                 }
 
-                var populateSlots = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
-                if (populateSlots != null)
+                if (InvUiPopulateSlotsMethod != null)
                 {
                     foreach (var invUi in UnityEngine.Object.FindObjectsOfType<InventoryUiBhv>())
                     {
                         if (invUi == null || !invUi.isActiveAndEnabled) continue;
-                        try { populateSlots.Invoke(invUi, null); } catch { }
+                        try { InvUiPopulateSlotsMethod.Invoke(invUi, null); } catch { }
                     }
                 }
 
-                var populateSheet = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
-                if (populateSheet != null)
+                if (CharSheetPopulateMethod != null)
                 {
                     foreach (var sheet in UnityEngine.Object.FindObjectsOfType<CharacterSheetUiBhv>())
                     {
                         if (sheet == null || !sheet.isActiveAndEnabled) continue;
-                        try { populateSheet.Invoke(sheet, null); } catch { }
+                        try { CharSheetPopulateMethod.Invoke(sheet, null); } catch { }
                     }
                 }
 
-                var refreshCoachUi = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
-                if (refreshCoachUi != null)
+                if (StageCoachRefreshMethod != null)
                 {
                     foreach (var scUi in UnityEngine.Object.FindObjectsOfType<StageCoachConfigUiBhv>())
                     {
                         if (scUi == null || !scUi.isActiveAndEnabled) continue;
-                        try { refreshCoachUi.Invoke(scUi, null); } catch { }
+                        try { StageCoachRefreshMethod.Invoke(scUi, null); } catch { }
                     }
                 }
 
-                var refreshCurrency = AccessTools.Method(typeof(CurrencyContainerBhv), "Refresh");
-                if (refreshCurrency != null)
+                if (CurrencyRefreshMethod != null)
                 {
                     foreach (var cur in UnityEngine.Object.FindObjectsOfType<CurrencyContainerBhv>())
                     {
                         if (cur == null || !cur.isActiveAndEnabled) continue;
-                        try { refreshCurrency.Invoke(cur, null); } catch { }
+                        try { CurrencyRefreshMethod.Invoke(cur, null); } catch { }
                     }
                 }
             }
@@ -540,8 +591,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 if (CombatBhv.HasInstance(false) && CombatBhv.Instance != null)
                 {
-                    var battle = Traverse.Create(CombatBhv.Instance).Field("m_Battle").GetValue<Battle>();
-                    var teams = battle != null ? Traverse.Create(battle).Field("m_BattleTeams").GetValue<BattleTeams>() : null;
+                    var battle = CombatBattleRef(CombatBhv.Instance);
+                    var teams = battle != null ? BattleTeamsRef(battle) : null;
                     if (teams != null)
                     {
                         for (int ti = 0; ti < 2; ti++)
@@ -565,14 +616,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private static RandomContainer GetSavedRandomContainer()
         {
-            return Traverse.Create(typeof(RandomContainer)).Property("s_Saved").GetValue<RandomContainer>()
-                   ?? Traverse.Create(typeof(RandomContainer)).Field("s_SavedInstance").GetValue<RandomContainer>();
+            if (SavedRcProp != null) return SavedRcProp.GetValue(null) as RandomContainer;
+            if (SavedRcField != null) return SavedRcField.GetValue(null) as RandomContainer;
+            return null;
         }
 
         private static RandomContainer GetUnsavedRandomContainer()
         {
-            return Traverse.Create(typeof(RandomContainer)).Property("s_Unsaved").GetValue<RandomContainer>()
-                   ?? Traverse.Create(typeof(RandomContainer)).Field("s_UnsavedInstance").GetValue<RandomContainer>();
+            if (UnsavedRcProp != null) return UnsavedRcProp.GetValue(null) as RandomContainer;
+            if (UnsavedRcField != null) return UnsavedRcField.GetValue(null) as RandomContainer;
+            return null;
         }
 
         public static JObject CaptureRandomContainersJson()
@@ -580,11 +633,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             var result = new JObject();
             try
             {
-                var saveCurrent = AccessTools.Method(typeof(RandomContainer), "SaveCurrentState");
                 RandomContainer savedInst = GetSavedRandomContainer();
                 if (savedInst != null)
                 {
-                    saveCurrent?.Invoke(savedInst, null);
+                    SaveCurrentStateMethod?.Invoke(savedInst, null);
                     JToken savedToken = JsonSerializationUtils.PerFieldToJson(savedInst);
                     if (savedToken != null) result["saved"] = savedToken;
                 }
@@ -592,7 +644,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 RandomContainer unsavedInst = GetUnsavedRandomContainer();
                 if (unsavedInst != null)
                 {
-                    saveCurrent?.Invoke(unsavedInst, null);
+                    SaveCurrentStateMethod?.Invoke(unsavedInst, null);
                     JToken unsavedToken = JsonSerializationUtils.PerFieldToJson(unsavedInst);
                     if (unsavedToken != null) result["unsaved"] = unsavedToken;
                 }
@@ -600,10 +652,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 // Serialize raw UnityEngine.Random.State (s0..s3) bit-exactly without needing JSONSerializeModule
                 object boxedState = UnityEngine.Random.state;
                 var stateObj = new JObject();
-                foreach (string fn in new[] { "s0", "s1", "s2", "s3" })
+                for (int i = 0; i < UnityStateFields.Length; i++)
                 {
-                    var fi = AccessTools.Field(typeof(UnityEngine.Random.State), fn);
-                    if (fi != null) stateObj[fn] = (int)fi.GetValue(boxedState);
+                    var fi = UnityStateFields[i];
+                    if (fi != null) stateObj[UnityStateFieldNames[i]] = (int)fi.GetValue(boxedState);
                 }
                 if (stateObj.Count == 4) result["unityState"] = stateObj;
             }
@@ -618,28 +670,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (rngBundle == null) return;
             try
             {
-                var curContainerField = AccessTools.Field(typeof(RandomContainer), "m_currentStateIdentifierContainer");
-
                 RandomContainer savedInst = GetSavedRandomContainer();
                 if (rngBundle["saved"] is JObject savedObj && savedInst != null)
                 {
                     JsonSerializationUtils.PerFieldApplyTo(savedInst, savedObj);
-                    curContainerField?.SetValue(savedInst, null);
+                    CurrentStateContainerField?.SetValue(savedInst, null);
                 }
 
                 RandomContainer unsavedInst = GetUnsavedRandomContainer();
                 if (rngBundle["unsaved"] is JObject unsavedObj && unsavedInst != null)
                 {
                     JsonSerializationUtils.PerFieldApplyTo(unsavedInst, unsavedObj);
-                    curContainerField?.SetValue(unsavedInst, null);
+                    CurrentStateContainerField?.SetValue(unsavedInst, null);
                 }
 
                 if (rngBundle["unityState"] is JObject stateObj && stateObj.Count == 4)
                 {
                     object boxedState = UnityEngine.Random.state;
-                    foreach (string fn in new[] { "s0", "s1", "s2", "s3" })
+                    for (int i = 0; i < UnityStateFields.Length; i++)
                     {
-                        var fi = AccessTools.Field(typeof(UnityEngine.Random.State), fn);
+                        var fi = UnityStateFields[i];
+                        string fn = UnityStateFieldNames[i];
                         if (fi != null && stateObj[fn] != null)
                         {
                             fi.SetValue(boxedState, stateObj.Value<int>(fn));
@@ -659,10 +710,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             foreach (var item in inv.GetItems())
             {
                 if (item == null) continue;
-                string id = Traverse.Create(item).Property("ItemId").GetValue<string>()
-                            ?? Traverse.Create(item).Field("m_ItemId").GetValue<string>()
+                string id = (ItemIdProp?.GetValue(item) as string)
+                            ?? (ItemIdField?.GetValue(item) as string)
                             ?? item.ToString();
-                int qty = Traverse.Create(item).Property("Quantity").GetValue<int>();
+                int qty = ItemQtyProp != null ? (int)ItemQtyProp.GetValue(item) : 0;
                 sb.Append(';').Append(id).Append('x').Append(qty);
             }
         }

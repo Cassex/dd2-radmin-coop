@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -6,14 +7,32 @@ namespace Dd2RadminCoop.Plugin.UI
 {
     public static class CoopInput
     {
+        private static readonly Dictionary<KeyCode, Key> KeyMapCache = new Dictionary<KeyCode, Key>(16);
+
+        private static Key ResolveInputSystemKey(KeyCode keyCode)
+        {
+            if (KeyMapCache.TryGetValue(keyCode, out Key cached))
+            {
+                return cached;
+            }
+
+            Key resolved = Enum.TryParse(keyCode.ToString(), ignoreCase: true, out Key parsed) ? parsed : Key.None;
+            KeyMapCache[keyCode] = resolved;
+            return resolved;
+        }
+
         public static bool WasKeyPressedThisFrame(KeyCode keyCode)
         {
             try
             {
                 var kb = Keyboard.current;
-                if (kb != null && Enum.TryParse(keyCode.ToString(), ignoreCase: true, out Key key) && key != Key.None)
+                if (kb != null)
                 {
-                    return kb[key].wasPressedThisFrame;
+                    Key key = ResolveInputSystemKey(keyCode);
+                    if (key != Key.None)
+                    {
+                        return kb[key].wasPressedThisFrame;
+                    }
                 }
             }
             catch

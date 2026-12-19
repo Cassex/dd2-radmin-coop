@@ -42,12 +42,28 @@ namespace Dd2RadminCoop.Plugin.UI
 
         private GUIStyle _hudBoxStyle;
         private GUIStyle _hudLabelStyle;
+        private GUIStyle _hudSmallLabelStyle;
         private GUIStyle _windowStyle;
         private GUIStyle _toastStyle;
         private GUIStyle _headerStyle;
         private Texture2D _darkBgTex;
         private bool _loggedUpdate;
         private bool _loggedGui;
+
+        // Cached HUD lines rebuilt at <= 4 Hz so DrawHudCorner() uses zero GUILayout & zero per-frame allocations
+        private float _nextHudRefreshAt;
+        private TransportRole _hudCachedRole = (TransportRole)255;
+        private bool _hudCachedConnected;
+        private GameModeType _hudCachedMode;
+        private string _hudLineTitle = string.Empty;
+        private string _hudLineStatus = string.Empty;
+        private string _hudLineMode = string.Empty;
+        private string _hudLineContext = string.Empty;
+        private bool _hudShowDriverBtn;
+        private string _hudLinePartnerReady = string.Empty;
+        private string _hudGuestReadyBtnLabel = string.Empty;
+        private bool _hudShowAfkLine;
+        private bool _hudShowSyncButtons;
 
         public CoopUiController(Dd2RadminCoopRuntime runtime)
         {
@@ -119,9 +135,9 @@ namespace Dd2RadminCoop.Plugin.UI
                     CorePlugin.RoadSync.RequestToggleDriver();
                 }
 
-                if (Time.unscaledTime >= _nextIpRefresh)
+                if (_menuOpen && _selectedTab == 0 && Time.unscaledTime >= _nextIpRefresh)
                 {
-                    _nextIpRefresh = Time.unscaledTime + 4f;
+                    _nextIpRefresh = Time.unscaledTime + 5f;
                     RefreshDetectedRadminIp();
                 }
 
@@ -174,6 +190,15 @@ namespace Dd2RadminCoop.Plugin.UI
                 wordWrap = true
             };
             _hudLabelStyle.normal.textColor = Color.white;
+
+            _hudSmallLabelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                richText = true,
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+            _hudSmallLabelStyle.normal.textColor = Color.white;
 
             _windowStyle = new GUIStyle(GUI.skin.window)
             {
@@ -245,18 +270,24 @@ namespace Dd2RadminCoop.Plugin.UI
             }
         }
 
-        private void DrawHudCorner()
+        private void RefreshHudCacheIfNeeded()
         {
             var net = CorePlugin.Net;
-            var rules = CorePlugin.Rules;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            float now = Time.unscaledTime;
 
-            float w = 340f;
-            float x = Screen.width - w - 14f;
-            float y = 12f;
+            bool stateChanged = net.Role != _hudCachedRole
+                || net.IsPartnerConnected != _hudCachedConnected
+                || mode != _hudCachedMode;
 
-            GUILayout.BeginArea(new Rect(x, y, w, 275f));
-            GUILayout.BeginVertical(_hudBoxStyle);
+            if (!stateChanged && now < _nextHudRefreshAt) return;
+
+            _nextHudRefreshAt = now + 0.25f;
+            _hudCachedRole = net.Role;
+            _hudCachedConnected = net.IsPartnerConnected;
+            _hudCachedMode = mode;
+
+            var rules = CorePlugin.Rules;
 
             string roleText = net.Role switch
             {
@@ -267,89 +298,185 @@ namespace Dd2RadminCoop.Plugin.UI
                 TransportRole.ConnectedGuest => $"<color=#6ec6f7>ГОСТЬ</color> | у {net.PartnerName} ({net.PartnerPingMs} мс)",
                 _ => $"<color=#bbbbbb>Оффлайн</color> ({CorePlugin.Settings.MenuHotkey.Value} — кооп-меню)"
             };
-            GUILayout.Label($"<b>DD2 Radmin Co-op</b> — {roleText}", _hudLabelStyle);
+            _hudLineTitle = $"<b>DD2 Radmin Co-op</b> — {roleText}";
 
-            if (!string.IsNullOrEmpty(CorePlugin.Checkpoints.LastTransferStatus) && net.Role != TransportRole.Offline)
+            string transferStatus = CorePlugin.Checkpoints.LastTransferStatus;
+            _hudLineStatus = (!string.IsNullOrEmpty(transferStatus) && net.Role != TransportRole.Offline)
+                ? $"Статус: {transferStatus}"
+                : string.Empty;
+
+            _hudLineMode = string.Empty;
+            _hudLineContext = string.Empty;
+            _hudShowDriverBtn = false;
+            _hudLinePartnerReady = string.Empty;
+            _hudGuestReadyBtnLabel = string.Empty;
+            _hudShowAfkLine = false;
+            _hudShowSyncButtons = false;
+
+            if (!net.IsPartnerConnected) return;
+
+            string modeBadge = rules.FullSyncMode
+                ? "<color=#6ef78d>Полная синхр.</color>"
+                : "<color=#ffd166>Режим Хоста</color>";
+            _hudLineMode = $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>";
+
+            if (mode == GameModeType.HERO_SELECT)
             {
-                GUILayout.Label($"Статус: {CorePlugin.Checkpoints.LastTransferStatus}");
+                _hudLineContext = $"Слоты Гостя на Перекрёстке: <b>#{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}</b>";
+            }
+            else if (mode == GameModeType.DRIVING)
+            {
+                string driverName = rules.DriverPeerId == net.LocalPeerId ? "Вы за рулём" : $"Рулит: {net.PartnerName}";
+                _hudLineContext = $"Дилижанс: <b>{driverName}</b>";
+                _hudShowDriverBtn = true;
+            }
+            else if (mode == GameModeType.COMBAT || mode == GameModeType.HERO_STORY_INTRO)
+            {
+                string turnOwner = CorePlugin.CombatSync.GetCurrentTurnOwnerLabel();
+                if (!string.IsNullOrEmpty(turnOwner))
+                {
+                    _hudLineContext = $"Бой: <b>{turnOwner}</b>";
+                }
             }
 
-            if (net.IsPartnerConnected)
+            if (rules.ShouldShowReadyBarrier()
+                && (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK))
             {
-                string modeBadge = rules.FullSyncMode
-                    ? "<color=#6ef78d>Полная синхр.</color>"
-                    : "<color=#ffd166>Режим Хоста</color>";
-                GUILayout.Label($"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>");
+                bool myReady = net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
+                bool partnerReady = net.IsHost ? CorePlugin.Barrier.GuestReady : CorePlugin.Barrier.HostReady;
+                string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>готовится...</color>";
+                _hudLinePartnerReady = $"Напарник: {pMark}";
 
-                if (mode == GameModeType.HERO_SELECT)
+                if (net.IsGuest)
                 {
-                    string guestSlots = $"{rules.GuestHeroSlots[0] + 1} и {rules.GuestHeroSlots[1] + 1}";
-                    GUILayout.Label($"Слоты Гостя на Перекрёстке: <b>#{guestSlots}</b>");
+                    _hudGuestReadyBtnLabel = myReady ? "✓ ГОТОВ (нажмите для отмены)" : "► ПОДСКАЗАТЬ ХОСТУ «Я ГОТОВ»";
                 }
-                else if (mode == GameModeType.DRIVING)
+            }
+
+            _hudShowAfkLine = net.IsHost ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
+            _hudShowSyncButtons = true;
+        }
+
+        private void DrawHudCorner()
+        {
+            var ev = Event.current;
+            bool isRepaint = ev == null || ev.type == EventType.Repaint;
+            bool isMouse = ev != null && (ev.type == EventType.MouseDown || ev.type == EventType.MouseUp);
+
+            // Fixed-Rect HUD: skip Layout/Key/Move passes completely when no mouse click or repaint!
+            if (!isRepaint && !isMouse) return;
+
+            RefreshHudCacheIfNeeded();
+
+            const float w = 344f;
+            const float padX = 10f;
+            const float padY = 8f;
+            const float rowH = 21f;
+            const float btnH = 24f;
+            const float gap = 3f;
+
+            float contentW = w - padX * 2f;
+            float totalH = padY * 2f + rowH; // Title row
+            if (!string.IsNullOrEmpty(_hudLineStatus)) totalH += rowH + gap;
+            if (!string.IsNullOrEmpty(_hudLineMode)) totalH += rowH + gap;
+            if (!string.IsNullOrEmpty(_hudLineContext)) totalH += (_hudShowDriverBtn ? btnH : rowH) + gap;
+            if (!string.IsNullOrEmpty(_hudLinePartnerReady)) totalH += rowH + gap;
+            if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel)) totalH += btnH + gap;
+            if (_hudShowAfkLine) totalH += rowH + gap;
+            if (_hudShowSyncButtons) totalH += btnH + gap;
+
+            float x = Screen.width - w - 14f;
+            float y = 12f;
+
+            if (isRepaint)
+            {
+                GUI.Box(new Rect(x, y, w, totalH), GUIContent.none, _hudBoxStyle);
+            }
+
+            float curX = x + padX;
+            float curY = y + padY;
+
+            if (isRepaint)
+            {
+                GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineTitle, _hudSmallLabelStyle);
+            }
+            curY += rowH + gap;
+
+            if (!string.IsNullOrEmpty(_hudLineStatus))
+            {
+                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineStatus, _hudSmallLabelStyle);
+                curY += rowH + gap;
+            }
+
+            if (!string.IsNullOrEmpty(_hudLineMode))
+            {
+                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineMode, _hudSmallLabelStyle);
+                curY += rowH + gap;
+            }
+
+            if (!string.IsNullOrEmpty(_hudLineContext))
+            {
+                if (_hudShowDriverBtn)
                 {
-                    string driverName = rules.DriverPeerId == net.LocalPeerId ? "Вы за рулём" : $"Рулит: {net.PartnerName}";
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label($"Дилижанс: <b>{driverName}</b>");
-                    if (GUILayout.Button("Руль (F7)", GUILayout.Width(85f)))
+                    const float driverBtnW = 86f;
+                    if (isRepaint) GUI.Label(new Rect(curX, curY + 1f, contentW - driverBtnW - 6f, rowH), _hudLineContext, _hudSmallLabelStyle);
+                    if (GUI.Button(new Rect(curX + contentW - driverBtnW, curY, driverBtnW, btnH), "Руль (F7)"))
                     {
                         CorePlugin.RoadSync.RequestToggleDriver();
+                        _nextHudRefreshAt = 0f;
                     }
-                    GUILayout.EndHorizontal();
+                    curY += btnH + gap;
                 }
-                else if (mode == GameModeType.COMBAT || mode == GameModeType.HERO_STORY_INTRO)
+                else
                 {
-                    string turnOwner = CorePlugin.CombatSync.GetCurrentTurnOwnerLabel();
-                    if (!string.IsNullOrEmpty(turnOwner))
-                    {
-                        GUILayout.Label($"Бой: <b>{turnOwner}</b>");
-                    }
+                    if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineContext, _hudSmallLabelStyle);
+                    curY += rowH + gap;
                 }
-
-                // Ready indicator is hidden in FullSyncMode; optional hint only when FullSyncMode is OFF
-                if (rules.ShouldShowReadyBarrier()
-                    && (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK))
-                {
-                    bool myReady = net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
-                    bool partnerReady = net.IsHost ? CorePlugin.Barrier.GuestReady : CorePlugin.Barrier.HostReady;
-                    string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>готовится...</color>";
-                    GUILayout.Label($"Напарник: {pMark}");
-
-                    if (net.IsGuest)
-                    {
-                        string btnTitle = myReady ? "✓ ГОТОВ (нажмите для отмены)" : "► ПОДСКАЗАТЬ ХОСТУ «Я ГОТОВ»";
-                        if (GUILayout.Button(btnTitle))
-                        {
-                            CorePlugin.SetLocalBarrierReady(!myReady);
-                        }
-                    }
-                }
-
-                bool myAfk = net.IsHost ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
-                if (myAfk)
-                {
-                    GUILayout.Label("<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>");
-                }
-
-                GUILayout.BeginHorizontal();
-                if (GUILayout.Button("⟳ Синхронизация"))
-                {
-                    CorePlugin.TriggerForceSync(fullCheckpoint: false);
-                }
-                if (GUILayout.Button("⟳ Перезагрузка"))
-                {
-                    CorePlugin.TriggerForceSync(fullCheckpoint: true);
-                }
-                GUILayout.EndHorizontal();
             }
 
-            GUILayout.EndVertical();
-            GUILayout.EndArea();
+            if (!string.IsNullOrEmpty(_hudLinePartnerReady))
+            {
+                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLinePartnerReady, _hudSmallLabelStyle);
+                curY += rowH + gap;
+            }
+
+            if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel))
+            {
+                if (GUI.Button(new Rect(curX, curY, contentW, btnH), _hudGuestReadyBtnLabel))
+                {
+                    bool myReady = CorePlugin.Net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
+                    CorePlugin.SetLocalBarrierReady(!myReady);
+                    _nextHudRefreshAt = 0f;
+                }
+                curY += btnH + gap;
+            }
+
+            if (_hudShowAfkLine)
+            {
+                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), "<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>", _hudSmallLabelStyle);
+                curY += rowH + gap;
+            }
+
+            if (_hudShowSyncButtons)
+            {
+                float halfW = (contentW - 6f) * 0.5f;
+                if (GUI.Button(new Rect(curX, curY, halfW, btnH), "⟳ Синхронизация"))
+                {
+                    CorePlugin.TriggerForceSync(fullCheckpoint: false);
+                    _nextHudRefreshAt = 0f;
+                }
+                if (GUI.Button(new Rect(curX + halfW + 6f, curY, halfW, btnH), "⟳ Перезагрузка"))
+                {
+                    CorePlugin.TriggerForceSync(fullCheckpoint: true);
+                    _nextHudRefreshAt = 0f;
+                }
+            }
         }
 
         private void DrawToasts()
         {
             if (_toasts.Count == 0) return;
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
             float w = 390f;
             float x = Screen.width - w - 14f;
             float y = Screen.height - (_toasts.Count * 36f) - 18f;
@@ -573,10 +700,11 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             bool devMode = GUILayout.Toggle(CorePlugin.Settings.DeveloperMode.Value,
-                " Режим разработчика (открывает вкладку «3. Разработчик» в F8)");
+                " Режим разработчика (открывает вкладку «3. Разработчик» в F8 и подробный diag-лог)");
             if (devMode != CorePlugin.Settings.DeveloperMode.Value)
             {
                 CorePlugin.Settings.DeveloperMode.Value = devMode;
+                CoopDiagLog.SetEnabled(devMode);
                 if (!devMode && _selectedTab == 2)
                 {
                     _selectedTab = 1;

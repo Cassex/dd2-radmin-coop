@@ -73,6 +73,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private uint _lastAppliedCoachSeq;
         private bool _wasDriverLastTick = true;
 
+        private DrivingSimulationBhv _cachedDrivingSim;
+        private float _nextDrivingSimScanTime;
+        private StageCoachVehicleControlBhv _cachedVehicle;
+        private float _nextVehicleScanTime;
+
         private bool _applyingForkDecision;
         private bool _applyingPartyOrder;
         private bool _forcingRoadEvent;
@@ -112,15 +117,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private void InstallPatches(Harmony harmony)
         {
-            try
-            {
-                EventManager.AddListener<EventIntersectionCalculatedChoices>(OnIntersectionChoicesCalculated, false, 0);
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning($"[RoadSync] Не удалось подписаться на EventIntersectionCalculatedChoices: {ex.Message}");
-            }
-
             PatchIfFound(harmony, typeof(StageCoachVehicleControlBhv), "FixedUpdate",
                 prefix: nameof(VehicleFixedUpdatePrefix), postfix: nameof(VehicleFixedUpdatePostfix));
             PatchIfFound(harmony, typeof(StageCoachVehicleControlBhv), "get_IsPlayerInputEnabled",
@@ -271,6 +267,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 _targetCoachState = null;
                 _lastAppliedCoachSeq = 0;
+                _cachedVehicle = null;
+                _cachedDrivingSim = null;
                 return;
             }
 
@@ -280,14 +278,28 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 return;
             }
 
+            float now = Time.unscaledTime;
+
             // Disable autonomous banter/stress drift timer on Guest; Host is authoritative
-            var sim = UnityEngine.Object.FindObjectOfType<DrivingSimulationBhv>();
-            if (sim != null && _net.IsGuest)
+            if (_net.IsGuest)
             {
-                UpdateBanterRef(sim) = false;
+                if (_cachedDrivingSim == null && now >= _nextDrivingSimScanTime)
+                {
+                    _nextDrivingSimScanTime = now + 0.5f;
+                    _cachedDrivingSim = UnityEngine.Object.FindObjectOfType<DrivingSimulationBhv>();
+                }
+                if (_cachedDrivingSim != null)
+                {
+                    UpdateBanterRef(_cachedDrivingSim) = false;
+                }
             }
 
-            var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+            if (_cachedVehicle == null && now >= _nextVehicleScanTime)
+            {
+                _nextVehicleScanTime = now + 0.5f;
+                _cachedVehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+            }
+            var vehicle = _cachedVehicle;
             if (vehicle == null) return;
 
             bool amDriver = IsLocalPlayerDriver;
@@ -296,9 +308,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 OnDriverChangedLocally();
             }
 
-            if (amDriver && Time.unscaledTime >= _nextCoachSendTime)
+            if (amDriver && now >= _nextCoachSendTime)
             {
-                _nextCoachSendTime = Time.unscaledTime + 0.05f; // 20 Hz telemetry
+                _nextCoachSendTime = now + 0.05f; // 20 Hz telemetry
                 Rigidbody mainBody = MainBodyRef(vehicle);
                 Transform rootTr = mainBody != null ? mainBody.transform : vehicle.transform;
                 Vector3 p = rootTr.position;
@@ -436,11 +448,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 _wasDriverLastTick = true;
                 _targetCoachState = null;
             }
-        }
-
-        private void OnIntersectionChoicesCalculated(EventIntersectionCalculatedChoices evt)
-        {
-            // No voting popup in v1.2.0: both players can select road forks via background first-wins
         }
 
         public void HandleLocalForkOptionClicked(int optionIndex)

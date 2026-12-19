@@ -4,8 +4,10 @@ using Assets.Code.Map.Minimap;
 using Assets.Code.UI;
 using Assets.Code.UI.Canvases;
 using Assets.Code.UI.Controllers;
+using Assets.Code.UI.Managers;
 using Assets.Code.UI.Screens;
 using Assets.Code.UI.Widgets;
+using Assets.Code.Utils;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
@@ -22,9 +24,44 @@ namespace Dd2RadminCoop.Plugin.UI
     public sealed class PartnerCursorOverlay
     {
         private const float SendIntervalSeconds = 0.055f;
-        private const float ContextScanIntervalSeconds = 0.16f;
+        private const float ContextScanIntervalSeconds = 0.22f;
+        private const float MissingComponentRescanCooldown = 1.25f;
         private const float MovementDeadzone = 0.002f;
         private const float IdleFadeStartSeconds = 4.0f;
+
+        private struct CachedBhv<T> where T : MonoBehaviour
+        {
+            private T _instance;
+            private float _nextFindAllowedAt;
+
+            public T Get(float now)
+            {
+                if (_instance != null) return _instance;
+                if (now < _nextFindAllowedAt) return null;
+                _nextFindAllowedAt = now + MissingComponentRescanCooldown;
+                try
+                {
+                    _instance = UnityEngine.Object.FindObjectOfType<T>();
+                }
+                catch
+                {
+                    _instance = null;
+                }
+                return _instance;
+            }
+
+            public bool IsActive(float now)
+            {
+                T inst = Get(now);
+                return inst != null && inst.isActiveAndEnabled && inst.gameObject.activeInHierarchy;
+            }
+
+            public void Clear()
+            {
+                _instance = null;
+                _nextFindAllowedAt = 0f;
+            }
+        }
 
         private readonly CoopNetworkTransport _net;
         private readonly Func<bool> _isEnabledLocally;
@@ -51,6 +88,27 @@ namespace Dd2RadminCoop.Plugin.UI
         private float _remoteLastMovedAt;
         private float _remoteLastPacketAt;
 
+        // Cached display string so DrawOnGui() allocates 0 strings per frame
+        private string _cachedBadgePartnerName;
+        private UiContextIcon _cachedBadgeContext = (UiContextIcon)255;
+        private string _cachedDisplayText = string.Empty;
+        private float _cachedDisplayWidth = 82f;
+
+        // Cached scene UI component references (avoids 10+ FindObjectOfType calls every 160ms!)
+        private CachedBhv<PauseMenuUiControllerBhv> _pauseMenu;
+        private CachedBhv<AcademicViewUiBhv> _academicView;
+        private CachedBhv<MinimapMgrBhv> _minimap;
+        private CachedBhv<AltarClassSubScreenBhv> _altarClass;
+        private CachedBhv<AltarItemSubScreenBhv> _altarItems;
+        private CachedBhv<AltarGeneralSubScreenBhv> _altarGeneral;
+        private CachedBhv<AltarCosmeticSubScreenBhv> _altarCosmetic;
+        private CachedBhv<AltarMemorySubScreenBhv> _altarMemory;
+        private CachedBhv<InnUpgradeSkillsBhv> _innTrainer;
+        private CachedBhv<HospitalScreenBhv> _hospital;
+        private CachedBhv<InnStoreUiBhv> _innStore;
+        private CachedBhv<StoreUiBhv> _store;
+        private CachedBhv<SubScreenBiomeChoiceBhv> _biomeChoice;
+
         private Texture2D _hostArrowTex;
         private Texture2D _guestArrowTex;
         private Texture2D _badgeBgTex;
@@ -67,12 +125,43 @@ namespace Dd2RadminCoop.Plugin.UI
             _isCoopMenuOpen = isCoopMenuOpen;
         }
 
+        public void OnModeChanged()
+        {
+            ClearSceneCaches();
+            _nextContextScanTime = 0f;
+        }
+
         public void Reset()
         {
             _hasRemote = false;
             _lastRecvSeq = 0;
             _remoteContext = UiContextIcon.None;
             _remoteLocalOverlayOpen = false;
+            ClearSceneCaches();
+        }
+
+        public void DisposeResources()
+        {
+            if (_hostArrowTex != null) { UnityEngine.Object.Destroy(_hostArrowTex); _hostArrowTex = null; }
+            if (_guestArrowTex != null) { UnityEngine.Object.Destroy(_guestArrowTex); _guestArrowTex = null; }
+            if (_badgeBgTex != null) { UnityEngine.Object.Destroy(_badgeBgTex); _badgeBgTex = null; }
+        }
+
+        private void ClearSceneCaches()
+        {
+            _pauseMenu.Clear();
+            _academicView.Clear();
+            _minimap.Clear();
+            _altarClass.Clear();
+            _altarItems.Clear();
+            _altarGeneral.Clear();
+            _altarCosmetic.Clear();
+            _altarMemory.Clear();
+            _innTrainer.Clear();
+            _hospital.Clear();
+            _innStore.Clear();
+            _store.Clear();
+            _biomeChoice.Clear();
         }
 
         public void Tick(GameModeType mode)
@@ -161,6 +250,8 @@ namespace Dd2RadminCoop.Plugin.UI
             if (_isEnabledLocally != null && !_isEnabledLocally()) return;
             if (Time.unscaledTime - _remoteLastPacketAt > 12f) return;
 
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
+
             EnsureAssets();
 
             float idleSeconds = Time.unscaledTime - _remoteLastMovedAt;
@@ -181,22 +272,26 @@ namespace Dd2RadminCoop.Plugin.UI
             GUI.DrawTexture(new Rect(px, py, 24f, 24f), arrowTex);
 
             string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Напарник" : _net.PartnerName;
-            string tabLabel = FormatContextBadge(_remoteContext);
+            if (!string.Equals(_cachedBadgePartnerName, partnerName, StringComparison.Ordinal) || _cachedBadgeContext != _remoteContext)
+            {
+                _cachedBadgePartnerName = partnerName;
+                _cachedBadgeContext = _remoteContext;
+                string tabLabel = FormatContextBadge(_remoteContext);
+                _cachedDisplayText = string.IsNullOrEmpty(tabLabel)
+                    ? partnerName
+                    : $"{partnerName}  [{tabLabel}]";
+                _cachedDisplayWidth = Mathf.Max(82f, _cachedDisplayText.Length * 7.2f + 16f);
+            }
 
             float tagX = Mathf.Min(px + 20f, Screen.width - 170f);
             float tagY = Mathf.Min(py + 16f, Screen.height - 44f);
 
-            string displayText = string.IsNullOrEmpty(tabLabel)
-                ? partnerName
-                : $"{partnerName}  [{tabLabel}]";
-
-            float width = Mathf.Max(82f, displayText.Length * 7.2f + 16f);
             Color prevBg = GUI.backgroundColor;
             GUI.backgroundColor = _remotePeerId == SessionRules.HostPeerId
                 ? new Color(0.92f, 0.58f, 0.14f, baseAlpha)
                 : new Color(0.20f, 0.72f, 0.96f, baseAlpha);
 
-            GUI.Box(new Rect(tagX, tagY, width, 22f), displayText, _tabBadgeStyle);
+            GUI.Box(new Rect(tagX, tagY, _cachedDisplayWidth, 22f), _cachedDisplayText, _tabBadgeStyle);
 
             GUI.backgroundColor = prevBg;
             GUI.color = prevColor;
@@ -214,7 +309,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 return;
             }
 
-            if (IsActiveInScene<PauseMenuUiControllerBhv>())
+            float now = Time.unscaledTime;
+
+            if (_pauseMenu.IsActive(now))
             {
                 icon = UiContextIcon.PauseMenu;
                 isLocalOverlay = true;
@@ -223,7 +320,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             try
             {
-                var academic = UnityEngine.Object.FindObjectOfType<AcademicViewUiBhv>();
+                var academic = _academicView.Get(now);
                 if (academic != null && academic.IsActive)
                 {
                     icon = UiContextIcon.AcademicView;
@@ -237,73 +334,69 @@ namespace Dd2RadminCoop.Plugin.UI
 
             bool isDriving = mode == GameModeType.DRIVING;
 
-            try
+            // O(1) singleton check for CharacterSheet / Inventory / Stagecoach (zero scene scans!)
+            if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false))
             {
-                var minimap = UnityEngine.Object.FindObjectOfType<MinimapMgrBhv>();
-                if (minimap != null && minimap.IsShowing)
+                var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+                if (cui != null)
                 {
-                    icon = UiContextIcon.RoadMap;
-                    isLocalOverlay = isDriving;
-                    return;
+                    if (cui.IsCharacterSheetOpen)
+                    {
+                        icon = UiContextIcon.CharacterSheet;
+                        isLocalOverlay = isDriving;
+                        return;
+                    }
+                    if (cui.IsInventoryActive)
+                    {
+                        icon = UiContextIcon.Inventory;
+                        isLocalOverlay = isDriving;
+                        return;
+                    }
+                    if (cui.IsStageCoachSheetActive)
+                    {
+                        icon = UiContextIcon.Stagecoach;
+                        isLocalOverlay = isDriving;
+                        return;
+                    }
                 }
             }
-            catch
-            {
-            }
 
-            if (IsActiveInScene<CharacterSheetUiBhv>())
+            if (isDriving)
             {
-                icon = UiContextIcon.CharacterSheet;
-                isLocalOverlay = isDriving;
-                return;
-            }
-
-            if (IsActiveInScene<InventoryUiBhv>())
-            {
-                icon = UiContextIcon.Inventory;
-                isLocalOverlay = isDriving;
-                return;
-            }
-
-            if (IsActiveInScene<StageCoachConfigUiBhv>())
-            {
-                icon = UiContextIcon.Stagecoach;
-                isLocalOverlay = isDriving;
-                return;
+                try
+                {
+                    var minimap = _minimap.Get(now);
+                    if (minimap != null && minimap.IsShowing)
+                    {
+                        icon = UiContextIcon.RoadMap;
+                        isLocalOverlay = true;
+                        return;
+                    }
+                }
+                catch
+                {
+                }
             }
 
             if (mode == GameModeType.ALTAR_OF_HOPE)
             {
-                if (IsActiveInScene<AltarClassSubScreenBhv>()) { icon = UiContextIcon.AltarClass; return; }
-                if (IsActiveInScene<AltarItemSubScreenBhv>()) { icon = UiContextIcon.AltarItems; return; }
-                if (IsActiveInScene<AltarGeneralSubScreenBhv>()) { icon = UiContextIcon.AltarGeneral; return; }
-                if (IsActiveInScene<AltarCosmeticSubScreenBhv>()) { icon = UiContextIcon.AltarCosmetic; return; }
-                if (IsActiveInScene<AltarMemorySubScreenBhv>()) { icon = UiContextIcon.AltarMemory; return; }
+                if (_altarClass.IsActive(now)) { icon = UiContextIcon.AltarClass; return; }
+                if (_altarItems.IsActive(now)) { icon = UiContextIcon.AltarItems; return; }
+                if (_altarGeneral.IsActive(now)) { icon = UiContextIcon.AltarGeneral; return; }
+                if (_altarCosmetic.IsActive(now)) { icon = UiContextIcon.AltarCosmetic; return; }
+                if (_altarMemory.IsActive(now)) { icon = UiContextIcon.AltarMemory; return; }
             }
             else if (mode == GameModeType.INN || mode == GameModeType.EMBARK)
             {
-                if (IsActiveInScene<InnUpgradeSkillsBhv>()) { icon = UiContextIcon.InnTrainer; return; }
-                if (IsActiveInScene<HospitalScreenBhv>()) { icon = UiContextIcon.InnHospital; return; }
-                if (IsActiveInScene<InnStoreUiBhv>() || IsActiveInScene<StoreUiBhv>()) { icon = UiContextIcon.InnStore; return; }
-                if (IsActiveInScene<SubScreenBiomeChoiceBhv>()) { icon = UiContextIcon.InnBiomeMap; return; }
+                if (_innTrainer.IsActive(now)) { icon = UiContextIcon.InnTrainer; return; }
+                if (_hospital.IsActive(now)) { icon = UiContextIcon.InnHospital; return; }
+                if (_innStore.IsActive(now) || _store.IsActive(now)) { icon = UiContextIcon.InnStore; return; }
+                if (_biomeChoice.IsActive(now)) { icon = UiContextIcon.InnBiomeMap; return; }
             }
-            else
+            else if (isDriving)
             {
-                if (IsActiveInScene<HospitalScreenBhv>()) { icon = UiContextIcon.InnHospital; return; }
-                if (IsActiveInScene<StoreUiBhv>()) { icon = UiContextIcon.InnStore; return; }
-            }
-        }
-
-        private static bool IsActiveInScene<T>() where T : MonoBehaviour
-        {
-            try
-            {
-                var found = UnityEngine.Object.FindObjectOfType<T>();
-                return found != null && found.isActiveAndEnabled && found.gameObject.activeInHierarchy;
-            }
-            catch
-            {
-                return false;
+                if (_hospital.IsActive(now)) { icon = UiContextIcon.InnHospital; return; }
+                if (_store.IsActive(now)) { icon = UiContextIcon.InnStore; return; }
             }
         }
 

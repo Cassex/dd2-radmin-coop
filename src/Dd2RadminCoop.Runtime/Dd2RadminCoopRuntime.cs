@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.1";
+        public const string PluginVersion = "1.2.2";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -104,7 +104,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Settings = new PluginSettings(Config);
-            CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE");
+            CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE", Settings.DeveloperMode.Value);
             Rules = Settings.CreateInitialRules();
             Ownership = new HeroOwnershipRegistry();
             Arbiter = new FirstWinsArbiter();
@@ -258,6 +258,8 @@ namespace Dd2RadminCoop.Plugin
                 Discovery?.Dispose();
                 HarmonyInstance?.UnpatchSelf();
                 Ui?.DisposeResources();
+                CursorOverlay?.DisposeResources();
+                TabSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
                 Instance = null;
             }
@@ -429,6 +431,9 @@ namespace Dd2RadminCoop.Plugin
                 Discovery?.Dispose();
                 HarmonyInstance?.UnpatchSelf();
                 Ui?.DisposeResources();
+                CursorOverlay?.DisposeResources();
+                TabSync?.DisposeResources();
+                CoopDiagLog.CloseForReload();
             }
             catch
             {
@@ -557,13 +562,17 @@ namespace Dd2RadminCoop.Plugin
                 OnGameModeChanged(prev, mode);
             }
 
-            string stageLabel = FormatRussianStage(mode);
-            Discovery.Poll(Net.IsHost && !Net.IsPartnerConnected, Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
-
-            if (Net.IsHost && !Net.IsPartnerConnected && Time.unscaledTime >= _nextBeaconTime)
+            if (!Net.IsPartnerConnected)
             {
-                _nextBeaconTime = Time.unscaledTime + 1.5f;
-                Discovery.BroadcastHostBeacon(Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
+                string stageLabel = FormatRussianStage(mode);
+                bool waitingAsHost = Net.IsHost;
+                Discovery.Poll(waitingAsHost, Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
+
+                if (waitingAsHost && Time.unscaledTime >= _nextBeaconTime)
+                {
+                    _nextBeaconTime = Time.unscaledTime + 1.5f;
+                    Discovery.BroadcastHostBeacon(Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
+                }
             }
 
             if (Net.IsHost && Votes.ActiveVote != null)
@@ -669,6 +678,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             TabSync.OnModeChanged(next);
+            CursorOverlay.OnModeChanged();
             CampaignSync.OnModeChanged(next);
             InnSync.OnModeChanged(next);
 
