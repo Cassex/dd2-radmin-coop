@@ -210,7 +210,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void SessionRules_FullSyncMode_RoundTripAndPermissions()
         {
-            var fullSync = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = true, GuestHeroSlots = new[] { 1, 3 } };
+            var fullSync = new SessionRules { FullSyncMode = true, GuestHeroSlots = new[] { 1, 3 } };
             Assert.True(fullSync.ShouldSyncWindows());
             Assert.True(fullSync.ShouldSyncAltarWindows());
             Assert.True(fullSync.ShouldSyncInnAndCrossroadsWindows());
@@ -219,25 +219,21 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(fullSync.CanTriggerEmbark(SessionRules.GuestPeerId));
             Assert.True(fullSync.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
-            var fullSyncIndependentTabs = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = false };
-            Assert.True(fullSyncIndependentTabs.ShouldSyncAltarWindows());
-            Assert.False(fullSyncIndependentTabs.ShouldSyncInnAndCrossroadsWindows());
-
-            var hostMode = new SessionRules { FullSyncMode = false, SyncInnAndCrossroadsTabs = true };
-            Assert.False(hostMode.ShouldSyncWindows());
-            Assert.False(hostMode.ShouldSyncAltarWindows());
-            Assert.False(hostMode.ShouldSyncInnAndCrossroadsWindows());
-            Assert.True(hostMode.ShouldShowReadyBarrier());
-            Assert.True(hostMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
-            Assert.False(hostMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
-            Assert.False(hostMode.CanTriggerEmbark(SessionRules.GuestPeerId));
-            Assert.True(hostMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
+            var freeMode = new SessionRules { FullSyncMode = false };
+            Assert.False(freeMode.ShouldSyncWindows());
+            Assert.False(freeMode.ShouldSyncAltarWindows());
+            Assert.False(freeMode.ShouldSyncInnAndCrossroadsWindows());
+            Assert.False(freeMode.ShouldShowReadyBarrier());
+            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
+            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
+            Assert.True(freeMode.CanTriggerEmbark(SessionRules.GuestPeerId));
+            Assert.True(freeMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
             var writer = new LiteNetLib.Utils.NetDataWriter();
-            fullSyncIndependentTabs.Write(writer);
+            freeMode.Write(writer);
             var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
             var decoded = SessionRules.Read(reader);
-            Assert.True(decoded.FullSyncMode);
+            Assert.False(decoded.FullSyncMode);
             Assert.False(decoded.SyncInnAndCrossroadsTabs);
         }
 
@@ -358,9 +354,30 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV8_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
+        public void ProtocolV9_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
         {
-            Assert.Equal(8, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(9, ProtocolConstants.ProtocolVersion);
+
+            var barkSync = new RoadBarkSyncPacket
+            {
+                ActorGuid = 14,
+                BarkKey = "bark_route_man_at_arms_rough",
+                DisplayTypeName = "NEGATIVE",
+                SourceTypeName = "DRIVING",
+                SourceId = "route_rough",
+                VariantIndex = 3,
+                TextPatchOnly = true
+            };
+            var bw = new LiteNetLib.Utils.NetDataWriter();
+            barkSync.Write(bw);
+            var decodedBark = RoadBarkSyncPacket.Read(new LiteNetLib.Utils.NetDataReader(bw.CopyData()));
+            Assert.Equal(14u, decodedBark.ActorGuid);
+            Assert.Equal("bark_route_man_at_arms_rough", decodedBark.BarkKey);
+            Assert.Equal("NEGATIVE", decodedBark.DisplayTypeName);
+            Assert.Equal("DRIVING", decodedBark.SourceTypeName);
+            Assert.Equal("route_rough", decodedBark.SourceId);
+            Assert.Equal(3, decodedBark.VariantIndex);
+            Assert.True(decodedBark.TextPatchOnly);
 
             var actionSync = new CombatActionSyncPacket
             {

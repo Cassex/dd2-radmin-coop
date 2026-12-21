@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.8";
+        public const string PluginVersion = "1.2.9";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -666,6 +666,11 @@ namespace Dd2RadminCoop.Plugin
             else if (mode == GameModeType.HERO_SELECT)
             {
                 CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
+            }
+            else if (mode == GameModeType.INN)
+            {
+                CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
             }
             else if (mode == GameModeType.COMBAT)
             {
@@ -1101,6 +1106,11 @@ namespace Dd2RadminCoop.Plugin
                         else if (curMode == GameModeType.HERO_SELECT)
                         {
                             CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                            CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
+                        }
+                        else if (curMode == GameModeType.INN)
+                        {
+                            CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
                         }
                     }
                     break;
@@ -1203,6 +1213,10 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.PartyOrderSync:
                     RoadSync.OnPartyOrderPacketReceived(PartyOrderPacket.Read(reader));
+                    break;
+
+                case PacketType.RoadBarkSync:
+                    RoadSync.OnRoadBarkSyncReceived(RoadBarkSyncPacket.Read(reader));
                     break;
 
                 case PacketType.AltarAndCrossroadsCommand:

@@ -34,12 +34,12 @@ namespace Dd2RadminCoop.Core.Domain
 
         public bool CanTriggerKeyDecision(byte peerId)
         {
-            return FullSyncMode || peerId == HostPeerId;
+            return true;
         }
 
         public bool CanTriggerEmbark(byte peerId)
         {
-            return FullSyncMode || peerId == HostPeerId;
+            return true;
         }
 
         public bool CanSpendOrPickFork(byte peerId)
@@ -59,12 +59,12 @@ namespace Dd2RadminCoop.Core.Domain
 
         public bool ShouldSyncInnAndCrossroadsWindows()
         {
-            return FullSyncMode && SyncInnAndCrossroadsTabs;
+            return FullSyncMode;
         }
 
         public bool ShouldShowReadyBarrier()
         {
-            return !FullSyncMode;
+            return false;
         }
 
         public bool IsVotingEnabledFor(VoteCategory category)
@@ -78,6 +78,7 @@ namespace Dd2RadminCoop.Core.Domain
 
         public void Normalize()
         {
+            SyncInnAndCrossroadsTabs = FullSyncMode;
             if (VoteTimeoutSeconds < 5) VoteTimeoutSeconds = 5;
             if (VoteTimeoutSeconds > 120) VoteTimeoutSeconds = 120;
             if (DriverPeerId > GuestPeerId) DriverPeerId = HostPeerId;

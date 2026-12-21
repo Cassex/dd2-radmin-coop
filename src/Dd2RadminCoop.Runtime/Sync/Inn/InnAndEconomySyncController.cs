@@ -5,14 +5,21 @@ using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Actor.Events;
 using Assets.Code.Campaign;
+using Assets.Code.Cost;
 using Assets.Code.Game;
+using Assets.Code.Game.Events;
+using Assets.Code.Inn;
 using Assets.Code.Inn.Events;
 using Assets.Code.Inn.Presentation;
 using Assets.Code.Item;
 using Assets.Code.Item.Events;
 using Assets.Code.Library;
 using Assets.Code.Math;
+using Assets.Code.Quirk;
+using Assets.Code.Rules;
 using Assets.Code.Run;
+using Assets.Code.Skill;
+using Assets.Code.Skill.Events;
 using Assets.Code.Source;
 using Assets.Code.Story;
 using Assets.Code.Story.Events;
@@ -71,6 +78,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private static readonly AccessTools.FieldRef<GameOverScreenWidgetBhv, UiScreenBhv> GameOverUiScreenRef =
             AccessTools.FieldRefAccess<GameOverScreenWidgetBhv, UiScreenBhv>("m_uiScreenBhv");
+
+        private static readonly AccessTools.FieldRef<LootInventoryWidgetBhv, LootInventoryItemContainerBhv> LootWidgetContainerRef =
+            AccessTools.FieldRefAccess<LootInventoryWidgetBhv, LootInventoryItemContainerBhv>("m_itemContainerBhv");
 
         private static readonly MethodInfo RestLockStagedItemMethod =
             AccessTools.Method(typeof(RestWidgetBhv), "LockStagedItem");
@@ -149,6 +159,29 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private int _actionSeq;
         private float _pendingGearPatchAt = -1f;
         private float _pendingHostRunValuePatchAt = -1f;
+        private IReadOnlyItemInstance[] _pendingHostLootItems;
+        private float _pendingHostLootAt = -1f;
+
+        // Mutual confirmation dialog for Inn "Забрать надежду" (SubScreenInnEndRunBhv.OnEndRun)
+        private enum CollectHopePromptState
+        {
+            None = 0,
+            LocalWaiting = 1,
+            PartnerProposed = 2
+        }
+
+        private CollectHopePromptState _collectHopeState = CollectHopePromptState.None;
+        private Texture2D _hopeDimTex;
+        private Texture2D _hopePanelTex;
+        private Texture2D _hopeBtnTex;
+        private Texture2D _hopeBtnHoverTex;
+        private Texture2D _hopeAcceptTex;
+        private Texture2D _hopeAcceptHoverTex;
+        private GUIStyle _hopePanelStyle;
+        private GUIStyle _hopeTitleStyle;
+        private GUIStyle _hopeBodyStyle;
+        private GUIStyle _hopeBtnStyle;
+        private GUIStyle _hopeAcceptBtnStyle;
 
         // Authoritative Story (Assistance / Hospital / Academic / Shrine) choice sync
         private StoryChoicesSyncPacket _pendingStoryChoices;
@@ -207,17 +240,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(StageCoachConfigUiBhv), "OnEditNameComplete", postfix: nameof(StageCoachNameCompletePostfix));
             PatchIfFound(harmony, typeof(EventActorChangedCosmetics), "Trigger", postfix: nameof(HeroCosmeticsChangedPostfix));
 
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedMinorHealButton", prefix: nameof(HospitalMinorHealPrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedFullHealButton", prefix: nameof(HospitalFullHealPrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedDiseaseBuyButton", prefix: nameof(HospitalCureDiseasePrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedQuirksLockButton", prefix: nameof(HospitalLockQuirkPrefix));
-            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedQuirksRemoveButton", prefix: nameof(HospitalRemoveQuirkPrefix));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedMinorHealButton", prefix: nameof(HospitalMinorHealPrefix), postfix: nameof(PostEconomyMutationPostfix));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedFullHealButton", prefix: nameof(HospitalFullHealPrefix), postfix: nameof(PostEconomyMutationPostfix));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedDiseaseBuyButton", prefix: nameof(HospitalCureDiseasePrefix), postfix: nameof(PostEconomyMutationPostfix));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedQuirksLockButton", prefix: nameof(HospitalLockQuirkPrefix), postfix: nameof(PostEconomyMutationPostfix));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleOnClickedQuirksRemoveButton", prefix: nameof(HospitalRemoveQuirkPrefix), postfix: nameof(PostEconomyMutationPostfix));
 
-            // Equipment (Peer gear sync via SoftJsonResyncService)
+            // Equipment (Ownership+AFK protection for hero trinkets/combat items + Peer gear sync via SoftJsonResyncService)
             PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(GearInputPrefix), postfix: nameof(PostGearMutationPostfix));
-            PatchIfFound(harmony, typeof(TrinketInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(GearInputPrefix), postfix: nameof(PostGearMutationPostfix));
-            PatchIfFound(harmony, typeof(CombatInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(GearInputPrefix), postfix: nameof(PostGearMutationPostfix));
-            PatchIfFound(harmony, typeof(InventoryItemBhv), "Swap", postfix: nameof(PostGearMutationPostfix));
+            PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "TryAutoTransferTrinket", prefix: nameof(PlayerBagToHeroTransferPrefix));
+            PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "TryAutoTransferCombatItem", prefix: nameof(PlayerBagToHeroTransferPrefix));
+            PatchIfFound(harmony, typeof(TrinketInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(HeroSlotAutoTransferPrefix), postfix: nameof(PostGearMutationPostfix));
+            PatchIfFound(harmony, typeof(CombatInventoryItemBhv), "OnTryAutoTransfer", prefix: nameof(HeroSlotAutoTransferPrefix), postfix: nameof(PostGearMutationPostfix));
+            PatchIfFound(harmony, typeof(InventoryItemBhv), "Swap", prefix: nameof(GearSwapPrefix), postfix: nameof(PostGearMutationPostfix));
             PatchIfFound(harmony, typeof(PlayerInventoryItemBhv), "OnDiscardItem", postfix: nameof(PostGearMutationPostfix));
             // Inn Food & Rest Items (Host-authoritative command + pre-RNG + soft patch so food buffs & affinity match 100%)
             PatchIfFound(harmony, typeof(RestWidgetBhv), "LockStagedItem", prefix: nameof(RestItemLockStagedPrefix), postfix: nameof(PostRestItemMutationPostfix));
@@ -227,6 +262,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchAllOverloads(harmony, typeof(ItemInventory), "AddItemToSlot", postfix: nameof(PostInventoryDataMutationPostfix));
             PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveSingleItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
             PatchAllOverloads(harmony, typeof(ItemInventory), "RemoveItemAt", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchIfFound(harmony, typeof(Assets.Code.Game.StageCoach.StageCoach), "SelectNextStageCoachSkin", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchIfFound(harmony, typeof(Assets.Code.Game.StageCoach.StageCoach), "SelectPreviousStageCoachSkin", postfix: nameof(PostInventoryDataMutationPostfix));
+            PatchIfFound(harmony, typeof(Assets.Code.Game.StageCoach.StageCoach), "SetStageCoachName", postfix: nameof(PostInventoryDataMutationPostfix));
 
             // Key Decisions: Encounters, Lairs, Loot, Biome Selection, Relationships, Embark, End-of-Run / Mountain Boss Victory
             MethodInfo genChoices = AccessTools.Method(typeof(StoryCalculation), "GenerateStoryChoices", Type.EmptyTypes);
@@ -242,6 +280,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             PatchIfFound(harmony, typeof(LootInventoryItemBhv), "OnSubmit", prefix: nameof(LootSingleTakePrefix), postfix: nameof(PostEconomyMutationPostfix));
             PatchIfFound(harmony, typeof(LootUiControllerBhv), "ButtonTakeAll", prefix: nameof(LootTakeAllPrefix), postfix: nameof(PostEconomyMutationPostfix));
             PatchIfFound(harmony, typeof(LootUiControllerBhv), "ButtonClose", prefix: nameof(LootClosePrefix));
+            PatchIfFound(harmony, typeof(CommonUiBhv), "ShowLoot", prefix: nameof(CommonUiShowLootPrefix));
             PatchIfFound(harmony, typeof(SubScreenBiomeResultsBhv), "HandleContinueButton", prefix: nameof(BiomeResultsContinuePrefix));
             PatchIfFound(harmony, typeof(SubScreenBiomeChoiceBhv), "OnBiomeChoiceClick", prefix: nameof(BiomeChoiceClickPrefix));
 
@@ -252,6 +291,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             // Safe ConfirmationDialog filter (prevents index=5 AbandonRunExitGame IMainInstaller crash!)
             PatchIfFound(harmony, typeof(ConfirmationDialogBhv), "OnConfirmPressed", prefix: nameof(SafeConfirmationConfirmPrefix));
             PatchIfFound(harmony, typeof(ConfirmationDialogBhv), "OnDeclinePressed", prefix: nameof(SafeConfirmationDeclinePrefix));
+            PatchIfFound(harmony, typeof(SubScreenInnEndRunBhv), "OnEndRun", prefix: nameof(InnEndRunCollectHopePrefix));
 
             // Inn Embark & Relationships
             PatchIfFound(harmony, typeof(InnPresentationBhv), "OnEmbark", prefix: nameof(InnEmbarkGatePrefix));
@@ -309,6 +349,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _lastHostStoryChoicesPacket = null;
             _pendingGearPatchAt = -1f;
             _pendingHostRunValuePatchAt = -1f;
+            _pendingHostLootItems = null;
+            _pendingHostLootAt = -1f;
+            if (newMode != GameModeType.INN)
+            {
+                _collectHopeState = CollectHopePromptState.None;
+            }
             _cachedStoryBhv = null;
             _nextStoryCheckTime = 0f;
 
@@ -339,6 +385,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 _pendingTorchCompletionContinueUntil = -1f;
                 _pendingGearPatchAt = -1f;
                 _pendingHostRunValuePatchAt = -1f;
+                _pendingHostLootItems = null;
+                _pendingHostLootAt = -1f;
+                _collectHopeState = CollectHopePromptState.None;
                 return;
             }
 
@@ -544,13 +593,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 return;
             }
 
-            // CRITICAL: Before entering EMBARK (where AffinityManager rolls relationships using RandomIdentifier.AFFINITY),
-            // send Host's exact AffinityManager + RNG bundle FIRST on ReliableOrdered Channel 0!
-            if (isEmbarkAction)
+            // CRITICAL: Before entering EMBARK (where AffinityManager rolls relationships using RandomIdentifier.AFFINITY)
+            // or entering a road node (Cache / Story / Study / Oasis where Loot/Story rolls RNG),
+            // send Host's exact state + RNG bundle FIRST on ReliableOrdered Channel 0!
+            if (isEmbarkAction || (req.ActionType == InnEconomyActionType.CloseSubScreen && subKey == "EnterNodeInteract"))
             {
                 _pendingGearPatchAt = -1f;
                 _pendingHostRunValuePatchAt = -1f;
-                _softResync.BroadcastAuthoritativeSoftPatch("pre-embark-sync");
+                _softResync.BroadcastAuthoritativeSoftPatch(isEmbarkAction ? "pre-embark-sync" : "pre-enter-node");
             }
 
             string commitItemOrSkillId = req.ItemOrSkillId;
@@ -638,7 +688,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     {
                         var stock = UnityEngine.Object.FindObjectsOfType<StoreInventoryItemBhv>()
                             .FirstOrDefault(s => s != null && s.ItemIndex == pkt.SlotIndex);
-                        stock?.OnTryBuyItem();
+                        if (stock != null)
+                        {
+                            stock.OnTryBuyItem();
+                        }
+                        else
+                        {
+                            ApplyRemoteStoreBuyHeadless(pkt.SlotIndex, pkt.ItemOrSkillId);
+                        }
                         if (fromPartner) _pushToast($"{_net.PartnerName} купил предмет в Лавке ({pkt.ItemOrSkillId})");
                         break;
                     }
@@ -789,8 +846,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         {
                             TrySkipCinematicNow();
                         }
+                        else if (pkt.ItemOrSkillId == "CollectHopePropose"
+                            || pkt.ItemOrSkillId == "CollectHopeApprove"
+                            || pkt.ItemOrSkillId == "CollectHopeDecline"
+                            || pkt.ItemOrSkillId == "CollectHopeCancel")
+                        {
+                            HandleRemoteCollectHopeSignal(pkt.ItemOrSkillId);
+                        }
+                        else if (!string.IsNullOrEmpty(pkt.ItemOrSkillId) && pkt.ItemOrSkillId.StartsWith("SyncLootWindow|", StringComparison.Ordinal))
+                        {
+                            ApplyRemoteLootWindow(pkt.ItemOrSkillId.Substring("SyncLootWindow|".Length));
+                        }
                         else if (pkt.ItemOrSkillId == "EndRunCashOut" || pkt.ItemOrSkillId == "AbandonRunConfirm")
                         {
+                            _collectHopeState = CollectHopePromptState.None;
                             ApplyRemoteRunEnd(isCashOut: pkt.ItemOrSkillId == "EndRunCashOut");
                         }
                         else if (pkt.ItemOrSkillId == "EmbarkRelBtn")
@@ -804,6 +873,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         else if (pkt.ItemOrSkillId == "TrainerResetSkills")
                         {
                             ApplyRemoteTrainerReset(fromPartner);
+                        }
+                        else if (pkt.ItemOrSkillId == "TrainerCommit")
+                        {
+                            ApplyRemoteTrainerCommit();
                         }
                         else if (!string.IsNullOrEmpty(pkt.ItemOrSkillId) && pkt.ItemOrSkillId.StartsWith("TrainerPurchasePath|", StringComparison.Ordinal))
                         {
@@ -840,8 +913,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private void ExecuteHospitalServiceLocally(HospitalServicePacket pkt)
         {
+            ParseHospitalQuirkPayload(pkt.QuirkId, out string cleanQuirkId, out int goldCost, out int healAmount);
+
             var hosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
-            if (hosp == null) return;
+            if (hosp == null || !hosp.isActiveAndEnabled)
+            {
+                ExecuteHospitalServiceHeadless(pkt, cleanQuirkId, goldCost, healAmount);
+                return;
+            }
 
             _applyingRemote = true;
             try
@@ -855,9 +934,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     }
                 }
 
-                if (!string.IsNullOrEmpty(pkt.QuirkId))
+                if (!string.IsNullOrEmpty(cleanQuirkId))
                 {
-                    SelectMatchingQuirkInHospital(hosp, pkt.QuirkId);
+                    SelectMatchingQuirkInHospital(hosp, cleanQuirkId);
                 }
 
                 switch (pkt.Kind)
@@ -891,6 +970,224 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             finally
             {
                 _applyingRemote = false;
+            }
+        }
+
+        private void ExecuteHospitalServiceHeadless(HospitalServicePacket pkt, string quirkId, int goldCost, int healAmount)
+        {
+            _applyingRemote = true;
+            try
+            {
+                ActorInstance actor = FindActorByGuid(pkt.ActorGuid);
+                if (actor == null) return;
+
+                var gt = Singleton<GameTypeMgr>.Instance;
+                var inv = gt?.PlayerInventory;
+                var goldDef = RulesManager.GetRules<InventoryRules>()?.GOLD;
+
+                if (goldCost > 0 && inv != null && goldDef != null)
+                {
+                    if (inv.GetItemQty(goldDef) < goldCost) return;
+                    inv.RemoveItem(goldDef, goldCost);
+                }
+
+                switch (pkt.Kind)
+                {
+                    case HospitalServiceKind.MinorHeal:
+                    {
+                        float amt = healAmount > 0 ? healAmount : Mathf.Ceil(actor.CurrentHpMax * 0.5f);
+                        actor.ApplyHealthHeal(amt, false, SourceType.HOSPITAL, false);
+                        EventHospitalHealActor.Trigger(actor.ActorGuid, false);
+                        break;
+                    }
+                    case HospitalServiceKind.FullHeal:
+                    {
+                        float amt = Mathf.Max(0f, Mathf.Ceil(actor.CurrentHpMax) - actor.HpRaw);
+                        if (amt > 0f) actor.ApplyHealthHeal(amt, false, SourceType.HOSPITAL, false);
+                        EventHospitalHealActor.Trigger(actor.ActorGuid, true);
+                        break;
+                    }
+                    case HospitalServiceKind.CureDisease:
+                    {
+                        var qc = actor.QuirkContainer;
+                        if (qc != null)
+                        {
+                            QuirkInstance target = FindMatchingQuirkInstance(qc, quirkId, wantDisease: true);
+                            if (target != null)
+                            {
+                                string defId = target.Definition?.Id ?? quirkId ?? string.Empty;
+                                qc.Remove(target, SourceType.HOSPITAL, string.Empty, 0u, false);
+                                EventHospitalDiseaseTreated.Trigger(actor.ActorGuid, defId);
+                            }
+                        }
+                        break;
+                    }
+                    case HospitalServiceKind.LockQuirk:
+                    {
+                        var qc = actor.QuirkContainer;
+                        if (qc != null)
+                        {
+                            QuirkInstance target = FindMatchingQuirkInstance(qc, quirkId, wantDisease: false);
+                            if (target != null)
+                            {
+                                string defId = target.Definition?.Id ?? quirkId ?? string.Empty;
+                                target.Lock();
+                                EventHospitalQuirkTreated.Trigger(actor.ActorGuid, defId, true);
+                            }
+                        }
+                        break;
+                    }
+                    case HospitalServiceKind.RemoveQuirk:
+                    {
+                        var qc = actor.QuirkContainer;
+                        if (qc != null)
+                        {
+                            QuirkInstance target = FindMatchingQuirkInstance(qc, quirkId, wantDisease: false);
+                            if (target != null)
+                            {
+                                string defId = target.Definition?.Id ?? quirkId ?? string.Empty;
+                                qc.Remove(target, SourceType.HOSPITAL, string.Empty, 0u, false);
+                                EventHospitalQuirkTreated.Trigger(actor.ActorGuid, defId, false);
+                            }
+                        }
+                        break;
+                    }
+                }
+
+                actor.RefreshStats();
+                try { EventUpdatePlayerCurrency.Trigger(); } catch { }
+                CoopDiagLog.Write("HOSPITAL_HEADLESS", $"kind={pkt.Kind} actor={pkt.ActorGuid} quirk={quirkId} cost={goldCost}");
+
+                if (pkt.SenderPeerId != _net.LocalPeerId)
+                {
+                    _pushToast($"{_net.PartnerName} воспользовался услугой Госпиталя");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка фоновой услуги Госпиталя {pkt.Kind}: {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private static QuirkInstance FindMatchingQuirkInstance(QuirkContainer qc, string quirkId, bool wantDisease)
+        {
+            if (qc == null) return null;
+            try
+            {
+                var all = qc.GetInstances();
+                if (all == null) return null;
+                foreach (var qi in all)
+                {
+                    if (qi == null) continue;
+                    string id = qi.Definition?.Id ?? string.Empty;
+                    if (!string.IsNullOrEmpty(quirkId) && string.Equals(id, quirkId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return qi;
+                    }
+                }
+                if (wantDisease)
+                {
+                    foreach (var qi in all)
+                    {
+                        if (qi?.Definition != null && qi.Definition.IsDisease) return qi;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        private static void ParseHospitalQuirkPayload(string raw, out string quirkId, out int goldCost, out int healAmount)
+        {
+            quirkId = string.Empty;
+            goldCost = 0;
+            healAmount = 0;
+            if (string.IsNullOrEmpty(raw)) return;
+
+            string[] parts = raw.Split('|');
+            quirkId = parts[0] ?? string.Empty;
+            for (int i = 1; i < parts.Length; i++)
+            {
+                if (parts[i].StartsWith("cost=", StringComparison.Ordinal))
+                {
+                    int.TryParse(parts[i].Substring("cost=".Length), out goldCost);
+                }
+                else if (parts[i].StartsWith("heal=", StringComparison.Ordinal))
+                {
+                    int.TryParse(parts[i].Substring("heal=".Length), out healAmount);
+                }
+            }
+        }
+
+        private void ApplyRemoteStoreBuyHeadless(int slotIndex, string itemId)
+        {
+            try
+            {
+                var gt = Singleton<GameTypeMgr>.Instance;
+                var playerInv = gt?.PlayerInventory;
+                var storeInv = Singleton<InnBhv>.Instance?.GetInnInstance()?.StoreInventory;
+                if (playerInv == null || storeInv == null) return;
+
+                int resolvedSlot = slotIndex;
+                IReadOnlyItemInstance item = null;
+                try { item = storeInv.GetItem(slotIndex); } catch { }
+                if (item == null || (!string.IsNullOrEmpty(itemId) && !string.Equals(item.GetItemDefinition()?.m_id, itemId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var all = storeInv.GetItems();
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        if (all[i] != null && string.Equals(all[i].GetItemDefinition()?.m_id, itemId, StringComparison.OrdinalIgnoreCase))
+                        {
+                            item = all[i];
+                            resolvedSlot = i;
+                            break;
+                        }
+                    }
+                }
+
+                if (item == null || item.GetQty() <= 0) return;
+                var costDef = item.BuyCostDefinition;
+                float mult = 1f;
+                try
+                {
+                    var rdm = gt.RunDataManager;
+                    if (rdm != null)
+                    {
+                        mult = rdm.GetStatValue(RunStatType.STORE_COST_BUY_MULTIPLIER, item.GetItemType().GetName());
+                    }
+                }
+                catch
+                {
+                }
+
+                if (costDef != null && !CostCalculation.AttemptSpendCost(costDef, mult, SourceType.STORE))
+                {
+                    return;
+                }
+
+                ItemInstance taken = storeInv.TakeItemQty(resolvedSlot, 1);
+                if (taken != null)
+                {
+                    ItemDefinition def = taken.GetItemDefinition();
+                    if (def != null)
+                    {
+                        playerInv.AddItemsWithOverflow(def, 1, false);
+                        try { EventInventoryItemPurchased.Trigger(def, false); } catch { }
+                    }
+                }
+
+                try { EventUpdatePlayerCurrency.Trigger(); } catch { }
+                CoopDiagLog.Write("STORE_BUY_HEADLESS", $"slot={resolvedSlot} item={itemId}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка фоновой покупки в Лавке ({itemId}): {ex.Message}");
             }
         }
 
@@ -1177,8 +1474,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (hosp == null) return true;
             var actor = Traverse.Create(hosp).Field("m_selectedActor").GetValue<ActorInstance>();
             object quirk = Traverse.Create(hosp).Field("m_selectedQuirkToTreat").GetValue();
+            if (kind == HospitalServiceKind.CureDisease && quirk == null)
+            {
+                quirk = Traverse.Create(hosp).Field("m_ActiveDiseaseQuirk").GetValue();
+            }
             uint actorGuid = actor != null ? actor.ActorGuid : 0u;
             string quirkId = ExtractQuirkId(quirk);
+
+            int goldCost = ReadHospitalServiceGoldCost(hosp, kind);
+            int healAmt = 0;
+            if (kind == HospitalServiceKind.MinorHeal)
+            {
+                try
+                {
+                    float pct = Traverse.Create(hosp).Field("m_minorHealPercent").GetValue<float>();
+                    healAmt = Traverse.Create(hosp).Method("CalculateHealAmount", pct).GetValue<int>();
+                }
+                catch { }
+            }
+            string encodedQuirk = $"{quirkId}|cost={goldCost}|heal={healAmt}";
 
             if (_net.IsGuest)
             {
@@ -1188,7 +1502,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     IsRequestToHost = true,
                     Kind = kind,
                     ActorGuid = actorGuid,
-                    QuirkId = quirkId
+                    QuirkId = encodedQuirk
                 }.Write);
                 return false;
             }
@@ -1205,9 +1519,55 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 IsRequestToHost = false,
                 Kind = kind,
                 ActorGuid = actorGuid,
-                QuirkId = quirkId
+                QuirkId = encodedQuirk
             }.Write);
             return true;
+        }
+
+        private static int ReadHospitalServiceGoldCost(HospitalScreenBhv hosp, HospitalServiceKind kind)
+        {
+            if (hosp == null) return 0;
+            try
+            {
+                var tr = Traverse.Create(hosp);
+                var goldDef = RulesManager.GetRules<InventoryRules>()?.GOLD;
+                if (kind == HospitalServiceKind.MinorHeal)
+                {
+                    var costDef = tr.Method("GetMinorHealCost").GetValue<CostDefinition>();
+                    float mult = 1f;
+                    var gt = Singleton<GameTypeMgr>.Instance;
+                    if (costDef != null && gt?.RunDataManager != null)
+                    {
+                        mult = gt.RunDataManager.GetStatValue(RunStatType.STORE_COST_BUY_MULTIPLIER, costDef.m_Id);
+                    }
+                    return costDef != null ? costDef.GetItemQty(mult) : 0;
+                }
+                if (kind == HospitalServiceKind.FullHeal)
+                {
+                    var costDef = tr.Method("GetFullHealCost").GetValue<CostDefinition>();
+                    float mult = costDef != null ? tr.Method("GetFullHealCostMultiplier", costDef).GetValue<float>() : 1f;
+                    return costDef != null ? costDef.GetItemQty(mult) : 0;
+                }
+
+                Type treatType = typeof(HospitalScreenBhv).GetNestedType("TreatmentType", BindingFlags.Public | BindingFlags.NonPublic);
+                if (treatType != null)
+                {
+                    string enumName = kind == HospitalServiceKind.CureDisease
+                        ? "DISEASE"
+                        : (kind == HospitalServiceKind.LockQuirk ? "LOCK" : "REMOVE");
+                    foreach (object ev in Enum.GetValues(treatType))
+                    {
+                        if (ev.ToString().IndexOf(enumName, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return tr.Method("CalculateActiveCost", new[] { treatType }, new[] { ev }).GetValue<int>();
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return 0;
         }
 
         // --- Harmony Prefixes & Postfixes ---
@@ -1342,6 +1702,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (inst._net.IsHost)
             {
                 inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.12f;
+            }
+            else if (!inst._getRules().ShouldSyncInnAndCrossroadsWindows())
+            {
+                // In Free Mode (independent tabs), Guest closing Trainer commits staged upgrades locally -> tell Host to flush & resync!
+                inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "TrainerCommit"
+                }.Write);
             }
         }
 
@@ -1510,6 +1881,84 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             return true;
         }
 
+        private static uint FindHeroGuidForInventory(ItemInventory inv)
+        {
+            if (inv == null) return 0u;
+            var party = SoftJsonResyncService.GetPartyActors();
+            for (int i = 0; i < party.Count; i++)
+            {
+                ActorInstance actor = party[i];
+                if (actor == null) continue;
+                if (ReferenceEquals(actor.GetTrinketInventory(), inv) || ReferenceEquals(actor.GetCombatSkillInventory(), inv))
+                {
+                    return actor.ActorGuid;
+                }
+            }
+            return 0u;
+        }
+
+        private bool CanEditHeroGear(uint actorGuid)
+        {
+            if (actorGuid == 0) return true;
+            EnsureOwnershipLoaded();
+            if (_ownership.CanControlHero(_net.LocalPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
+            {
+                return true;
+            }
+            _pushToast("Снаряжение этого героя меняет его владелец (или через AFK)!");
+            return false;
+        }
+
+        private static bool HeroSlotAutoTransferPrefix(InventoryItemBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
+
+            uint ownerGuid = FindHeroGuidForInventory(__instance.ItemContainer?.Inventory);
+            return inst.CanEditHeroGear(ownerGuid);
+        }
+
+        private static bool PlayerBagToHeroTransferPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
+
+            if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null)
+            {
+                uint targetGuid = SingletonMonoBehaviour<CommonUiBhv>.Instance.ActiveCharacterSheetActorGuid;
+                if (targetGuid != 0)
+                {
+                    return inst.CanEditHeroGear(targetGuid);
+                }
+            }
+            return true;
+        }
+
+        private static bool GearSwapPrefix(InventoryItemBhv __instance, Assets.Code.UI.Dragging.DragElementBhv sourceBhv)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            uint guidA = __instance != null ? FindHeroGuidForInventory(__instance.ItemContainer?.Inventory) : 0u;
+            if (guidA != 0 && !inst.CanEditHeroGear(guidA))
+            {
+                return false;
+            }
+
+            if (sourceBhv is InventoryItemBhv other)
+            {
+                uint guidB = FindHeroGuidForInventory(other.ItemContainer?.Inventory);
+                if (guidB != 0 && guidB != guidA && !inst.CanEditHeroGear(guidB))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
         private static void PostGearMutationPostfix()
         {
             var inst = Instance;
@@ -1522,7 +1971,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-            if (mode != GameModeType.INN && mode != GameModeType.EMBARK && mode != GameModeType.DRIVING && mode != GameModeType.HERO_SELECT) return;
+            if (mode != GameModeType.INN && mode != GameModeType.EMBARK && mode != GameModeType.DRIVING && mode != GameModeType.HERO_SELECT && mode != GameModeType.RESULTS) return;
             inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
         }
 
@@ -1730,6 +2179,307 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             return true;
         }
 
+        private static bool InnEndRunCollectHopePrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
+
+            if (inst._collectHopeState == CollectHopePromptState.LocalWaiting)
+            {
+                return false;
+            }
+
+            if (inst._collectHopeState == CollectHopePromptState.PartnerProposed)
+            {
+                inst.ApprovePartnerCollectHope();
+                return false;
+            }
+
+            inst._collectHopeState = CollectHopePromptState.LocalWaiting;
+            inst.SendCollectHopeSignal("CollectHopePropose");
+            CoopDiagLog.Write("COLLECT_HOPE_PROPOSE_OUT", $"isHost={inst._net.IsHost}");
+            return false;
+        }
+
+        private void SendCollectHopeSignal(string signalKey)
+        {
+            if (!_net.IsPartnerConnected || string.IsNullOrEmpty(signalKey)) return;
+            _net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+            {
+                SenderPeerId = _net.LocalPeerId,
+                IsRequestToHost = false,
+                ActionType = InnEconomyActionType.CloseSubScreen,
+                ItemOrSkillId = signalKey
+            }.Write);
+        }
+
+        private void HandleRemoteCollectHopeSignal(string signalKey)
+        {
+            CoopDiagLog.Write("COLLECT_HOPE_SIGNAL_IN", $"key={signalKey} state={_collectHopeState} isHost={_net.IsHost}");
+            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+
+            if (signalKey == "CollectHopePropose")
+            {
+                if (_collectHopeState == CollectHopePromptState.LocalWaiting)
+                {
+                    // Both proposed simultaneously -> commit cash-out immediately!
+                    _collectHopeState = CollectHopePromptState.None;
+                    if (_net.IsHost)
+                    {
+                        CommitCollectHopeCashOutOnHost();
+                    }
+                    return;
+                }
+
+                _collectHopeState = CollectHopePromptState.PartnerProposed;
+                _pushToast($"{partnerName} предлагает завершить поход («Забрать надежду»)");
+                return;
+            }
+
+            if (signalKey == "CollectHopeCancel")
+            {
+                if (_collectHopeState == CollectHopePromptState.PartnerProposed)
+                {
+                    _collectHopeState = CollectHopePromptState.None;
+                    _pushToast($"{partnerName} отменил предложение завершить поход");
+                }
+                return;
+            }
+
+            if (signalKey == "CollectHopeDecline")
+            {
+                if (_collectHopeState == CollectHopePromptState.LocalWaiting)
+                {
+                    _collectHopeState = CollectHopePromptState.None;
+                    _pushToast($"{partnerName} отклонил завершение похода");
+                }
+                return;
+            }
+
+            if (signalKey == "CollectHopeApprove")
+            {
+                if (_net.IsHost && _collectHopeState == CollectHopePromptState.LocalWaiting)
+                {
+                    _collectHopeState = CollectHopePromptState.None;
+                    CommitCollectHopeCashOutOnHost();
+                }
+            }
+        }
+
+        private void CancelLocalCollectHope()
+        {
+            if (_collectHopeState != CollectHopePromptState.LocalWaiting) return;
+            _collectHopeState = CollectHopePromptState.None;
+            SendCollectHopeSignal("CollectHopeCancel");
+            _pushToast("Предложение завершить поход отменено");
+            CoopDiagLog.Write("COLLECT_HOPE_CANCEL_OUT", $"isHost={_net.IsHost}");
+        }
+
+        private void DeclinePartnerCollectHope()
+        {
+            if (_collectHopeState != CollectHopePromptState.PartnerProposed) return;
+            _collectHopeState = CollectHopePromptState.None;
+            SendCollectHopeSignal("CollectHopeDecline");
+            _pushToast("Вы отклонили завершение похода");
+            CoopDiagLog.Write("COLLECT_HOPE_DECLINE_OUT", $"isHost={_net.IsHost}");
+        }
+
+        private void ApprovePartnerCollectHope()
+        {
+            if (_collectHopeState != CollectHopePromptState.PartnerProposed) return;
+            _collectHopeState = CollectHopePromptState.None;
+            CoopDiagLog.Write("COLLECT_HOPE_APPROVE_OUT", $"isHost={_net.IsHost}");
+
+            if (_net.IsHost)
+            {
+                CommitCollectHopeCashOutOnHost();
+            }
+            else
+            {
+                SendCollectHopeSignal("CollectHopeApprove");
+            }
+        }
+
+        private void CommitCollectHopeCashOutOnHost()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            _pendingGearPatchAt = -1f;
+            _pendingHostRunValuePatchAt = -1f;
+            _softResync.BroadcastAuthoritativeSoftPatch("pre-cashout-sync");
+            _net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = InnEconomyActionType.CloseSubScreen,
+                ItemOrSkillId = "EndRunCashOut",
+                BoolArg = true
+            }.Write);
+
+            bool prevApplying = _applyingRemote;
+            _applyingRemote = true;
+            try
+            {
+                ApplyRemoteRunEnd(isCashOut: true);
+            }
+            finally
+            {
+                _applyingRemote = prevApplying;
+            }
+        }
+
+        public void DrawCollectHopeDialogOnGui()
+        {
+            if (_collectHopeState == CollectHopePromptState.None) return;
+
+            if (!_net.IsPartnerConnected || ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.INN)
+            {
+                _collectHopeState = CollectHopePromptState.None;
+                return;
+            }
+
+            EnsureCollectHopeOverlayAssets();
+
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _hopeDimTex);
+
+            float w = Mathf.Min(460f, Screen.width - 32f);
+            float h = 164f;
+            Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+
+            GUI.Box(box, GUIContent.none, _hopePanelStyle);
+
+            if (_collectHopeState == CollectHopePromptState.LocalWaiting)
+            {
+                int dots = ((int)(Time.unscaledTime * 2.5f)) % 4;
+                string dotStr = new string('.', dots);
+
+                GUI.Label(new Rect(box.x + 18f, box.y + 22f, box.width - 36f, 34f),
+                    $"Ожидание подтверждения Компаньоном{dotStr}", _hopeTitleStyle);
+                GUI.Label(new Rect(box.x + 18f, box.y + 58f, box.width - 36f, 36f),
+                    "Предложено завершить поход и забрать надежду.", _hopeBodyStyle);
+
+                float btnW = 160f;
+                float btnH = 36f;
+                Rect cancelRect = new Rect(box.x + (box.width - btnW) * 0.5f, box.y + box.height - btnH - 20f, btnW, btnH);
+                if (GUI.Button(cancelRect, "Отменить", _hopeBtnStyle))
+                {
+                    CancelLocalCollectHope();
+                }
+            }
+            else if (_collectHopeState == CollectHopePromptState.PartnerProposed)
+            {
+                string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+
+                GUI.Label(new Rect(box.x + 18f, box.y + 22f, box.width - 36f, 34f),
+                    "Компаньон предлагает завершить поход", _hopeTitleStyle);
+                GUI.Label(new Rect(box.x + 18f, box.y + 58f, box.width - 36f, 36f),
+                    $"{partnerName} нажал «Забрать надежду». Завершить экспедицию?", _hopeBodyStyle);
+
+                float btnW = 136f;
+                float btnH = 36f;
+                float gap = 22f;
+                float startX = box.x + (box.width - (btnW * 2f + gap)) * 0.5f;
+                float btnY = box.y + box.height - btnH - 20f;
+
+                if (GUI.Button(new Rect(startX, btnY, btnW, btnH), "Да", _hopeAcceptBtnStyle))
+                {
+                    ApprovePartnerCollectHope();
+                }
+                if (GUI.Button(new Rect(startX + btnW + gap, btnY, btnW, btnH), "Нет", _hopeBtnStyle))
+                {
+                    DeclinePartnerCollectHope();
+                }
+            }
+
+            // Consume unhandled input events so clicks/scrolls don't bleed into the game UI behind the modal
+            if (Event.current != null)
+            {
+                EventType et = Event.current.type;
+                if (et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag || et == EventType.ScrollWheel)
+                {
+                    Event.current.Use();
+                }
+            }
+        }
+
+        private void EnsureCollectHopeOverlayAssets()
+        {
+            if (_hopeDimTex == null)
+            {
+                _hopeDimTex = MakeSolidTexture(new Color(0f, 0f, 0f, 0.62f));
+            }
+            if (_hopePanelTex == null)
+            {
+                _hopePanelTex = MakeSolidTexture(new Color(0.08f, 0.08f, 0.11f, 0.96f));
+            }
+            if (_hopeBtnTex == null)
+            {
+                _hopeBtnTex = MakeSolidTexture(new Color(0.18f, 0.14f, 0.15f, 0.98f));
+            }
+            if (_hopeBtnHoverTex == null)
+            {
+                _hopeBtnHoverTex = MakeSolidTexture(new Color(0.28f, 0.18f, 0.19f, 1.0f));
+            }
+            if (_hopeAcceptTex == null)
+            {
+                _hopeAcceptTex = MakeSolidTexture(new Color(0.26f, 0.21f, 0.11f, 0.98f));
+            }
+            if (_hopeAcceptHoverTex == null)
+            {
+                _hopeAcceptHoverTex = MakeSolidTexture(new Color(0.38f, 0.30f, 0.14f, 1.0f));
+            }
+            if (_hopePanelStyle == null)
+            {
+                _hopePanelStyle = new GUIStyle(GUI.skin.box);
+                _hopePanelStyle.normal.background = _hopePanelTex;
+                _hopePanelStyle.border = new RectOffset(2, 2, 2, 2);
+            }
+            if (_hopeTitleStyle == null)
+            {
+                _hopeTitleStyle = new GUIStyle(GUI.skin.label);
+                _hopeTitleStyle.alignment = TextAnchor.MiddleCenter;
+                _hopeTitleStyle.fontSize = 16;
+                _hopeTitleStyle.fontStyle = FontStyle.Bold;
+                _hopeTitleStyle.normal.textColor = new Color(0.95f, 0.84f, 0.56f, 1f);
+            }
+            if (_hopeBodyStyle == null)
+            {
+                _hopeBodyStyle = new GUIStyle(GUI.skin.label);
+                _hopeBodyStyle.alignment = TextAnchor.MiddleCenter;
+                _hopeBodyStyle.fontSize = 13;
+                _hopeBodyStyle.wordWrap = true;
+                _hopeBodyStyle.normal.textColor = new Color(0.86f, 0.86f, 0.90f, 1f);
+            }
+            if (_hopeBtnStyle == null)
+            {
+                _hopeBtnStyle = new GUIStyle(GUI.skin.button);
+                _hopeBtnStyle.fontSize = 14;
+                _hopeBtnStyle.fontStyle = FontStyle.Bold;
+                _hopeBtnStyle.normal.background = _hopeBtnTex;
+                _hopeBtnStyle.hover.background = _hopeBtnHoverTex;
+                _hopeBtnStyle.active.background = _hopeBtnHoverTex;
+                _hopeBtnStyle.normal.textColor = new Color(0.94f, 0.88f, 0.86f, 1f);
+                _hopeBtnStyle.hover.textColor = Color.white;
+            }
+            if (_hopeAcceptBtnStyle == null)
+            {
+                _hopeAcceptBtnStyle = new GUIStyle(_hopeBtnStyle);
+                _hopeAcceptBtnStyle.normal.background = _hopeAcceptTex;
+                _hopeAcceptBtnStyle.hover.background = _hopeAcceptHoverTex;
+                _hopeAcceptBtnStyle.active.background = _hopeAcceptHoverTex;
+                _hopeAcceptBtnStyle.normal.textColor = new Color(0.98f, 0.88f, 0.58f, 1f);
+                _hopeAcceptBtnStyle.hover.textColor = new Color(1f, 0.95f, 0.72f, 1f);
+            }
+        }
+
+        private static Texture2D MakeSolidTexture(Color c)
+        {
+            var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.SetPixel(0, 0, c);
+            tex.Apply();
+            return tex;
+        }
+
         private static bool SafeConfirmationDeclinePrefix(ConfirmationDialogBhv __instance)
         {
             var inst = Instance;
@@ -1854,12 +2604,157 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            if (inst._net.IsHost)
+            {
+                // Align RNG & inventory BEFORE entering Cache / Story / Study / Oasis so both clients roll identically
+                inst._pendingGearPatchAt = -1f;
+                inst._pendingHostRunValuePatchAt = -1f;
+                inst._softResync.BroadcastAuthoritativeSoftPatch("pre-enter-node");
+            }
+
             CoopDiagLog.Write("ENTER_NODE_CLICK", $"isHost={inst._net.IsHost}");
             return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
             {
                 ActionType = InnEconomyActionType.CloseSubScreen,
                 ItemOrSkillId = "EnterNodeInteract"
             }, isEconomyAction: false, isEmbarkAction: false);
+        }
+
+        private static void CommonUiShowLootPrefix(ref IReadOnlyItemInstance[] items)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return;
+
+            if (inst._net.IsHost)
+            {
+                try
+                {
+                    var arr = new JArray();
+                    if (items != null)
+                    {
+                        for (int i = 0; i < items.Length; i++)
+                        {
+                            if (items[i] is ItemInstance ii)
+                            {
+                                JToken tok = ii.ToJson();
+                                if (tok != null) arr.Add(tok);
+                            }
+                        }
+                    }
+
+                    byte[] compressed = SaveArchiveBundler.CompressUtf8(arr.ToString(Newtonsoft.Json.Formatting.None));
+                    string b64 = Convert.ToBase64String(compressed);
+                    inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+                    {
+                        SenderPeerId = SessionRules.HostPeerId,
+                        IsRequestToHost = false,
+                        ActionType = InnEconomyActionType.CloseSubScreen,
+                        ItemOrSkillId = "SyncLootWindow|" + b64
+                    }.Write);
+                    CoopDiagLog.Write("LOOT_WINDOW_OUT", $"count={arr.Count} bytes={compressed.Length}");
+                }
+                catch (Exception ex)
+                {
+                    inst._log.LogWarning($"[InnSync] Ошибка отправки наград окна лута: {ex.Message}");
+                }
+                return;
+            }
+
+            // Guest: if Host's exact loot items already arrived before ShowLoot ran, inject them immediately!
+            if (inst._pendingHostLootItems != null && Time.unscaledTime - inst._pendingHostLootAt <= 5.0f)
+            {
+                items = inst._pendingHostLootItems;
+                inst._pendingHostLootItems = null;
+                inst._pendingHostLootAt = -1f;
+                CoopDiagLog.Write("LOOT_WINDOW_INJECT", $"count={items.Length}");
+            }
+        }
+
+        private void ApplyRemoteLootWindow(string payloadB64)
+        {
+            if (!_net.IsGuest || string.IsNullOrEmpty(payloadB64)) return;
+
+            try
+            {
+                byte[] compressed = Convert.FromBase64String(payloadB64);
+                string json = SaveArchiveBundler.DecompressUtf8(compressed);
+                if (string.IsNullOrEmpty(json)) return;
+
+                var arr = JArray.Parse(json);
+                var hostList = new List<ItemInstance>(arr.Count);
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    ItemInstance parsed = ItemInstance.FromJson(arr[i]);
+                    if (parsed != null)
+                    {
+                        hostList.Add(parsed);
+                    }
+                }
+
+                // Check if Guest's LootInventoryWidgetBhv is ALREADY open on screen
+                var lootWidget = UnityEngine.Object.FindObjectOfType<LootInventoryWidgetBhv>();
+                var container = lootWidget != null && lootWidget.isActiveAndEnabled ? LootWidgetContainerRef(lootWidget) : null;
+                if (container != null && container.Inventory != null)
+                {
+                    ItemInventory localInv = container.Inventory;
+                    if (DoesLootInventoryMatch(localInv, hostList))
+                    {
+                        CoopDiagLog.Write("LOOT_WINDOW_MATCH", $"count={hostList.Count}");
+                        return;
+                    }
+
+                    bool prevApplying = _applyingRemote;
+                    _applyingRemote = true;
+                    try
+                    {
+                        localInv.Reset(hostList, condense: false);
+                        container.SetAllItemsDirty();
+                        container.MarkForRepopulate();
+                        AccessTools.Method(container.GetType(), "Repopulate")?.Invoke(container, null);
+                    }
+                    finally
+                    {
+                        _applyingRemote = prevApplying;
+                    }
+
+                    CoopDiagLog.Write("LOOT_WINDOW_PATCH", $"replacedWith={hostList.Count}");
+                    return;
+                }
+
+                // Loot screen not open on Guest yet -> queue so CommonUiShowLootPrefix injects Host's exact items!
+                _pendingHostLootItems = hostList.Cast<IReadOnlyItemInstance>().ToArray();
+                _pendingHostLootAt = Time.unscaledTime;
+                CoopDiagLog.Write("LOOT_WINDOW_QUEUED", $"count={hostList.Count}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка синхронизации окна наград: {ex.Message}");
+            }
+        }
+
+        private static bool DoesLootInventoryMatch(ItemInventory localInv, List<ItemInstance> hostList)
+        {
+            if (localInv == null || hostList == null) return false;
+            var localValid = new List<IReadOnlyItemInstance>();
+            int total = localInv.GetNumberOfTotalSlots();
+            for (int i = 0; i < total; i++)
+            {
+                var item = localInv.GetItem(i);
+                if (ItemUtils.IsValid(item))
+                {
+                    localValid.Add(item);
+                }
+            }
+
+            if (localValid.Count != hostList.Count) return false;
+            for (int i = 0; i < hostList.Count; i++)
+            {
+                string localId = localValid[i]?.GetItemDefinition()?.m_id;
+                string hostId = hostList[i]?.GetItemDefinition()?.m_id;
+                if (!string.Equals(localId, hostId, StringComparison.Ordinal)) return false;
+                if (localValid[i].GetQty() != hostList[i].GetQty()) return false;
+            }
+            return true;
         }
 
         // --- Mountain Boss Victory / Candles Tally / Outro Cinematic Sync ---
@@ -2013,6 +2908,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     {
                         AccessTools.Method(typeof(ConfirmationDialogBhv), "OnConfirmPressed")?.Invoke(dlg, null);
                         return;
+                    }
+                }
+
+                // Close SubScreenInnEndRunBhv if open (matching vanilla <OnEndRun>b__14_0)
+                if (isCashOut)
+                {
+                    var endRunScreen = UnityEngine.Object.FindObjectOfType<SubScreenInnEndRunBhv>();
+                    if (endRunScreen != null && endRunScreen.isActiveAndEnabled)
+                    {
+                        try { endRunScreen.ToggleVisibility(); } catch { }
                     }
                 }
 
@@ -2413,6 +3318,25 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     try { EventUpdatePlayerCurrency.Trigger(); } catch { }
                     applied = true;
                 }
+                else
+                {
+                    // Headless fallback when Trainer subscreen was never instantiated on this peer (Free Mode)
+                    try
+                    {
+                        var unlock = SkillUtils.GetUnlockFromSkillId(skillId);
+                        if (unlock != null && unlock.CostDefinition != null
+                            && CostCalculation.AttemptSpendCost(unlock.CostDefinition, SourceType.INN))
+                        {
+                            actor.UnlockSkill(unlock, SourceType.INN);
+                            EventSkillUpgradeCommitted.Trigger(skillId, actor.ActorGuid);
+                            applied = true;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _log.LogWarning($"[InnSync] Ошибка фонового улучшения навыка {skillId}: {ex.Message}");
+                    }
+                }
             }
 
             if (fromPartner && applied)
@@ -2421,9 +3345,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
         }
 
+        private void ApplyRemoteTrainerCommit()
+        {
+            try
+            {
+                var anyScreen = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>()
+                    ?? Resources.FindObjectsOfTypeAll<InnUpgradeSkillsBhv>()
+                        .FirstOrDefault(s => s != null && s.gameObject.scene.IsValid());
+                if (anyScreen != null)
+                {
+                    AccessTools.Method(typeof(InnUpgradeSkillsBhv), "ApplySkillUpgrades")?.Invoke(anyScreen, null);
+                    AccessTools.Method(typeof(InnUpgradeSkillsBhv), "ApplySkillUnlocks")?.Invoke(anyScreen, null);
+                }
+                if (_net.IsHost)
+                {
+                    _pendingHostRunValuePatchAt = Time.unscaledTime + 0.10f;
+                }
+            }
+            catch
+            {
+            }
+        }
+
         private void ApplyRemoteTrainerReset(bool fromPartner)
         {
-            var screen = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
+            var screen = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>()
+                ?? Resources.FindObjectsOfTypeAll<InnUpgradeSkillsBhv>()
+                    .FirstOrDefault(s => s != null && s.gameObject.scene.IsValid());
             if (screen != null)
             {
                 TrainerOnResetPressedMethod?.Invoke(screen, null);
@@ -2510,6 +3458,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     btn.OnClick();
                     clicked = true;
                     break;
+                }
+            }
+
+            if (!clicked)
+            {
+                foreach (var btn in Resources.FindObjectsOfTypeAll<RunValueTransactionButtonBhv>())
+                {
+                    if (btn == null || !btn.gameObject.scene.IsValid()) continue;
+                    var src = RvTxButtonSourceRef(btn);
+                    if (src?.Definition?.m_RunValueType == targetType)
+                    {
+                        btn.OnClick();
+                        clicked = true;
+                        break;
+                    }
                 }
             }
 

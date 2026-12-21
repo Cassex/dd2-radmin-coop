@@ -145,6 +145,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             PatchIfFound(harmony, typeof(BattleStateMachine), "OnEnterState", prefix: nameof(BsmOnEnterStatePrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "Update", prefix: nameof(BsmUpdatePrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventSelectActor", prefix: nameof(SelectActorPrefix));
+            PatchIfFound(harmony, typeof(ActorInstance), "SetSelectedSkill", prefix: nameof(SetSelectedSkillPrefix));
             PatchIfFound(harmony, typeof(EventSkillTargetSelected), "Trigger", prefix: nameof(SkillTargetSelectedPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattlePass", prefix: nameof(BattlePassPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattleRetreat", prefix: nameof(BattleRetreatPrefix));
@@ -856,12 +857,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
                 if (pkt.ActionType == CombatActionType.UseSkillOrItem)
                 {
+                    bool isAutoSelf = IsAutoSelectSelfTargetSkill(pkt.SkillId);
                     if (CoopDiagLog.IsEnabled)
                     {
-                        CoopDiagLog.Write("SKILL_REMOTE", $"r={pkt.Round} t={pkt.Turn} actor={pkt.PerformerGuid} target={pkt.TargetGuid} skill={pkt.SkillId} rngBytes={(pkt.RngBundleCompressed != null ? pkt.RngBundleCompressed.Length : 0)} {CoopDiagLog.BuildRngSummary()}");
+                        CoopDiagLog.Write("SKILL_REMOTE", $"r={pkt.Round} t={pkt.Turn} actor={pkt.PerformerGuid} target={pkt.TargetGuid} skill={pkt.SkillId} autoSelf={isAutoSelf} rngBytes={(pkt.RngBundleCompressed != null ? pkt.RngBundleCompressed.Length : 0)} {CoopDiagLog.BuildRngSummary()}");
                     }
                     EventSkillSelectionChanged.Trigger(true, pkt.PerformerGuid, pkt.SkillId, false, false);
-                    EventSelectActor.Trigger(pkt.TargetGuid, false);
+                    // CRITICAL: For m_IsAutoSelectSelfTarget skills (e.g. pass_heal), ActorInstance.SetSelectedSkill()
+                    // ALREADY sets SelectedTargetActorGuid = m_ActorGuid and skips HandleEventSelectActor.
+                    // Calling EventSelectActor.Trigger here would run extra QueueSkillActouts(SKILL_BLOCK) that the sender did not run!
+                    if (!isAutoSelf)
+                    {
+                        EventSelectActor.Trigger(pkt.TargetGuid, false);
+                    }
                 }
                 else if (pkt.ActionType == CombatActionType.PassTurn)
                 {
@@ -1392,6 +1400,82 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 inst.NotifyTurnOwnedByPartner();
                 return false;
             }
+
+            return true;
+        }
+
+        private static bool IsAutoSelectSelfTargetSkill(string skillId)
+        {
+            if (string.IsNullOrEmpty(skillId)) return false;
+            try
+            {
+                if (!SingletonMonoBehaviour<Library<string, ActorDataSkill>>.HasInstance(false)) return false;
+                var lib = SingletonMonoBehaviour<Library<string, ActorDataSkill>>.Instance;
+                ActorDataSkill data = lib != null ? lib.GetLibraryElement(skillId) : null;
+                return data != null && data.m_IsAutoSelectSelfTarget;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static bool SetSelectedSkillPrefix(ActorInstance __instance, string skillId)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null)
+            {
+                return true;
+            }
+
+            if (!IsAutoSelectSelfTargetSkill(skillId)) return true;
+
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
+            var combat = CombatBhv.Instance;
+            if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return true;
+
+            uint actorGuid = __instance.ActorGuid;
+            if (actorGuid == 0 || !IsHeroTeamActor(combat, actorGuid)) return true;
+            if (combat.GetCurrentActorGuid() != actorGuid) return true;
+
+            // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
+            if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
+
+            if (!inst.CanLocalPlayerActFor(actorGuid))
+            {
+                inst.NotifyTurnOwnedByPartner();
+                return false;
+            }
+
+            // Auto-self-target skills (such as pass_heal / Recover) set SelectedTargetActorGuid directly
+            // inside SetSelectedSkill and NEVER fire EventSkillTargetSelected.Trigger — broadcast here!
+            byte[] rngCompressed = Array.Empty<byte>();
+            try
+            {
+                JObject rngObj = SoftJsonResyncService.CaptureRandomContainersJson();
+                rngCompressed = SaveArchiveBundler.CompressUtf8(rngObj.ToString(Newtonsoft.Json.Formatting.None));
+            }
+            catch
+            {
+            }
+
+            if (CoopDiagLog.IsEnabled)
+            {
+                CoopDiagLog.Write("SKILL_AUTO_SELF_LOCAL", $"r={combat.CurrentRound} t={combat.CurrentTurn} actor={actorGuid} target={actorGuid} skill={skillId} rngBytes={rngCompressed.Length} {CoopDiagLog.BuildRngSummary()}");
+            }
+
+            inst._net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
+            {
+                SequenceId = ++inst._localSeq,
+                SenderPeerId = inst._net.LocalPeerId,
+                ActionType = CombatActionType.UseSkillOrItem,
+                PerformerGuid = actorGuid,
+                TargetGuid = actorGuid,
+                SkillId = skillId ?? string.Empty,
+                Round = combat.CurrentRound,
+                Turn = combat.CurrentTurn,
+                RngBundleCompressed = rngCompressed
+            }.Write);
 
             return true;
         }

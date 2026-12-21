@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 8;
+        public const int ProtocolVersion = 9;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -51,6 +51,7 @@ namespace Dd2RadminCoop.Core.Protocol
         RoadNodeReached = 42,
         DriverTransferRequest = 43,
         PartyOrderSync = 44,
+        RoadBarkSync = 45,
 
         AltarAndCrossroadsCommand = 50,
         CombatCommand = 60,
@@ -542,7 +543,10 @@ namespace Dd2RadminCoop.Core.Protocol
         CrossroadsResetHero = 12,
         CrossroadsSyncHeroState = 13,
         BossConfessionSign = 14,
-        BossConfessionCommit = 15
+        BossConfessionCommit = 15,
+        CrossroadsSelectPreviewHero = 16,
+        SyncLoadoutsSnapshot = 17,
+        LoadoutMutationRequest = 18
     }
 
     public sealed class CampaignCommandPacket
@@ -719,6 +723,42 @@ namespace Dd2RadminCoop.Core.Protocol
                 Kind = (DevTriggerEventKind)r.GetByte(),
                 PayloadId = r.GetString(),
                 SecondaryPayload = r.GetString()
+            };
+        }
+    }
+
+    public sealed class RoadBarkSyncPacket
+    {
+        public uint ActorGuid { get; set; }
+        public string BarkKey { get; set; }
+        public string DisplayTypeName { get; set; }
+        public string SourceTypeName { get; set; }
+        public string SourceId { get; set; }
+        public int VariantIndex { get; set; } = -1;
+        public bool TextPatchOnly { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(ActorGuid);
+            w.Put(BarkKey ?? string.Empty);
+            w.Put(DisplayTypeName ?? string.Empty);
+            w.Put(SourceTypeName ?? string.Empty);
+            w.Put(SourceId ?? string.Empty);
+            w.Put(VariantIndex);
+            w.Put(TextPatchOnly);
+        }
+
+        public static RoadBarkSyncPacket Read(NetDataReader r)
+        {
+            return new RoadBarkSyncPacket
+            {
+                ActorGuid = r.GetUInt(),
+                BarkKey = r.GetString(),
+                DisplayTypeName = r.GetString(),
+                SourceTypeName = r.GetString(),
+                SourceId = r.GetString(),
+                VariantIndex = r.GetInt(),
+                TextPatchOnly = r.GetBool()
             };
         }
     }

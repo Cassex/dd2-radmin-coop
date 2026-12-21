@@ -9,10 +9,15 @@ using Assets.Code.Affinity;
 using Assets.Code.Combat;
 using Assets.Code.Data;
 using Assets.Code.Game;
+using Assets.Code.Game.Events;
+using Assets.Code.Game.StageCoach;
+using Assets.Code.Inn;
 using Assets.Code.Item;
 using Assets.Code.Item.Events;
+using Assets.Code.Library;
 using Assets.Code.Math;
 using Assets.Code.Memory;
+using Assets.Code.Profile;
 using Assets.Code.Roster;
 using Assets.Code.Run;
 using Assets.Code.Trinket;
@@ -67,6 +72,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory> CoachFlameSlotsRef =
             AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, DataItemInventory>("m_flameSlots");
 
+        private static readonly AccessTools.FieldRef<Assets.Code.Game.StageCoach.StageCoach, StageCoachSkinDefinition> CoachSkinRef =
+            AccessTools.FieldRefAccess<Assets.Code.Game.StageCoach.StageCoach, StageCoachSkinDefinition>("m_stageCoachSkin");
+
+        private static readonly AccessTools.FieldRef<ProfileInstance, string> ProfileLastCoachSkinRef =
+            AccessTools.FieldRefAccess<ProfileInstance, string>("m_LastStageCoachSkin");
+
         private static readonly AccessTools.FieldRef<ActorInstance, TrinketItemInventory> ActorTrinketInvRef =
             AccessTools.FieldRefAccess<ActorInstance, TrinketItemInventory>("m_TrinketInventory");
 
@@ -115,6 +126,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             AccessTools.Method(typeof(RunValues), "UpdateCachedRunStatMinMaxValues");
 
         private static readonly MethodInfo InvUiPopulateSlotsMethod = AccessTools.Method(typeof(InventoryUiBhv), "PopulateSlots");
+        private static readonly MethodInfo InvUiCheckOverfillMethod = AccessTools.Method(typeof(InventoryUiBhv), "CheckOverfill");
+        private static readonly MethodInfo InvSlotCountUpdateMethod = AccessTools.Method(typeof(InventorySlotCountBhv), "UpdateSlotCount");
         private static readonly MethodInfo CharSheetPopulateMethod = AccessTools.Method(typeof(CharacterSheetUiBhv), "PopulateSheet");
         private static readonly MethodInfo StageCoachRefreshMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "Refresh");
         private static readonly MethodInfo StageCoachRefreshStatsMethod = AccessTools.Method(typeof(StageCoachConfigUiBhv), "RefreshStats");
@@ -330,6 +343,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     {
                         JToken coachJson = coach.SaveToJson();
                         if (coachJson != null) root["stageCoach"] = coachJson;
+                        string skinId = coach.GetStageCoachSkinId();
+                        if (!string.IsNullOrEmpty(skinId)) root["stageCoachSkinId"] = skinId;
                     }
 
                     if (includeRngAndRunValues)
@@ -386,6 +401,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         {
                             JToken affJson = affinityMgr.SaveToJson();
                             if (affJson != null) root["affinityManager"] = affJson;
+                        }
+
+                        if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.INN)
+                        {
+                            try
+                            {
+                                var storeInv = Singleton<InnBhv>.Instance?.GetInnInstance()?.StoreInventory;
+                                JToken storeJson = storeInv?.SaveToJson();
+                                if (storeJson != null) root["innStoreInventory"] = storeJson;
+                            }
+                            catch
+                            {
+                            }
                         }
                     }
                 }
@@ -472,11 +500,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
+                bool skippedProtectedHostActor = false;
                 if (root["actors"] is JArray actorsArr)
                 {
+                    var rt = Dd2RadminCoopRuntime.Instance;
                     foreach (JToken entry in actorsArr)
                     {
                         uint guid = entry.Value<uint>("guid");
+                        if (isPeerGearPatch && _net.IsHost && rt != null)
+                        {
+                            // Never let a Guest peer-gear patch overwrite Host's own heroes (prevents parallel edit clobbering in Free Mode!)
+                            if (!rt.Ownership.CanControlHero(Dd2RadminCoop.Core.Domain.SessionRules.GuestPeerId, guid, rt.Rules, partnerConnected: true))
+                            {
+                                skippedProtectedHostActor = true;
+                                continue;
+                            }
+                        }
                         if (actorsByGuid.TryGetValue(guid, out var actor) && entry["data"] is JObject actorData)
                         {
                             actor.LoadFromJson(actorData);
@@ -506,11 +545,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         var coach = StageCoachRef(gt);
                         if (coach != null)
                         {
+                            string prevSkinId = coach.GetStageCoachSkinId();
+
                             // CRITICAL: StageCoach.LoadFromJson calls DataItemInventory.PostLoadFromJson() on all 4 slot inventories,
                             // which blindly calls m_DataContainer.AddChild() WITHOUT clearing existing children first.
                             // Clearing them here prevents equipped Pets/Trophies/Flames/Stagecoach items from stacking Max HP & stats on every resync!
                             ClearStageCoachSlotDataContainers(coach);
                             coach.LoadFromJson(coachObj);
+
+                            string targetSkinId = root.Value<string>("stageCoachSkinId");
+                            if (!string.IsNullOrEmpty(targetSkinId) && !string.Equals(prevSkinId, targetSkinId, StringComparison.Ordinal))
+                            {
+                                ApplyStageCoachSkinById(coach, targetSkinId);
+                            }
 
                             // Refresh cached RunValues min/max BEFORE SetValue so +1 max wheel/armor upgrades don't get clamped to stale max!
                             var rvForMinMax = RunValuesRef(gt);
@@ -558,6 +605,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             }
                         }
                     }
+
+                    if (!isPeerGearPatch && root["innStoreInventory"] is JObject storeObj)
+                    {
+                        try
+                        {
+                            var storeInv = Singleton<InnBhv>.Instance?.GetInnInstance()?.StoreInventory;
+                            if (storeInv != null)
+                            {
+                                storeInv.LoadFromJson(storeObj);
+                                storeInv.PostLoadFromJson();
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            _log.LogWarning($"[SoftResync] Предупреждение при синхронизации Лавки: {ex.Message}");
+                        }
+                    }
                 }
 
                 if (!isPeerGearPatch && root["rngBundle"] is JObject rngBundleObj)
@@ -579,6 +643,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 SoftResyncsApplied++;
                 _log.LogInfo($"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied}).");
+
+                // If Host merged a Guest peer-gear patch while preserving Host's own heroes, broadcast merged authoritative state if hashes diverged
+                if (isPeerGearPatch && _net.IsHost && skippedProtectedHostActor)
+                {
+                    string mergedHash = ComputeCanonicalDigest(includeInventoryAndValues: true);
+                    if (!string.Equals(mergedHash, packet.StateHashHex, StringComparison.Ordinal))
+                    {
+                        IsApplyingPatch = false;
+                        BroadcastAuthoritativeSoftPatch("peer-gear-merge");
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -598,6 +673,35 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 CoachTrophySlotsRef(coach)?.GetDataContainerRef()?.Clear();
                 CoachPetSlotsRef(coach)?.GetDataContainerRef()?.Clear();
                 CoachFlameSlotsRef(coach)?.GetDataContainerRef()?.Clear();
+            }
+            catch
+            {
+            }
+        }
+
+        private static void ApplyStageCoachSkinById(Assets.Code.Game.StageCoach.StageCoach coach, string skinId)
+        {
+            if (coach == null || string.IsNullOrEmpty(skinId)) return;
+            try
+            {
+                if (!SingletonMonoBehaviour<Library<string, StageCoachSkinDefinition>>.HasInstance(false)) return;
+                var lib = SingletonMonoBehaviour<Library<string, StageCoachSkinDefinition>>.Instance;
+                StageCoachSkinDefinition def = lib != null ? lib.GetLibraryElement(skinId) : null;
+                if (def == null) return;
+
+                CoachSkinRef(coach) = def;
+
+                if (SingletonMonoBehaviour<ProfileBhv>.HasInstance(false))
+                {
+                    var profile = SingletonMonoBehaviour<ProfileBhv>.Instance?.GetCurrentProfile();
+                    if (profile != null)
+                    {
+                        ProfileLastCoachSkinRef(profile) = skinId;
+                    }
+                }
+
+                EventStageCoachSkinChanged.Trigger(skinId);
+                CoopDiagLog.Write("COACH_SKIN_APPLY", $"skinId={skinId}");
             }
             catch
             {
@@ -699,6 +803,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     if (container == null || !container.isActiveAndEnabled) continue;
                     invContainers++;
+
+                    // CRITICAL: InventoryItemContainerStageCoachUpgradeBhv & CombatInventoryItemContainerBhv
+                    // override Populate() (including locked slots) but do NOT override Repopulate()!
+                    // Calling MarkForRepopulate()/Repopulate() on them destroys locked Stagecoach slots on LateUpdate().
+                    // They are refreshed cleanly by StageCoachConfigUiBhv.Refresh() and CharacterSheetUiBhv.PopulateSheet() below.
+                    if (container is InventoryItemContainerStageCoachUpgradeBhv || container is CombatInventoryItemContainerBhv)
+                    {
+                        try { container.SetAllItemsDirty(); } catch (Exception ex) { invErrors++; if (string.IsNullOrEmpty(firstErr)) firstErr = ex.Message; }
+                        continue;
+                    }
+
                     try { container.SetAllItemsDirty(); } catch (Exception ex) { invErrors++; if (string.IsNullOrEmpty(firstErr)) firstErr = ex.Message; }
                     try { container.MarkForRepopulate(); } catch (Exception ex) { invErrors++; if (string.IsNullOrEmpty(firstErr)) firstErr = ex.Message; }
                     try
@@ -730,12 +845,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     CoopDiagLog.Write("INV_REFRESH", $"containers={invContainers} errs={invErrors} firstErr='{firstErr}' slots=[{string.Join(", ", slots)}]");
                 }
 
-                if (InvUiPopulateSlotsMethod != null)
+                if (InvUiPopulateSlotsMethod != null || InvUiCheckOverfillMethod != null)
                 {
                     foreach (var invUi in UnityEngine.Object.FindObjectsOfType<InventoryUiBhv>())
                     {
                         if (invUi == null || !invUi.isActiveAndEnabled) continue;
-                        try { InvUiPopulateSlotsMethod.Invoke(invUi, null); } catch { }
+                        try { InvUiPopulateSlotsMethod?.Invoke(invUi, null); } catch { }
+                        try { InvUiCheckOverfillMethod?.Invoke(invUi, null); } catch { }
+                    }
+                }
+
+                if (InvSlotCountUpdateMethod != null)
+                {
+                    foreach (var slotCount in UnityEngine.Object.FindObjectsOfType<InventorySlotCountBhv>())
+                    {
+                        if (slotCount == null || !slotCount.isActiveAndEnabled) continue;
+                        try { InvSlotCountUpdateMethod.Invoke(slotCount, null); } catch { }
                     }
                 }
 

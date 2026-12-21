@@ -2,15 +2,19 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Assets.Code.Bark;
 using Assets.Code.Events;
 using Assets.Code.Game;
 using Assets.Code.Game.Physics;
 using Assets.Code.Game.StageCoach;
+using Assets.Code.Locale;
 using Assets.Code.Map.Events;
 using Assets.Code.Map.Generation.Row;
 using Assets.Code.Map.RoadEvents;
+using Assets.Code.Source;
 using Assets.Code.UI;
 using Assets.Code.UI.Banter;
+using Assets.Code.Utils;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
@@ -66,6 +70,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private readonly ManualLogSource _log;
 
         private const string IntersectionSyntheticId = "__INTERSECTION__";
+        private const string NarrationPanelSyntheticId = "__NARRATION_PANEL__";
+        private const string EmptyIdRoadEventPrefix = "__ROAD_OBJ__|";
+
+        private static readonly AccessTools.FieldRef<TriggerNarrationPanelBhv, NarrationPanelInfo> SelectedNarrationPanelInfoRef =
+            AccessTools.FieldRefAccess<TriggerNarrationPanelBhv, NarrationPanelInfo>("m_selectedPanelInfo");
+
+        private static readonly AccessTools.FieldRef<TriggerNarrationPanelBhv, NarrationPanelType> NarrationPanelTypeRef =
+            AccessTools.FieldRefAccess<TriggerNarrationPanelBhv, NarrationPanelType>("m_narrationPanelType");
 
         private static readonly AccessTools.FieldRef<TriggerIntersectionBhv, IntersectionState> IntersectionCurrentStateRef =
             AccessTools.FieldRefAccess<TriggerIntersectionBhv, IntersectionState>("m_CurrentState");
@@ -78,6 +90,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private static readonly MethodInfo RunInteractionSequenceMethod =
             AccessTools.Method(typeof(RoadEventBhv), "RunInteractionSequence");
+
+        private static readonly MethodInfo SpawnActorBarkMethod = FindSpawnActorBarkMethod();
+        private static readonly object DefaultEventReferenceBoxed = CreateDefaultEventReferenceBoxed();
+
+        private struct PendingBanterVariant
+        {
+            public uint ActorGuid;
+            public string BarkKey;
+            public int VariantIndex;
+            public float ReceivedAt;
+        }
+
+        private struct RecentGameplayBark
+        {
+            public BarkInstanceBhv Instance;
+            public uint ActorGuid;
+            public string BarkKey;
+            public float SpawnedAt;
+        }
+
+        private bool _capturingBarkRandomIndex;
+        private int _capturedBarkRandomIndex = -1;
+        private int _forcedBarkRandomIndex = -1;
+        private bool _applyingRemoteBark;
+        private int _inGameplayBanterDepth;
+        private readonly List<PendingBanterVariant> _pendingBanterVariants = new List<PendingBanterVariant>();
+        private readonly List<RecentGameplayBark> _recentGameplayBarks = new List<RecentGameplayBark>();
 
         private uint _coachSeq;
         private float _nextCoachSendTime;
@@ -92,6 +131,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private readonly HashSet<int> _intersectionEventIds = new HashSet<int>();
         private readonly HashSet<int> _nonIntersectionEventIds = new HashSet<int>();
+        private readonly HashSet<int> _narrationPanelEventIds = new HashSet<int>();
+        private readonly HashSet<int> _nonNarrationPanelEventIds = new HashSet<int>();
         private int? _pendingForkOptionIndex;
         private float _pendingForkOptionQueuedAt;
 
@@ -144,7 +185,78 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             PatchIfFound(harmony, typeof(RoadEventBhv), "OnTriggerEnter", prefix: nameof(RoadEventTriggerEnterPrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
+            PatchIfFound(harmony, typeof(TriggerNarrationPanelBhv), "Execute", postfix: nameof(TriggerNarrationPanelExecutePostfix));
             PatchIfFound(harmony, typeof(HeroRibbonContainerBhv), "OnHeroRibbonRelease", postfix: nameof(OnHeroRibbonReleasePostfix));
+
+            if (SpawnActorBarkMethod != null)
+            {
+                harmony.Patch(
+                    SpawnActorBarkMethod,
+                    prefix: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkPrefix)),
+                    postfix: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkPostfix)));
+            }
+            PatchIfFound(harmony, typeof(Localization), "NextRandomStringsIndex",
+                prefix: nameof(NextRandomStringsIndexPrefix), postfix: nameof(NextRandomStringsIndexPostfix));
+            PatchIfFound(harmony, typeof(BarkManager), "HandleEventExecuteRoadEventStarted",
+                prefix: nameof(GuestSuppressRoadBarkPrefix));
+            PatchIfFound(harmony, typeof(BarkManager), "AttemptProcessTrigger",
+                prefix: nameof(GuestSuppressBarkManagerProcessPrefix));
+            PatchIfFound(harmony, typeof(NodeBarkBhv), "ExecuteBark",
+                prefix: nameof(GuestSuppressRoadBarkPrefix));
+            PatchWithFinalizer(harmony, typeof(HeroRibbonBhv), "ApplyTickTrigger",
+                nameof(GameplayBanterEnterPrefix), nameof(GameplayBanterExitFinalizer));
+            PatchWithFinalizer(harmony, typeof(HeroRibbonBhv), "ApplyActOut",
+                nameof(GameplayBanterEnterPrefix), nameof(GameplayBanterExitFinalizer));
+        }
+
+        private static MethodInfo FindSpawnActorBarkMethod()
+        {
+            try
+            {
+                foreach (var m in typeof(BarkSpawnerSingleton).GetMethods(BindingFlags.Public | BindingFlags.Instance))
+                {
+                    if (m.Name != "SpawnBark") continue;
+                    var ps = m.GetParameters();
+                    if (ps.Length == 6 && ps[0].ParameterType == typeof(uint) && ps[1].ParameterType == typeof(string))
+                    {
+                        return m;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        private static object CreateDefaultEventReferenceBoxed()
+        {
+            try
+            {
+                var m = FindSpawnActorBarkMethod();
+                if (m != null)
+                {
+                    var ps = m.GetParameters();
+                    if (ps.Length == 6 && ps[5].ParameterType.IsValueType)
+                    {
+                        return Activator.CreateInstance(ps[5].ParameterType);
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return null;
+        }
+
+        private void PatchWithFinalizer(Harmony harmony, Type t, string method, string prefix, string finalizer)
+        {
+            MethodInfo mi = AccessTools.Method(t, method);
+            if (mi == null) return;
+            harmony.Patch(
+                mi,
+                prefix: prefix != null ? new HarmonyMethod(typeof(StagecoachAndRoadSyncController), prefix) : null,
+                finalizer: finalizer != null ? new HarmonyMethod(typeof(StagecoachAndRoadSyncController), finalizer) : null);
         }
 
         private void PatchIfFound(Harmony harmony, Type t, string method, string prefix = null, string postfix = null)
@@ -298,6 +410,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             return isIntersection;
         }
 
+        private bool IsNarrationPanelRoadEvent(RoadEventBhv ev)
+        {
+            if (ev == null) return false;
+            int id = ev.GetInstanceID();
+            if (_narrationPanelEventIds.Contains(id)) return true;
+            if (_nonNarrationPanelEventIds.Contains(id)) return false;
+
+            bool isNarrationPanel = ev.GetComponentInChildren<TriggerNarrationPanelBhv>(true) != null;
+            if (isNarrationPanel) _narrationPanelEventIds.Add(id);
+            else _nonNarrationPanelEventIds.Add(id);
+            return isNarrationPanel;
+        }
+
         public void BroadcastActiveIntersectionIfAny()
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;
@@ -350,6 +475,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             if (string.IsNullOrEmpty(roadEventId)) return;
             bool isIntersection = string.Equals(roadEventId, IntersectionSyntheticId, StringComparison.Ordinal);
+            bool isNarrationPanel = string.Equals(roadEventId, NarrationPanelSyntheticId, StringComparison.Ordinal);
+            bool isEmptyIdNamed = roadEventId.StartsWith(EmptyIdRoadEventPrefix, StringComparison.Ordinal);
+            string emptyIdTargetName = isEmptyIdNamed ? roadEventId.Substring(EmptyIdRoadEventPrefix.Length) : null;
+
             if (!isIntersection && IsLocalPlayerDriver) return;
 
             try
@@ -365,6 +494,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     {
                         if (!IsIntersectionRoadEvent(ev)) continue;
                     }
+                    else if (isNarrationPanel)
+                    {
+                        if (ev.GetTriggerState() != TriggerState.None) continue;
+                        if (!IsNarrationPanelRoadEvent(ev)) continue;
+                    }
+                    else if (isEmptyIdNamed)
+                    {
+                        if (ev.GetTriggerState() != TriggerState.None) continue;
+                        if (!string.IsNullOrEmpty(ev.RoadEventId)) continue;
+                        if (ev.gameObject == null || !string.Equals(ev.gameObject.name, emptyIdTargetName, StringComparison.Ordinal)) continue;
+                    }
                     else
                     {
                         if (ev.GetTriggerState() != TriggerState.None) continue;
@@ -379,10 +519,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
                 }
 
-                if (best == null || bestDist > 30f) return;
+                float maxDist = isNarrationPanel ? 60f : 30f;
+                if (best == null || bestDist > maxDist)
+                {
+                    if (isNarrationPanel || isEmptyIdNamed)
+                    {
+                        CoopDiagLog.Write("ROAD_EVENT_MISS", $"key={roadEventId} best={(best != null ? best.gameObject.name : "null")} dist={bestDist:F1}");
+                    }
+                    return;
+                }
 
                 if (best.GetTriggerState() == TriggerState.None && RunInteractionSequenceMethod != null)
                 {
+                    if (isNarrationPanel || isEmptyIdNamed)
+                    {
+                        CoopDiagLog.Write("ROAD_EVENT_APPLY", $"key={roadEventId} obj={best.gameObject.name} dist={bestDist:F1}");
+                    }
+
                     _forcingRoadEvent = true;
                     try
                     {
@@ -446,7 +599,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 _cachedDrivingSim = null;
                 _intersectionEventIds.Clear();
                 _nonIntersectionEventIds.Clear();
+                _narrationPanelEventIds.Clear();
+                _nonNarrationPanelEventIds.Clear();
                 _pendingForkOptionIndex = null;
+                _pendingBanterVariants.Clear();
+                _recentGameplayBarks.Clear();
                 return;
             }
 
@@ -937,19 +1094,344 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (inst == null || !inst._net.IsPartnerConnected || inst._forcingRoadEvent) return;
             if (inst.IsLocalPlayerDriver && __instance != null)
             {
-                string eventKey = !string.IsNullOrEmpty(__instance.RoadEventId)
-                    ? __instance.RoadEventId
-                    : (inst.IsIntersectionRoadEvent(__instance) ? IntersectionSyntheticId : string.Empty);
+                string eventKey;
+                bool isSpecial = false;
+                if (!string.IsNullOrEmpty(__instance.RoadEventId))
+                {
+                    eventKey = __instance.RoadEventId;
+                }
+                else if (inst.IsIntersectionRoadEvent(__instance))
+                {
+                    eventKey = IntersectionSyntheticId;
+                }
+                else if (inst.IsNarrationPanelRoadEvent(__instance))
+                {
+                    eventKey = NarrationPanelSyntheticId;
+                    isSpecial = true;
+                }
+                else
+                {
+                    string objName = __instance.gameObject != null ? __instance.gameObject.name : string.Empty;
+                    eventKey = !string.IsNullOrEmpty(objName) ? (EmptyIdRoadEventPrefix + objName) : string.Empty;
+                    isSpecial = !string.IsNullOrEmpty(eventKey);
+                }
 
                 if (string.IsNullOrEmpty(eventKey)) return;
 
                 Vector3 pos = __instance.transform.position;
+                if (isSpecial)
+                {
+                    CoopDiagLog.Write("ROAD_EVENT_OUT", $"key={eventKey} pos=({pos.x:F1},{pos.z:F1})");
+                }
+
                 inst._net.SendReliable(PacketType.RoadEventTriggered, w =>
                 {
                     w.Put(eventKey);
                     w.Put(pos.x);
                     w.Put(pos.z);
                 });
+            }
+        }
+
+        private static void TriggerNarrationPanelExecutePostfix(TriggerNarrationPanelBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || __instance == null) return;
+            try
+            {
+                var panelType = NarrationPanelTypeRef(__instance);
+                var info = SelectedNarrationPanelInfoRef(__instance);
+                string evId = info != null ? info.m_eventId : "null";
+                CoopDiagLog.Write("NARRATION_PANEL_EXEC", $"type={panelType} eventId={evId} obj={__instance.gameObject.name}");
+            }
+            catch
+            {
+            }
+        }
+
+        // =========================================================================
+        // ROAD HERO BARKS & BANTER TEXT VARIANT SYNC (Host-Authoritative in DRIVING)
+        // =========================================================================
+
+        public void OnRoadBarkSyncReceived(RoadBarkSyncPacket pkt)
+        {
+            if (pkt == null || !_net.IsGuest || !_net.IsPartnerConnected) return;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING) return;
+            if (pkt.ActorGuid == 0 || string.IsNullOrEmpty(pkt.BarkKey)) return;
+
+            PruneStaleBarkTrackers();
+
+            if (pkt.TextPatchOnly)
+            {
+                if (pkt.VariantIndex < 0) return;
+
+                // 1) If Guest's local ApplyTickTrigger/ApplyActOut already spawned this bark, re-localize it to Host's exact variant
+                for (int i = _recentGameplayBarks.Count - 1; i >= 0; i--)
+                {
+                    var rec = _recentGameplayBarks[i];
+                    if (!ReferenceEquals(rec.Instance, null) && rec.Instance != null && rec.Instance.gameObject.activeInHierarchy
+                        && rec.ActorGuid == pkt.ActorGuid
+                        && string.Equals(rec.BarkKey, pkt.BarkKey, StringComparison.Ordinal))
+                    {
+                        _recentGameplayBarks.RemoveAt(i);
+                        ApplyForcedVariantToBarkInstance(rec.Instance, pkt.BarkKey, pkt.VariantIndex);
+                        CoopDiagLog.Write("ROAD_BARK_PATCH", $"actor={pkt.ActorGuid} key={pkt.BarkKey} var={pkt.VariantIndex}");
+                        return;
+                    }
+                }
+
+                // 2) Otherwise queue the variant index so Guest's imminent ApplyTickTrigger/ApplyActOut uses it directly
+                _pendingBanterVariants.Add(new PendingBanterVariant
+                {
+                    ActorGuid = pkt.ActorGuid,
+                    BarkKey = pkt.BarkKey,
+                    VariantIndex = pkt.VariantIndex,
+                    ReceivedAt = Time.unscaledTime
+                });
+                return;
+            }
+
+            if (SpawnActorBarkMethod == null || DefaultEventReferenceBoxed == null) return;
+            if (!SingletonMonoBehaviour<BarkSpawnerSingleton>.HasInstance(false)) return;
+            var spawner = SingletonMonoBehaviour<BarkSpawnerSingleton>.Instance;
+            if (ReferenceEquals(spawner, null) || spawner == null) return;
+
+            BarkDisplayType displayType = ResolveBarkDisplayType(pkt.DisplayTypeName);
+            SourceType sourceType = ResolveSourceType(pkt.SourceTypeName);
+
+            bool prevApplying = _applyingRemoteBark;
+            int prevForced = _forcedBarkRandomIndex;
+            _applyingRemoteBark = true;
+            _forcedBarkRandomIndex = pkt.VariantIndex;
+            try
+            {
+                SpawnActorBarkMethod.Invoke(spawner, new object[]
+                {
+                    pkt.ActorGuid,
+                    pkt.BarkKey,
+                    displayType,
+                    sourceType,
+                    pkt.SourceId ?? string.Empty,
+                    DefaultEventReferenceBoxed
+                });
+                CoopDiagLog.Write("ROAD_BARK_APPLY", $"actor={pkt.ActorGuid} key={pkt.BarkKey} var={pkt.VariantIndex}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[RoadSync] Ошибка воспроизведения реплики героя ({pkt.BarkKey}): {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemoteBark = prevApplying;
+                _forcedBarkRandomIndex = prevForced;
+            }
+        }
+
+        private void ApplyForcedVariantToBarkInstance(BarkInstanceBhv barkInstance, string barkKey, int variantIndex)
+        {
+            if (ReferenceEquals(barkInstance, null) || barkInstance == null || string.IsNullOrEmpty(barkKey) || variantIndex < 0) return;
+            int prevForced = _forcedBarkRandomIndex;
+            _forcedBarkRandomIndex = variantIndex;
+            try
+            {
+                var ctx = barkInstance.DataContext;
+                if (!ReferenceEquals(ctx, null) && ctx != null)
+                {
+                    ctx.SetStringValue("bark_text", barkKey);
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                _forcedBarkRandomIndex = prevForced;
+            }
+        }
+
+        private void PruneStaleBarkTrackers()
+        {
+            float now = Time.unscaledTime;
+            for (int i = _pendingBanterVariants.Count - 1; i >= 0; i--)
+            {
+                if (now - _pendingBanterVariants[i].ReceivedAt > 4.0f)
+                {
+                    _pendingBanterVariants.RemoveAt(i);
+                }
+            }
+            for (int i = _recentGameplayBarks.Count - 1; i >= 0; i--)
+            {
+                var rec = _recentGameplayBarks[i];
+                if (now - rec.SpawnedAt > 4.0f || ReferenceEquals(rec.Instance, null) || rec.Instance == null)
+                {
+                    _recentGameplayBarks.RemoveAt(i);
+                }
+            }
+        }
+
+        private int ConsumePendingBanterVariant(uint actorGuid, string barkKey)
+        {
+            PruneStaleBarkTrackers();
+            for (int i = 0; i < _pendingBanterVariants.Count; i++)
+            {
+                var p = _pendingBanterVariants[i];
+                if (p.ActorGuid == actorGuid && string.Equals(p.BarkKey, barkKey, StringComparison.Ordinal))
+                {
+                    _pendingBanterVariants.RemoveAt(i);
+                    return p.VariantIndex;
+                }
+            }
+            return -1;
+        }
+
+        private static BarkDisplayType ResolveBarkDisplayType(string name)
+        {
+            if (!string.IsNullOrEmpty(name))
+            {
+                try
+                {
+                    var resolved = CustomEnum<BarkDisplayType>.Cast(name);
+                    if (resolved != null) return resolved;
+                }
+                catch
+                {
+                }
+            }
+            return BarkDisplayType.NEUTRAL;
+        }
+
+        private static SourceType ResolveSourceType(string name)
+        {
+            if (!string.IsNullOrEmpty(name))
+            {
+                try
+                {
+                    var resolved = CustomEnum<SourceType>.Cast(name);
+                    if (resolved != null) return resolved;
+                }
+                catch
+                {
+                }
+            }
+            return SourceType.DRIVING;
+        }
+
+        private static bool GuestSuppressRoadBarkPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || !inst._net.IsGuest) return true;
+            return ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING;
+        }
+
+        private static bool GuestSuppressBarkManagerProcessPrefix(BarkManager __instance, ref bool __result)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected || !inst._net.IsGuest) return true;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING) return true;
+
+            try { __instance?.ClearBarkTriggerQueue(); } catch { }
+            __result = false;
+            return false;
+        }
+
+        private static void GameplayBanterEnterPrefix()
+        {
+            var inst = Instance;
+            if (inst != null) inst._inGameplayBanterDepth++;
+        }
+
+        private static void GameplayBanterExitFinalizer()
+        {
+            var inst = Instance;
+            if (inst != null && inst._inGameplayBanterDepth > 0) inst._inGameplayBanterDepth--;
+        }
+
+        private static void SpawnActorBarkPrefix(uint actorGuid, string barkKey)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING) return;
+
+            if (inst._net.IsHost)
+            {
+                inst._capturingBarkRandomIndex = true;
+                inst._capturedBarkRandomIndex = -1;
+            }
+            else if (inst._net.IsGuest && !inst._applyingRemoteBark && inst._inGameplayBanterDepth > 0)
+            {
+                int pendingVar = inst.ConsumePendingBanterVariant(actorGuid, barkKey);
+                if (pendingVar >= 0)
+                {
+                    inst._forcedBarkRandomIndex = pendingVar;
+                }
+            }
+        }
+
+        private static void SpawnActorBarkPostfix(
+            uint actorGuid,
+            string barkKey,
+            BarkDisplayType barkDisplayType,
+            SourceType sourceType,
+            string sourceId,
+            BarkInstanceBhv __result)
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsPartnerConnected) return;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING) return;
+
+            if (inst._net.IsHost)
+            {
+                int capturedIdx = inst._capturedBarkRandomIndex;
+                inst._capturingBarkRandomIndex = false;
+                inst._capturedBarkRandomIndex = -1;
+
+                if (actorGuid == 0 || string.IsNullOrEmpty(barkKey)) return;
+
+                bool isGameplayBanter = inst._inGameplayBanterDepth > 0;
+                var pkt = new RoadBarkSyncPacket
+                {
+                    ActorGuid = actorGuid,
+                    BarkKey = barkKey,
+                    DisplayTypeName = barkDisplayType != null ? barkDisplayType.GetName() : string.Empty,
+                    SourceTypeName = sourceType != null ? sourceType.GetName() : string.Empty,
+                    SourceId = sourceId ?? string.Empty,
+                    VariantIndex = capturedIdx,
+                    TextPatchOnly = isGameplayBanter
+                };
+                inst._net.SendReliable(PacketType.RoadBarkSync, pkt.Write);
+                CoopDiagLog.Write("ROAD_BARK_OUT", $"actor={actorGuid} key={barkKey} var={capturedIdx} patchOnly={isGameplayBanter}");
+            }
+            else if (inst._net.IsGuest && !inst._applyingRemoteBark)
+            {
+                inst._forcedBarkRandomIndex = -1;
+                if (inst._inGameplayBanterDepth > 0 && !ReferenceEquals(__result, null) && __result != null && !string.IsNullOrEmpty(barkKey))
+                {
+                    inst.PruneStaleBarkTrackers();
+                    inst._recentGameplayBarks.Add(new RecentGameplayBark
+                    {
+                        Instance = __result,
+                        ActorGuid = actorGuid,
+                        BarkKey = barkKey,
+                        SpawnedAt = Time.unscaledTime
+                    });
+                }
+            }
+        }
+
+        private static bool NextRandomStringsIndexPrefix(int stringCount, ref int __result)
+        {
+            var inst = Instance;
+            if (inst == null || inst._forcedBarkRandomIndex < 0 || stringCount <= 0) return true;
+            __result = Mathf.Clamp(inst._forcedBarkRandomIndex, 0, stringCount - 1);
+            return false;
+        }
+
+        private static void NextRandomStringsIndexPostfix(int __result)
+        {
+            var inst = Instance;
+            if (inst != null && inst._capturingBarkRandomIndex)
+            {
+                inst._capturedBarkRandomIndex = __result;
             }
         }
     }

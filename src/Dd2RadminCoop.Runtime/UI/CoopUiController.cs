@@ -339,6 +339,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 CorePlugin.TabSync.DrawBarrierOverlayOnGui();
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
+                CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
                 CorePlugin.CursorOverlay.DrawOnGui();
 
                 if (_menuOpen)
@@ -407,7 +408,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             string modeBadge = rules.FullSyncMode
                 ? "<color=#6ef78d>Полная синхр.</color>"
-                : "<color=#ffd166>Режим Хоста</color>";
+                : "<color=#ffd166>Свободный режим</color>";
             _hudLineMode = $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>";
 
             if (mode == GameModeType.HERO_SELECT)
@@ -1015,28 +1016,20 @@ namespace Dd2RadminCoop.Plugin.UI
             GUI.enabled = canEditRules;
 
             bool newFullSync = GUILayout.Toggle(rules.FullSyncMode,
-                " Режим полной синхронизации (FullSyncMode) — основной режим");
+                " Режим полной синхронизации (FullSyncMode)");
             GUILayout.Label(rules.FullSyncMode
-                ? "  • Вкл: оба переключают вкладки Алтаря/Трактира (барьер синхр.), оба покупают, выбирают и отправляются в путь. Без кнопки «Готов»."
-                : "  • Выкл: вкладки независимы; выезд (Embark) и выборы событий принимает Хост; оба покупают и выбирают развилки (first wins).");
+                ? "  • Вкл (по умолчанию): все вкладки, экраны и действия на Алтаре, Перекрёстке и в Трактире отображаются одинаково у обоих (в пути и в бою меню локальны)."
+                : "  • Выкл (свободный режим): оба свободно ходят по любым меню/вкладкам, тратят свечи и ресурсы, покупают и готовят своих героев параллельно.");
 
-            GUI.enabled = canEditRules && rules.FullSyncMode;
-            bool newSyncInnCrossroads = GUILayout.Toggle(rules.SyncInnAndCrossroadsTabs,
-                " Синхронизация вкладок Трактира и Перекрёстка");
-            GUILayout.Label(rules.FullSyncMode
-                ? (rules.SyncInnAndCrossroadsTabs
-                    ? "    • Вкл: вкладки Трактира (Лавка, Тренер, Госпиталь, Карта, Герой и его разделы) и панели Перекрёстка синхронизируются."
-                    : "    • Выкл: вкладки Трактира и Перекрёстка независимы у каждого игрока (покупки, навыки, пути и выезд синхронизируются).")
-                : "    • Доступно при включённом режиме полной синхронизации.");
-
-            GUILayout.Label("  • Всегда: бой строго 2+2 по выбранным героям, мини-игра Святилища у владельца героя, в пути вкладки локальны, пауза по Esc отключена.");
+            GUILayout.Label("  • Всегда: чужие экипированные вещицы, боевые предметы, навыки и Путь на Перекрёстке защищены (отдаются через AFK); рюкзак, еда/предметы Трактира, дилижанс, Лавка, Госпиталь, перестановка и выезд доступны обоим.");
+            GUILayout.Label("  • Бой строго 2+2 по выбранным героям, Святилище у владельца героя, пауза по Esc отключена.");
 
             GUI.enabled = true;
 
-            if (canEditRules && (newFullSync != rules.FullSyncMode || newSyncInnCrossroads != rules.SyncInnAndCrossroadsTabs))
+            if (canEditRules && newFullSync != rules.FullSyncMode)
             {
                 rules.FullSyncMode = newFullSync;
-                rules.SyncInnAndCrossroadsTabs = newSyncInnCrossroads;
+                rules.SyncInnAndCrossroadsTabs = newFullSync;
                 rules.Normalize();
                 CorePlugin.TabSync.Reset();
                 CorePlugin.Settings.SaveRulesToConfig(rules);

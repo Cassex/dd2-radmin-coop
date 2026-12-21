@@ -4,13 +4,19 @@ using System.Linq;
 using System.Reflection;
 using Assets.Code.Actor;
 using Assets.Code.Actor.Events;
+using Assets.Code.AltarOfHope;
 using Assets.Code.Boss;
 using Assets.Code.Campaign;
 using Assets.Code.Game;
+using Assets.Code.Item;
+using Assets.Code.Item.Events;
 using Assets.Code.Library;
+using Assets.Code.Loadout;
 using Assets.Code.Options;
 using Assets.Code.Profile;
+using Assets.Code.Rules;
 using Assets.Code.Run;
+using Assets.Code.Source;
 using Assets.Code.UI;
 using Assets.Code.UI.Events;
 using Assets.Code.UI.HeroSelect;
@@ -41,6 +47,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private static readonly AccessTools.FieldRef<HeroSelectBhv, List<uint>> SelectedActorGuidsRef =
             AccessTools.FieldRefAccess<HeroSelectBhv, List<uint>>("m_SelectedActorGuids");
+
+        private static readonly AccessTools.FieldRef<HeroSelectBhv, List<HeroSelectActorUIBhv>> HeroSelectRosterObjectsRef =
+            AccessTools.FieldRefAccess<HeroSelectBhv, List<HeroSelectActorUIBhv>>("m_HeroSelectRosterObjects");
 
         private static readonly AccessTools.FieldRef<HeroSelectBhv, string> HeroSelectSelectedPathIdRef =
             AccessTools.FieldRefAccess<HeroSelectBhv, string>("m_SelectedPathId");
@@ -86,6 +95,45 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private static readonly MethodInfo HeroSelectSpawnActorMethod =
             AccessTools.Method(typeof(HeroSelectBhv), "SpawnActor", new[] { typeof(uint) });
+
+        private static readonly MethodInfo HeroSelectRepopulatePartyLoadoutsMethod =
+            AccessTools.Method(typeof(HeroSelectBhv), "RepopulatePartyLoadouts");
+
+        private static readonly MethodInfo SkillLoadoutRepopulateMethod =
+            AccessTools.Method(typeof(SkillLoadoutWidgetBhv), "RepopulateLoadouts");
+
+        private static readonly AccessTools.FieldRef<PlayerLoadoutMgr, PlayerLoadoutSaveInstance> LoadoutMgrSaveInstRef =
+            AccessTools.FieldRefAccess<PlayerLoadoutMgr, PlayerLoadoutSaveInstance>("m_SaveInstance");
+
+        private static readonly AccessTools.FieldRef<PlayerLoadoutMgr, bool> LoadoutMgrHasChangedRef =
+            AccessTools.FieldRefAccess<PlayerLoadoutMgr, bool>("m_HasChangedSinceLastSave");
+
+        private static readonly AccessTools.FieldRef<ActorLoadout, uint> ActorLoadoutGuidRef =
+            AccessTools.FieldRefAccess<ActorLoadout, uint>("m_ActorLoadoutGuid");
+
+        private static readonly AccessTools.FieldRef<PartyLoadout, uint> PartyLoadoutGuidRef =
+            AccessTools.FieldRefAccess<PartyLoadout, uint>("m_PartyLoadoutGuid");
+
+        private static readonly AccessTools.FieldRef<LoadoutSelectBhv, ActorInstance> LoadoutSelectActorRef =
+            AccessTools.FieldRefAccess<LoadoutSelectBhv, ActorInstance>("m_actorInstance");
+
+        private static readonly AccessTools.FieldRef<LoadoutSelectBhv, ActorLoadout> LoadoutSelectSkillRef =
+            AccessTools.FieldRefAccess<LoadoutSelectBhv, ActorLoadout>("m_skillLoadout");
+
+        private static readonly AccessTools.FieldRef<LoadoutSelectBhv, PartyLoadout> LoadoutSelectPartyRef =
+            AccessTools.FieldRefAccess<LoadoutSelectBhv, PartyLoadout>("m_partyLoadout");
+
+        private static readonly AccessTools.FieldRef<LoadoutSelectBhv, TMP_InputField> LoadoutSelectInputRef =
+            AccessTools.FieldRefAccess<LoadoutSelectBhv, TMP_InputField>("m_nameInputLabel");
+
+        private static readonly AccessTools.FieldRef<LoadoutSelectBhv, string> LoadoutSelectLastNameRef =
+            AccessTools.FieldRefAccess<LoadoutSelectBhv, string>("m_lastValidName");
+
+        private static readonly AccessTools.FieldRef<SkillLoadoutWidgetBhv, ActorInstance> SkillLoadoutWidgetActorRef =
+            AccessTools.FieldRefAccess<SkillLoadoutWidgetBhv, ActorInstance>("m_actorInstance");
+
+        private static readonly AccessTools.FieldRef<CharacterSheetCosmeticsBhv, uint> CosmeticsCurActorGuidRef =
+            AccessTools.FieldRefAccess<CharacterSheetCosmeticsBhv, uint>("m_curActorGuid");
 
         private readonly CoopNetworkTransport _net;
         private readonly HeroOwnershipRegistry _ownership;
@@ -174,12 +222,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 postfix: nameof(CrossroadsResetActorPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "OnActorSelected",
+                prefix: nameof(HeroSelectOnActorSelectedPrefix), postfix: nameof(HeroSelectOnActorSelectedPostfix));
 
-            // Character Sheet skills & saved hero loadouts
+            // Character Sheet skills, cosmetics & saved hero/party loadouts (Host-authoritative save in loadout_<profile>.json)
             TryPatch(harmony, typeof(CharacterSheetSkillButtonBhv), "OnClick",
                 prefix: nameof(CharacterSheetSkillButtonOnClickPrefix));
+            TryPatch(harmony, typeof(CharacterSheetCosmeticsBhv), "OnKitButtonPressed",
+                prefix: nameof(CosmeticButtonPressedPrefix));
+            TryPatch(harmony, typeof(CharacterSheetCosmeticsBhv), "OnPaletteButtonPressed",
+                prefix: nameof(CosmeticButtonPressedPrefix));
+            TryPatch(harmony, typeof(CharacterSheetCosmeticsBhv), "OnHeroSkinButtonPressed",
+                prefix: nameof(CosmeticButtonPressedPrefix));
             TryPatch(harmony, typeof(LoadoutSelectBhv), "OnClickSubmit",
                 prefix: nameof(LoadoutSelectSubmitPrefix), postfix: nameof(LoadoutSelectSubmitPostfix));
+            TryPatch(harmony, typeof(LoadoutSelectBhv), "OnEditNameButtonPressed",
+                prefix: nameof(LoadoutEditNameButtonPrefix));
+            TryPatch(harmony, typeof(LoadoutSelectBhv), "OnEditNameComplete",
+                prefix: nameof(LoadoutRenamePrefix), postfix: nameof(HostLoadoutMutatedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "OnAddLoadoutButton",
+                prefix: nameof(PartyLoadoutAddPrefix), postfix: nameof(HostLoadoutMutatedPostfix));
+            TryPatch(harmony, typeof(HeroSelectBhv), "OnDeleteLoadoutButton",
+                prefix: nameof(PartyLoadoutDeletePrefix), postfix: nameof(HostLoadoutMutatedPostfix));
+            TryPatch(harmony, typeof(SkillLoadoutWidgetBhv), "OnAddLoadoutButton",
+                prefix: nameof(SkillLoadoutAddPrefix), postfix: nameof(HostLoadoutMutatedPostfix));
+            TryPatch(harmony, typeof(SkillLoadoutWidgetBhv), "OnSaveLoadout",
+                prefix: nameof(SkillLoadoutAddPrefix), postfix: nameof(HostLoadoutMutatedPostfix));
+            TryPatch(harmony, typeof(SkillLoadoutWidgetBhv), "OnDeleteLoadoutButton",
+                prefix: nameof(SkillLoadoutDeletePrefix), postfix: nameof(HostLoadoutMutatedPostfix));
             TryPatch(harmony, typeof(EventActorChangeSkillEquipped), "Trigger",
                 prefix: nameof(ChangeSkillEquippedPrefix));
 
@@ -239,6 +309,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 _barrier.BeginStage(BarrierStage.CrossroadsEmbark);
                 CaptureCurrentCrossroadsOwnership();
+                if (_net.IsHost && _net.IsPartnerConnected)
+                {
+                    BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
+                }
+            }
+            else if (newMode == GameModeType.INN)
+            {
+                if (_net.IsHost && _net.IsPartnerConnected)
+                {
+                    BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
+                }
             }
         }
 
@@ -334,6 +415,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     case CampaignActionType.CrossroadsFullRosterSync:
                     {
                         ApplyRemoteCrossroadsFullRoster(pkt.SenderPeerId, pkt.StringArg1, applyAllSlots: pkt.BoolArg);
+                        break;
+                    }
+
+                    case CampaignActionType.CrossroadsSelectPreviewHero:
+                    {
+                        ApplyRemoteCrossroadsPreviewHero(pkt.ActorGuid);
+                        break;
+                    }
+
+                    case CampaignActionType.SyncLoadoutsSnapshot:
+                    {
+                        ApplyRemoteLoadoutsSnapshot(pkt.StringArg1);
                         break;
                     }
 
@@ -563,7 +656,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         }
                         else if (req.SlotIndex >= 0 && req.ActorGuid == 0)
                         {
-                            hs.ClearRosterIndex(req.SlotIndex);
+                            ClearRosterSlotWithVisual(hs, req.SlotIndex);
                         }
                         else if (req.SlotIndex >= 0 && req.ActorGuid != 0)
                         {
@@ -606,6 +699,37 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     break;
                 }
 
+                case CampaignActionType.CrossroadsSelectPreviewHero:
+                {
+                    if (req.ActorGuid == 0) return;
+                    if (!rules.ShouldSyncInnAndCrossroadsWindows()) return;
+
+                    _applyingRemote = true;
+                    try
+                    {
+                        ApplyRemoteCrossroadsPreviewHero(req.ActorGuid);
+                    }
+                    finally
+                    {
+                        _applyingRemote = false;
+                    }
+
+                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = req.SenderPeerId,
+                        IsRequestToHost = false,
+                        ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
+                        ActorGuid = req.ActorGuid
+                    }.Write);
+                    break;
+                }
+
+                case CampaignActionType.LoadoutMutationRequest:
+                {
+                    HandleLoadoutMutationRequestOnHost(req);
+                    break;
+                }
+
                 case CampaignActionType.CrossroadsFullRosterSync:
                 {
                     var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
@@ -631,8 +755,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                                 {
                                     uint g1 = current[idx1];
                                     uint g2 = current[idx2];
-                                    if (g1 != 0) hs.ClearRosterIndex(idx1);
-                                    if (g2 != 0) hs.ClearRosterIndex(idx2);
+                                    if (g1 != 0) ClearRosterSlotWithVisual(hs, idx1);
+                                    if (g2 != 0) ClearRosterSlotWithVisual(hs, idx2);
                                     if (g2 != 0) hs.SetHeroSelection(g2, idx1, playNarration: false);
                                     if (g1 != 0) hs.SetHeroSelection(g1, idx2, playNarration: false);
                                 }
@@ -1108,14 +1232,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             _pushToast($"{_net.PartnerName} подписал главу «{label}» — поставьте вашу подпись!");
         }
 
+        private float _lastBossCommitExecutedAt = -10f;
+
         private void ApplyRemoteBossCommit(string bossId)
         {
+            if (Time.unscaledTime - _lastBossCommitExecutedAt < 2.0f) return;
             CoopDiagLog.Write("BOSS_COMMIT_IN", $"bossId={bossId}");
             ExecuteBossConfirmLocally(bossId);
         }
 
         private void ExecuteBossConfirmLocally(string bossId)
         {
+            if (Time.unscaledTime - _lastBossCommitExecutedAt < 2.0f) return;
+            _lastBossCommitExecutedAt = Time.unscaledTime;
             ClearBossSignatureState(restoreButtons: true);
 
             var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
@@ -1196,6 +1325,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (string.Equals(inst._remoteBossSignedId, bossId, StringComparison.OrdinalIgnoreCase))
             {
                 // Companion already signed this exact chapter -> both proceed immediately!
+                inst._lastBossCommitExecutedAt = Time.unscaledTime;
                 inst.ClearBossSignatureState(restoreButtons: false);
                 inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
                 {
@@ -1461,6 +1591,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 CoopDiagLog.Write("ALTAR_SPEND_APPLY", $"track={trackId} amount={spendValue} spent={spent} updatedUi={updatedUi}");
                 if (spent)
                 {
+                    if (!updatedUi)
+                    {
+                        try { SaveUtils.SaveCurrentProfile(); } catch { }
+                    }
                     _pushToast($"Алтарь Надежды: потрачено {spendValue:0.#} свеч ({trackId})");
                 }
                 else
@@ -1588,7 +1722,89 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             CoopDiagLog.Write("ALTAR_ITEM_APPLY", $"table={tableId} foundBtn={found} hasRng={!string.IsNullOrEmpty(preRngB64)}");
             if (!found)
             {
-                _log.LogWarning($"[CampaignSync] Кнопка Поля трудов не найдена для table={tableId}");
+                // Headless fallback for Free Mode (FullSyncMode=false) when partner is on a different Altar subscreen
+                ApplyRemoteAltarItemPurchaseHeadless(tableId);
+            }
+        }
+
+        private void ApplyRemoteAltarItemPurchaseHeadless(string tableId)
+        {
+            try
+            {
+                var profile = SingletonMonoBehaviour<ProfileBhv>.HasInstance(false)
+                    ? SingletonMonoBehaviour<ProfileBhv>.Instance?.GetCurrentProfile()
+                    : null;
+                if (profile == null) return;
+
+                if (profile.HasPossibleUnlockTableRoll(tableId))
+                {
+                    var costDef = profile.GetUnlockTableCost(tableId);
+                    var unlockedIds = profile.TryUnlockTableRoll(tableId, SourceType.RUN, ignoreCost: false);
+                    if (unlockedIds != null && unlockedIds.Count > 0)
+                    {
+                        var itemLib = SingletonMonoBehaviour<Library<string, ItemDefinition>>.HasInstance(false)
+                            ? SingletonMonoBehaviour<Library<string, ItemDefinition>>.Instance
+                            : null;
+                        var gt = Singleton<GameTypeMgr>.Instance;
+                        var inv = gt?.PlayerInventory;
+                        var libItem = LibraryItem.LibraryItemInstance;
+
+                        string firstItemId = null;
+                        foreach (string unlockId in unlockedIds)
+                        {
+                            var itemIds = libItem?.GetItemIdsForUnlockId(unlockId);
+                            if (itemIds != null && itemLib != null && inv != null)
+                            {
+                                foreach (string itemId in itemIds)
+                                {
+                                    if (firstItemId == null) firstItemId = itemId;
+                                    if (itemLib.TryGetLibraryElement(itemId, out ItemDefinition def) && def != null)
+                                    {
+                                        inv.AddItemsWithOverflow(def, def.m_maxQty, false);
+                                    }
+                                }
+                            }
+                        }
+
+                        try
+                        {
+                            int costCandles = costDef != null ? Mathf.RoundToInt(costDef.GetProfileValueValue(1f)) : 0;
+                            EventItemUnlocked.Trigger(firstItemId ?? unlockedIds[0], tableId, costCandles);
+                        }
+                        catch
+                        {
+                        }
+                        try { SaveUtils.SaveCurrentProfile(); } catch { }
+                        CoopDiagLog.Write("ALTAR_ITEM_HEADLESS", $"table={tableId} unlocked={unlockedIds.Count}");
+                        _pushToast($"Алтарь Надежды: открыт предмет ({tableId})");
+                        return;
+                    }
+                }
+
+                // Try repeatable item fallback if tableId encodes an ItemType name
+                if (SingletonMonoBehaviour<AltarOfHopeBhv>.HasInstance(false) && SingletonMonoBehaviour<AltarOfHopeBhv>.Instance != null)
+                {
+                    foreach (var it in CustomEnum<ItemType>.GetInstances())
+                    {
+                        if (it != null && tableId.IndexOf(it.GetName(), StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            string bought = SingletonMonoBehaviour<AltarOfHopeBhv>.Instance.TryPurchaseRepeatableItem(it);
+                            if (!string.IsNullOrEmpty(bought))
+                            {
+                                try { SaveUtils.SaveCurrentProfile(); } catch { }
+                                CoopDiagLog.Write("ALTAR_ITEM_HEADLESS_REPEAT", $"table={tableId} item={bought}");
+                                _pushToast($"Алтарь Надежды: получен предмет ({bought})");
+                                return;
+                            }
+                        }
+                    }
+                }
+
+                _log.LogWarning($"[CampaignSync] Фоновая покупка Поля трудов не смогла применить table={tableId}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CampaignSync] Ошибка фоновой покупки Поля трудов ({tableId}): {ex.Message}");
             }
         }
 
@@ -1816,13 +2032,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     ApplyRemoteCrossroadsPath(actorGuid, pathId, fromPartner: false);
                 }
 
-                if (obj["skills"] is JArray skillsArr && skillsArr.Count > 0)
+                if (obj["skills"] is JArray skillsArr)
                 {
                     var skillList = skillsArr.Select(t => t.Value<string>()).Where(s => !string.IsNullOrEmpty(s)).ToList();
+                    actor.UnequipAllPossibleCombatSkills();
                     if (skillList.Count > 0)
                     {
                         actor.SetBaseCombatSkillIdsEquipped(skillList);
                     }
+                    try { EventActorChangeSkillEquipped.Trigger(actorGuid, string.Empty, true, true); } catch { }
                 }
 
                 if (!string.IsNullOrEmpty(name) && !string.Equals(actor.ActorName, name, StringComparison.Ordinal))
@@ -1992,6 +2210,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        private static void ClearRosterSlotWithVisual(HeroSelectBhv hs, int index)
+        {
+            if (hs == null || index < 0) return;
+
+            List<uint> selected = SelectedActorGuidsRef(hs);
+            if (selected == null || index >= selected.Count) return;
+
+            hs.ClearRosterIndex(index);
+
+            // HeroSelectBhv.ClearRosterIndex does not clear m_HeroSelectRosterObjects[index];
+            // reset the visual slot explicitly so stale portraits never linger.
+            List<HeroSelectActorUIBhv> rosterObjects = HeroSelectRosterObjectsRef(hs);
+            if (rosterObjects != null && index < rosterObjects.Count && rosterObjects[index] != null)
+            {
+                rosterObjects[index].Populate(0, null, null);
+            }
+        }
+
         private void ApplyRemoteCrossroadsFullRoster(byte senderPeerId, string encodedGuids, bool applyAllSlots)
         {
             if (string.IsNullOrWhiteSpace(encodedGuids)) return;
@@ -2014,7 +2250,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 if (current != null && current[i] != 0 && current[i] != target[i])
                 {
-                    hs.ClearRosterIndex(i);
+                    ClearRosterSlotWithVisual(hs, i);
                 }
             }
 
@@ -2233,6 +2469,66 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
+        private void ApplyRemoteCrossroadsPreviewHero(uint actorGuid)
+        {
+            if (actorGuid == 0) return;
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs == null || !hs.isActiveAndEnabled) return;
+            if (hs.GetSpawnedActorGuid() == actorGuid) return;
+            if (hs.SelectingRosterSlot) return;
+
+            HeroSelectActorUIBhv heroObj = hs.GetHeroSelectObject(actorGuid);
+            if (heroObj == null) return;
+
+            hs.OnActorSelected(heroObj, false);
+            CoopDiagLog.Write("CROSSROADS_PREVIEW_APPLY", $"actor={actorGuid}");
+        }
+
+        private static void HeroSelectOnActorSelectedPrefix(HeroSelectBhv __instance, out uint __state)
+        {
+            __state = __instance != null ? __instance.GetSpawnedActorGuid() : 0u;
+        }
+
+        private static void HeroSelectOnActorSelectedPostfix(HeroSelectBhv __instance, uint __state)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
+            if (Dd2RadminCoop.Plugin.Sync.UI.WindowTabSyncController.Instance != null
+                && Dd2RadminCoop.Plugin.Sync.UI.WindowTabSyncController.Instance.IsApplyingRemote)
+            {
+                return;
+            }
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
+
+            var rules = inst._getRules();
+            if (rules == null || !rules.ShouldSyncInnAndCrossroadsWindows()) return;
+
+            uint newGuid = __instance.GetSpawnedActorGuid();
+            if (newGuid == 0 || newGuid == __state) return;
+
+            if (inst._net.IsGuest)
+            {
+                CoopDiagLog.Write("CROSSROADS_PREVIEW_REQ", $"actor={newGuid}");
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
+                    ActorGuid = newGuid
+                }.Write);
+                return;
+            }
+
+            CoopDiagLog.Write("CROSSROADS_PREVIEW_OUT", $"actor={newGuid}");
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                IsRequestToHost = false,
+                ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
+                ActorGuid = newGuid
+            }.Write);
+        }
+
         private static bool HeroSelectSetPathPrefix(HeroSelectBhv __instance)
         {
             var inst = Instance;
@@ -2241,6 +2537,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             uint guid = __instance.GetSpawnedActorGuid();
             string pathId = HeroSelectSelectedPathIdRef(__instance) ?? string.Empty;
             if (guid == 0 || string.IsNullOrEmpty(pathId)) return true;
+
+            inst.EnsureOwnershipLoadedForMode(GameModeType.HERO_SELECT);
+            if (!inst.CanCustomizeHeroInMode(GameModeType.HERO_SELECT, guid))
+            {
+                inst._pushToast("Путь этого героя меняет его владелец (или через AFK)!");
+                return false;
+            }
 
             if (inst._net.IsGuest)
             {
@@ -2281,23 +2584,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
-        private static void CrossroadsResetActorPostfix(uint actorGuid)
+        private static void CrossroadsResetActorPostfix(uint resetActorGuid)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || actorGuid == 0) return;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || resetActorGuid == 0) return;
             if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
 
-            CoopDiagLog.Write("CROSSROADS_RESET_OUT", $"actor={actorGuid}");
+            CoopDiagLog.Write("CROSSROADS_RESET_OUT", $"actor={resetActorGuid}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = inst._net.LocalPeerId,
                 IsRequestToHost = false,
                 ActionType = CampaignActionType.CrossroadsResetHero,
-                ActorGuid = actorGuid
+                ActorGuid = resetActorGuid
             }.Write);
 
             // Follow up with exact post-reset state (rolled name, default path, skills)
-            inst.BroadcastCrossroadsHeroState(actorGuid);
+            inst.BroadcastCrossroadsHeroState(resetActorGuid);
         }
 
         private void EnsureOwnershipLoadedForMode(GameModeType mode)
@@ -2417,32 +2720,476 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        private static bool LoadoutSelectSubmitPrefix(LoadoutSelectBhv __instance)
+        private static bool CosmeticButtonPressedPrefix(CharacterSheetCosmeticsBhv __instance)
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
 
-            var actor = Traverse.Create(__instance).Field("m_actorInstance").GetValue<ActorInstance>();
-            if (actor == null || actor.ActorGuid == 0) return true;
+            uint actorGuid = CosmeticsCurActorGuidRef(__instance);
+            if (actorGuid == 0) return true;
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             inst.EnsureOwnershipLoadedForMode(mode);
 
-            if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+            if (!inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                inst._pushToast("Наборы навыков этого героя меняет его владелец!");
+                inst._pushToast("Косметику этого героя меняет его владелец (или через AFK)!");
                 return false;
             }
 
             return true;
         }
 
-        private static void LoadoutSelectSubmitPostfix(LoadoutSelectBhv __instance)
+        // =========================================================================
+        // PARTY & SKILL LOADOUTS (AUTHORITATIVE SAVE IN HOST PROFILE loadout_N.json)
+        // =========================================================================
+
+        public void BroadcastLoadoutsSnapshot(bool saveToDiskFirst)
         {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            if (!SingletonMonoBehaviour<PlayerLoadoutMgr>.HasInstance(false)) return;
+            var mgr = SingletonMonoBehaviour<PlayerLoadoutMgr>.Instance;
+            if (mgr == null) return;
+
+            try
+            {
+                var saveInst = LoadoutMgrSaveInstRef(mgr);
+                if (saveInst == null) return;
+
+                if (saveToDiskFirst)
+                {
+                    LoadoutMgrHasChangedRef(mgr) = true;
+                    try { SaveUtils.SavePlayerLoadoutManager(); } catch (Exception ex) { _log.LogWarning($"[LoadoutSync] Ошибка сохранения loadout в профиль Хоста: {ex.Message}"); }
+                }
+
+                JToken token = saveInst.ToJson();
+                if (token == null) return;
+
+                byte[] compressed = SaveArchiveBundler.CompressUtf8(token.ToString(Formatting.None));
+                string b64 = Convert.ToBase64String(compressed);
+                CoopDiagLog.Write("LOADOUTS_SNAPSHOT_OUT", $"bytes={compressed.Length} saved={saveToDiskFirst}");
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.SyncLoadoutsSnapshot,
+                    StringArg1 = b64
+                }.Write);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[LoadoutSync] Ошибка отправки снимка сочетаний: {ex.Message}");
+            }
+        }
+
+        private void ApplyRemoteLoadoutsSnapshot(string b64)
+        {
+            if (string.IsNullOrEmpty(b64)) return;
+            if (!SingletonMonoBehaviour<PlayerLoadoutMgr>.HasInstance(false)) return;
+            var mgr = SingletonMonoBehaviour<PlayerLoadoutMgr>.Instance;
+            if (mgr == null) return;
+
+            try
+            {
+                byte[] compressed = Convert.FromBase64String(b64);
+                string json = SaveArchiveBundler.DecompressUtf8(compressed);
+                if (string.IsNullOrEmpty(json)) return;
+
+                JToken token = JToken.Parse(json);
+                PlayerLoadoutSaveInstance restored = PlayerLoadoutSaveInstance.FromJson(token);
+                if (restored == null) return;
+
+                LoadoutMgrSaveInstRef(mgr) = restored;
+                LoadoutMgrHasChangedRef(mgr) = true;
+                try { SaveUtils.SavePlayerLoadoutManager(); } catch { }
+
+                RefreshOpenLoadoutUis();
+                CoopDiagLog.Write("LOADOUTS_SNAPSHOT_APPLY", $"bytes={compressed.Length}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[LoadoutSync] Ошибка применения снимка сочетаний: {ex.Message}");
+            }
+        }
+
+        private static void RefreshOpenLoadoutUis()
+        {
+            try
+            {
+                var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                if (hs != null && hs.isActiveAndEnabled)
+                {
+                    HeroSelectRepopulatePartyLoadoutsMethod?.Invoke(hs, null);
+                }
+
+                foreach (var sw in UnityEngine.Object.FindObjectsOfType<SkillLoadoutWidgetBhv>())
+                {
+                    if (sw != null && sw.isActiveAndEnabled)
+                    {
+                        SkillLoadoutRepopulateMethod?.Invoke(sw, null);
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private void HandleLoadoutMutationRequestOnHost(CampaignCommandPacket req)
+        {
+            if (req == null || string.IsNullOrEmpty(req.StringArg1)) return;
+            if (!SingletonMonoBehaviour<PlayerLoadoutMgr>.HasInstance(false)) return;
+            var mgr = SingletonMonoBehaviour<PlayerLoadoutMgr>.Instance;
+            if (mgr == null) return;
+
+            string cmd = req.StringArg1;
+            _applyingRemote = true;
+            try
+            {
+                if (cmd == "ADD_PARTY")
+                {
+                    var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                    if (hs == null) return;
+                    List<uint> selected = SelectedActorGuidsRef(hs);
+                    if (selected == null || selected.Any(g => g == 0)) return;
+                    int maxNum = SingletonMonoBehaviour<ProfileBhv>.HasInstance(false) && SingletonMonoBehaviour<ProfileBhv>.Instance != null
+                        ? SingletonMonoBehaviour<ProfileBhv>.Instance.m_MaxNumLoadouts
+                        : 20;
+                    if (mgr.GetPartyLoadouts().Count >= maxNum) return;
+
+                    mgr.AddPartyLoadout(selected);
+                    RefreshOpenLoadoutUis();
+                    BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                    _pushToast($"{_net.PartnerName} сохранил сочетание отряда");
+                }
+                else if (cmd.StartsWith("DEL_PARTY|", StringComparison.Ordinal))
+                {
+                    if (uint.TryParse(cmd.Substring("DEL_PARTY|".Length), out uint loGuid))
+                    {
+                        PartyLoadout lo = mgr.GetPartyLoadout(loGuid);
+                        if (lo != null)
+                        {
+                            mgr.RemovePartyLoadout(lo);
+                            RefreshOpenLoadoutUis();
+                            BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                            _pushToast($"{_net.PartnerName} удалил сочетание отряда");
+                        }
+                    }
+                }
+                else if (cmd.StartsWith("REN_PARTY|", StringComparison.Ordinal))
+                {
+                    string[] parts = cmd.Split(new[] { '|' }, 3);
+                    if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
+                    {
+                        PartyLoadout lo = mgr.GetPartyLoadout(loGuid);
+                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        {
+                            lo.SetName(parts[2].Trim());
+                            RefreshOpenLoadoutUis();
+                            BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                        }
+                    }
+                }
+                else if (cmd.StartsWith("APPLY_PARTY|", StringComparison.Ordinal))
+                {
+                    if (uint.TryParse(cmd.Substring("APPLY_PARTY|".Length), out uint loGuid))
+                    {
+                        PartyLoadout lo = mgr.GetPartyLoadout(loGuid);
+                        var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                        if (lo != null && hs != null)
+                        {
+                            List<uint> guids = lo.GetPartyActorGuidsFromLoadoutAndSetLoadouts();
+                            if (guids != null && guids.Count > 0)
+                            {
+                                hs.SetPartyLoadout(guids);
+                                _barrier.SetReady(req.SenderPeerId, false);
+                                BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
+                            }
+                        }
+                    }
+                }
+                else if (cmd.StartsWith("ADD_ACTOR|", StringComparison.Ordinal))
+                {
+                    if (uint.TryParse(cmd.Substring("ADD_ACTOR|".Length), out uint actorGuid))
+                    {
+                        ActorInstance actor = FindActorInstance(actorGuid);
+                        if (actor == null) return;
+                        int maxSkills = RulesManager.GetRules<HeroRules>()?.m_MaxNumSkillLoadouts ?? 20;
+                        if (mgr.GetActorLoadouts(actor.ActorDataId, false).Count >= maxSkills) return;
+
+                        mgr.AddActorLoadout(actor, false, false);
+                        RefreshOpenLoadoutUis();
+                        BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                        _pushToast($"{_net.PartnerName} сохранил сочетание навыков ({actor.ActorName})");
+                    }
+                }
+                else if (cmd.StartsWith("DEL_ACTOR|", StringComparison.Ordinal))
+                {
+                    if (uint.TryParse(cmd.Substring("DEL_ACTOR|".Length), out uint loGuid))
+                    {
+                        ActorLoadout lo = mgr.GetActorLoadout(loGuid);
+                        if (lo != null)
+                        {
+                            mgr.RemoveActorLoadout(lo);
+                            RefreshOpenLoadoutUis();
+                            BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                            _pushToast($"{_net.PartnerName} удалил сочетание навыков");
+                        }
+                    }
+                }
+                else if (cmd.StartsWith("REN_ACTOR|", StringComparison.Ordinal))
+                {
+                    string[] parts = cmd.Split(new[] { '|' }, 3);
+                    if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
+                    {
+                        ActorLoadout lo = mgr.GetActorLoadout(loGuid);
+                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        {
+                            lo.SetName(parts[2].Trim());
+                            RefreshOpenLoadoutUis();
+                            BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[LoadoutSync] Ошибка обработки запроса сочетания '{cmd}': {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemote = false;
+            }
+        }
+
+        private static bool PartyLoadoutAddPrefix()
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (!inst._net.IsGuest) return true;
+
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                IsRequestToHost = true,
+                ActionType = CampaignActionType.LoadoutMutationRequest,
+                StringArg1 = "ADD_PARTY"
+            }.Write);
+            return false;
+        }
+
+        private static bool PartyLoadoutDeletePrefix(LoadoutSelectBhv loadoutSelect)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || loadoutSelect == null) return true;
+            if (!inst._net.IsGuest) return true;
+
+            PartyLoadout lo = LoadoutSelectPartyRef(loadoutSelect);
+            if (lo == null) return true;
+            uint loGuid = PartyLoadoutGuidRef(lo);
+
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                IsRequestToHost = true,
+                ActionType = CampaignActionType.LoadoutMutationRequest,
+                StringArg1 = $"DEL_PARTY|{loGuid}"
+            }.Write);
+            return false;
+        }
+
+        private static bool SkillLoadoutAddPrefix(SkillLoadoutWidgetBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            ActorInstance actor = SkillLoadoutWidgetActorRef(__instance);
+            if (actor == null || actor.ActorGuid == 0) return true;
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            inst.EnsureOwnershipLoadedForMode(mode);
+            if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+            {
+                inst._pushToast("Сохранять сочетания навыков этого героя может только его владелец (или через AFK)!");
+                return false;
+            }
+
+            if (!inst._net.IsGuest) return true;
+
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                IsRequestToHost = true,
+                ActionType = CampaignActionType.LoadoutMutationRequest,
+                StringArg1 = $"ADD_ACTOR|{actor.ActorGuid}"
+            }.Write);
+            return false;
+        }
+
+        private static bool SkillLoadoutDeletePrefix(LoadoutSelectBhv loadoutSelect)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || loadoutSelect == null) return true;
+
+            ActorInstance actor = LoadoutSelectActorRef(loadoutSelect);
+            if (actor != null && actor.ActorGuid != 0)
+            {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+                if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+                {
+                    inst._pushToast("Удалять сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    return false;
+                }
+            }
+
+            if (!inst._net.IsGuest) return true;
+
+            ActorLoadout lo = LoadoutSelectSkillRef(loadoutSelect);
+            if (lo == null) return true;
+            uint loGuid = ActorLoadoutGuidRef(lo);
+
+            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                IsRequestToHost = true,
+                ActionType = CampaignActionType.LoadoutMutationRequest,
+                StringArg1 = $"DEL_ACTOR|{loGuid}"
+            }.Write);
+            return false;
+        }
+
+        private static bool LoadoutEditNameButtonPrefix(LoadoutSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            ActorInstance actor = LoadoutSelectActorRef(__instance);
+            if (actor != null && actor.ActorGuid != 0)
+            {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+                if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+                {
+                    inst._pushToast("Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool LoadoutRenamePrefix(LoadoutSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            ActorInstance actor = LoadoutSelectActorRef(__instance);
+            if (actor != null && actor.ActorGuid != 0)
+            {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+                if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+                {
+                    var inp = LoadoutSelectInputRef(__instance);
+                    string oldName = LoadoutSelectLastNameRef(__instance);
+                    if (inp != null && !string.IsNullOrEmpty(oldName)) inp.text = oldName;
+                    inst._pushToast("Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    return false;
+                }
+            }
+
+            if (!inst._net.IsGuest) return true;
+
+            var input = LoadoutSelectInputRef(__instance);
+            string newName = (input != null ? input.text : null) ?? LoadoutSelectLastNameRef(__instance) ?? string.Empty;
+            newName = newName.Replace("|", string.Empty).Trim();
+            if (string.IsNullOrEmpty(newName)) return true;
+
+            ActorLoadout skillLo = LoadoutSelectSkillRef(__instance);
+            if (skillLo != null)
+            {
+                uint loGuid = ActorLoadoutGuidRef(skillLo);
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.LoadoutMutationRequest,
+                    StringArg1 = $"REN_ACTOR|{loGuid}|{newName}"
+                }.Write);
+                return true; // Let local input field unfocus cleanly; Host snapshot immediately overwrites with authoritative state
+            }
+
+            PartyLoadout partyLo = LoadoutSelectPartyRef(__instance);
+            if (partyLo != null)
+            {
+                uint loGuid = PartyLoadoutGuidRef(partyLo);
+                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.GuestPeerId,
+                    IsRequestToHost = true,
+                    ActionType = CampaignActionType.LoadoutMutationRequest,
+                    StringArg1 = $"REN_PARTY|{loGuid}|{newName}"
+                }.Write);
+            }
+            return true;
+        }
+
+        private static void HostLoadoutMutatedPostfix(bool __runOriginal)
+        {
+            if (!__runOriginal) return;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
+            inst.BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
+        }
+
+        private static bool LoadoutSelectSubmitPrefix(LoadoutSelectBhv __instance)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return true;
+
+            ActorInstance actor = LoadoutSelectActorRef(__instance);
+            if (actor != null && actor.ActorGuid != 0)
+            {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+
+                if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
+                {
+                    inst._pushToast("Сочетания навыков этого героя применяет его владелец (или через AFK)!");
+                    return false;
+                }
+                return true;
+            }
+
+            // Party loadout submit on Guest: forward by PartyLoadoutGuid to Host so Host applies BOTH roster AND saved hero paths/skills!
+            if (inst._net.IsGuest)
+            {
+                PartyLoadout partyLo = LoadoutSelectPartyRef(__instance);
+                if (partyLo != null)
+                {
+                    uint loGuid = PartyLoadoutGuidRef(partyLo);
+                    inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                    {
+                        SenderPeerId = SessionRules.GuestPeerId,
+                        IsRequestToHost = true,
+                        ActionType = CampaignActionType.LoadoutMutationRequest,
+                        StringArg1 = $"APPLY_PARTY|{loGuid}"
+                    }.Write);
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static void LoadoutSelectSubmitPostfix(LoadoutSelectBhv __instance, bool __runOriginal)
+        {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
 
-            var actor = Traverse.Create(__instance).Field("m_actorInstance").GetValue<ActorInstance>();
+            ActorInstance actor = LoadoutSelectActorRef(__instance);
             if (actor != null && actor.ActorGuid != 0)
             {
                 inst.BroadcastCrossroadsHeroState(actor.ActorGuid);
