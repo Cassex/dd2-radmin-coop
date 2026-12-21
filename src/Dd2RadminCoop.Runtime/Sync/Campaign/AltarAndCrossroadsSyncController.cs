@@ -1285,7 +1285,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
 
             _signedBossDisplayName = label;
-            _pushToast($"{_net.PartnerName} подписал главу «{label}» — поставьте вашу подпись!");
+            _pushToast($"{_net.PartnerName} подписал главу «{label}» — поставьте Вашу подпись!");
         }
 
         private float _lastBossCommitExecutedAt = -10f;
@@ -1462,7 +1462,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
             string prompt = string.IsNullOrEmpty(_signedBossDisplayName)
                 ? $"{partnerName} поставил подпись — подтвердите выбранную главу"
-                : $"{partnerName} подписал «{_signedBossDisplayName}» — поставьте подпись для старта";
+                : $"{partnerName} подписал «{_signedBossDisplayName}» — поставьте Вашу подпись";
 
             float bw = Mathf.Clamp(prompt.Length * 8.2f + 44f, 360f, Screen.width - 40f);
             Rect banner = new Rect((Screen.width - bw) * 0.5f, Screen.height - 62f, bw, 38f);

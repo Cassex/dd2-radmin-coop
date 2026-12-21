@@ -81,11 +81,13 @@ namespace Dd2RadminCoop.Plugin.UI
         private string _hudLineStatus = string.Empty;
         private string _hudLineMode = string.Empty;
         private string _hudLineContext = string.Empty;
-        private bool _hudShowDriverBtn;
         private string _hudLinePartnerReady = string.Empty;
         private string _hudGuestReadyBtnLabel = string.Empty;
         private bool _hudShowAfkLine;
-        private bool _hudShowSyncButtons;
+        private bool _hudShowQuickControls;
+        private bool _hudCachedMyAfk;
+        private bool _hudCachedIsDriver;
+        private string _hudAfkBtnLabel = string.Empty;
 
         public CoopUiController(Dd2RadminCoopRuntime runtime)
         {
@@ -364,12 +366,17 @@ namespace Dd2RadminCoop.Plugin.UI
         private void RefreshHudCacheIfNeeded()
         {
             var net = CorePlugin.Net;
+            var rules = CorePlugin.Rules;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             float now = Time.unscaledTime;
+            bool myAfk = net.IsHost || net.Role == TransportRole.Offline ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
+            bool isDriver = rules.DriverPeerId == net.LocalPeerId;
 
             bool stateChanged = net.Role != _hudCachedRole
                 || net.IsPartnerConnected != _hudCachedConnected
-                || mode != _hudCachedMode;
+                || mode != _hudCachedMode
+                || myAfk != _hudCachedMyAfk
+                || isDriver != _hudCachedIsDriver;
 
             if (!stateChanged && now < _nextHudRefreshAt) return;
 
@@ -377,8 +384,8 @@ namespace Dd2RadminCoop.Plugin.UI
             _hudCachedRole = net.Role;
             _hudCachedConnected = net.IsPartnerConnected;
             _hudCachedMode = mode;
-
-            var rules = CorePlugin.Rules;
+            _hudCachedMyAfk = myAfk;
+            _hudCachedIsDriver = isDriver;
 
             string roleText = net.Role switch
             {
@@ -398,11 +405,11 @@ namespace Dd2RadminCoop.Plugin.UI
 
             _hudLineMode = string.Empty;
             _hudLineContext = string.Empty;
-            _hudShowDriverBtn = false;
             _hudLinePartnerReady = string.Empty;
             _hudGuestReadyBtnLabel = string.Empty;
             _hudShowAfkLine = false;
-            _hudShowSyncButtons = false;
+            _hudShowQuickControls = false;
+            _hudAfkBtnLabel = string.Empty;
 
             if (!net.IsPartnerConnected) return;
 
@@ -417,9 +424,8 @@ namespace Dd2RadminCoop.Plugin.UI
             }
             else if (mode == GameModeType.DRIVING)
             {
-                string driverName = rules.DriverPeerId == net.LocalPeerId ? "Вы за рулём" : $"Рулит: {net.PartnerName}";
+                string driverName = isDriver ? "Вы за рулём" : $"Рулит: {net.PartnerName}";
                 _hudLineContext = $"Дилижанс: <b>{driverName}</b>";
-                _hudShowDriverBtn = true;
             }
             else if (mode == GameModeType.COMBAT || mode == GameModeType.HERO_STORY_INTRO)
             {
@@ -444,8 +450,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
             }
 
-            _hudShowAfkLine = net.IsHost ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
-            _hudShowSyncButtons = true;
+            _hudShowAfkLine = myAfk;
+            _hudShowQuickControls = true;
+            _hudAfkBtnLabel = myAfk ? "✓ AFK: ВКЛ (вернуть)" : "AFK: отдать ход";
         }
 
         private void DrawHudCorner()
@@ -474,11 +481,11 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 if (!string.IsNullOrEmpty(_hudLineStatus)) totalH += rowH + gap;
                 if (!string.IsNullOrEmpty(_hudLineMode)) totalH += rowH + gap;
-                if (!string.IsNullOrEmpty(_hudLineContext)) totalH += (_hudShowDriverBtn ? btnH : rowH) + gap;
+                if (!string.IsNullOrEmpty(_hudLineContext)) totalH += rowH + gap;
                 if (!string.IsNullOrEmpty(_hudLinePartnerReady)) totalH += rowH + gap;
                 if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel)) totalH += btnH + gap;
                 if (_hudShowAfkLine) totalH += rowH + gap;
-                if (_hudShowSyncButtons) totalH += btnH + gap;
+                if (_hudShowQuickControls) totalH += btnH + gap;
             }
 
             if (_hudPos.x < 0f)
@@ -562,22 +569,8 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (!string.IsNullOrEmpty(_hudLineContext))
             {
-                if (_hudShowDriverBtn)
-                {
-                    const float driverBtnW = 86f;
-                    if (isRepaint) GUI.Label(new Rect(curX, curY + 1f, contentW - driverBtnW - 6f, rowH), _hudLineContext, _hudSmallLabelStyle);
-                    if (GUI.Button(new Rect(curX + contentW - driverBtnW, curY, driverBtnW, btnH), "Руль (F7)"))
-                    {
-                        CorePlugin.RoadSync.RequestToggleDriver();
-                        _nextHudRefreshAt = 0f;
-                    }
-                    curY += btnH + gap;
-                }
-                else
-                {
-                    if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineContext, _hudSmallLabelStyle);
-                    curY += rowH + gap;
-                }
+                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineContext, _hudSmallLabelStyle);
+                curY += rowH + gap;
             }
 
             if (!string.IsNullOrEmpty(_hudLinePartnerReady))
@@ -603,19 +596,26 @@ namespace Dd2RadminCoop.Plugin.UI
                 curY += rowH + gap;
             }
 
-            if (_hudShowSyncButtons)
+            if (_hudShowQuickControls)
             {
                 float halfW = (contentW - 6f) * 0.5f;
-                if (GUI.Button(new Rect(curX, curY, halfW, btnH), "⟳ Синхронизация"))
+                if (GUI.Button(new Rect(curX, curY, halfW, btnH), "⇄ Руль (F7)"))
                 {
-                    CorePlugin.TriggerForceSync(fullCheckpoint: false);
+                    CorePlugin.RoadSync.RequestToggleDriver();
                     _nextHudRefreshAt = 0f;
                 }
-                if (GUI.Button(new Rect(curX + halfW + 6f, curY, halfW, btnH), "⟳ Перезагрузка"))
+
+                Color prevBg = GUI.backgroundColor;
+                if (_hudShowAfkLine)
                 {
-                    CorePlugin.TriggerForceSync(fullCheckpoint: true);
+                    GUI.backgroundColor = new Color(1f, 0.82f, 0.35f, 1f);
+                }
+                if (GUI.Button(new Rect(curX + halfW + 6f, curY, halfW, btnH), _hudAfkBtnLabel))
+                {
+                    CorePlugin.ToggleLocalAfkDelegation();
                     _nextHudRefreshAt = 0f;
                 }
+                GUI.backgroundColor = prevBg;
             }
         }
 
@@ -643,7 +643,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUILayout.BeginHorizontal();
             if (GUILayout.Toggle(_selectedTab == 0, "1. Подключение (Radmin VPN)", "Button")) _selectedTab = 0;
-            if (GUILayout.Toggle(_selectedTab == 1, "2. Герои, Правила и AFK", "Button"))
+            if (GUILayout.Toggle(_selectedTab == 1, "2. Герои, Правила и Синхр.", "Button"))
             {
                 if (_selectedTab != 1)
                 {
@@ -989,21 +989,30 @@ namespace Dd2RadminCoop.Plugin.UI
             bool canEditRules = !net.IsGuest; // Offline or Host can configure rules
             _rulesTabScroll = GUILayout.BeginScrollView(_rulesTabScroll);
 
-            GUILayout.Label("Оперативное управление в игре", _headerStyle);
-
+            GUILayout.Label("Синхронизация и перезагрузка", _headerStyle);
+            GUILayout.BeginVertical("box");
+            GUI.enabled = net.IsPartnerConnected;
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Передать / Вернуть руль (F7)", GUILayout.Height(30f)))
+            if (GUILayout.Button("⟳ Синхронизация", GUILayout.Height(30f)))
             {
-                CorePlugin.RoadSync.RequestToggleDriver();
+                CorePlugin.TriggerForceSync(fullCheckpoint: false);
+                _nextHudRefreshAt = 0f;
             }
-
-            bool myAfk = net.IsHost || net.Role == TransportRole.Offline ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
-            string afkLabel = myAfk ? "AFK ВКЛ (вернуть контроль себе)" : "AFK: доверить моих героев напарнику";
-            if (GUILayout.Button(afkLabel, GUILayout.Height(30f)))
+            if (GUILayout.Button("⟳ Перезагрузка", GUILayout.Height(30f)))
             {
-                CorePlugin.ToggleLocalAfkDelegation();
+                CorePlugin.TriggerForceSync(fullCheckpoint: true);
+                _nextHudRefreshAt = 0f;
             }
             GUILayout.EndHorizontal();
+            GUI.enabled = true;
+
+            GUILayout.Label("  • <b>Синхронизация</b> — мягкая сверка без перезагрузки сцены: снимает зависшие барьеры вкладок и боя, подравнивает дилижанс, порядок отряда, снаряжение, открытый экран, событие или лут. Используйте при мелком рассинхроне, подвисании ожидания или расхождении позиции повозки.", _hudLabelStyle);
+            GUILayout.Label("  • <b>Перезагрузка</b> — полная отправка свежего сохранения Хоста Гостю с перезагрузкой сцены и сбросом очередей/барьеров. Используйте, если мягкая синхронизация не помогла, пропали предметы/кнопки или состояние сильно разошлось.", _hudLabelStyle);
+            if (!net.IsPartnerConnected)
+            {
+                GUILayout.Label("<color=#aaaaaa>Кнопки станут доступны после подключения напарника.</color>", _hudLabelStyle);
+            }
+            GUILayout.EndVertical();
 
             GUILayout.Space(10f);
             DrawHeroAssignmentSection(canEditRules);
@@ -1018,11 +1027,10 @@ namespace Dd2RadminCoop.Plugin.UI
             bool newFullSync = GUILayout.Toggle(rules.FullSyncMode,
                 " Режим полной синхронизации (FullSyncMode)");
             GUILayout.Label(rules.FullSyncMode
-                ? "  • Вкл (по умолчанию): все вкладки, экраны и действия на Алтаре, Перекрёстке и в Трактире отображаются одинаково у обоих (в пути и в бою меню локальны)."
-                : "  • Выкл (свободный режим): оба свободно ходят по любым меню/вкладкам, тратят свечи и ресурсы, покупают и готовят своих героев параллельно.");
+                ? "  • Вкл (дублирование): Полное дублировние всех действий напарнику, кроме езды в дилижансе и боя."
+                : "  • Выкл (по умолчанию): оба свободно ходят по любым меню/вкладкам, тратят свечи и ресурсы, покупают и готовят своих героев параллельно.");
 
-            GUILayout.Label("  • Всегда: чужие экипированные вещицы, боевые предметы, навыки и Путь на Перекрёстке защищены (отдаются через AFK); рюкзак, еда/предметы Трактира, дилижанс, Лавка, Госпиталь, перестановка и выезд доступны обоим.");
-            GUILayout.Label("  • Бой строго 2+2 по выбранным героям, Святилище у владельца героя, пауза по Esc отключена.");
+            GUILayout.Label("  • Всегда: Любые изменения в снаряжении персонажа доступны только тому, кто управляет персонажем (вещицы, расходуемые предметы, переключение навыков и выбор пути). Еда/предметы трактира, дилижанс, перестановка и выезд доступны обоим.");
 
             GUI.enabled = true;
 
