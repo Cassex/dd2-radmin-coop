@@ -18,6 +18,7 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<float> HudPosX { get; }
         public ConfigEntry<float> HudPosY { get; }
         public ConfigEntry<bool> ShowPartnerCursor { get; }
+        public ConfigEntry<bool> ShowLogToasts { get; }
         public ConfigEntry<bool> LockInputOnDelayOrDesync { get; }
         public ConfigEntry<int> DisconnectTimeoutMs { get; }
 
@@ -58,6 +59,8 @@ namespace Dd2RadminCoop.Plugin.Config
                 "Позиция мини-меню HUD по вертикали.");
             ShowPartnerCursor = config.Bind("Интерфейс", "ПоказыватьУказательНапарника", true,
                 "Отображать курсор напарника и иконку его открытой вкладки на экране.");
+            ShowLogToasts = config.Bind("Интерфейс", "ОтображатьЛоги", false,
+                "Показывать все всплывающие уведомления (траты, покупки, переключения, синхронизация). Ошибки, обрыв связи и важные статусы (подпись главы, AFK, руль, запрос героя) видны всегда.");
             LockInputOnDelayOrDesync = config.Bind("Интерфейс", "БлокировкаВводаПриЗадержке", true,
                 "Блокировать ввод обоим игрокам при обнаружении длительной задержки или рассинхрона («Синхронизация с компаньоном»).");
             DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,

@@ -144,6 +144,9 @@ namespace Dd2RadminCoop.Plugin.UI
         public void PushToast(string message)
         {
             if (string.IsNullOrWhiteSpace(message)) return;
+            bool showAllLogs = CorePlugin?.Settings?.ShowLogToasts?.Value ?? false;
+            if (!showAllLogs && !ShouldAlwaysShowToast(message)) return;
+
             _toasts.Add(new ToastItem
             {
                 Text = message,
@@ -153,6 +156,42 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 _toasts.RemoveAt(0);
             }
+        }
+
+        private static bool ShouldAlwaysShowToast(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return false;
+            string m = message.ToLowerInvariant();
+
+            // Errors, failures, version mismatch, disconnect / connection loss
+            if (m.Contains("ошибк")
+                || m.Contains("не удалось")
+                || m.Contains("недоступен")
+                || m.Contains("конфликт версий")
+                || m.Contains("отключил")
+                || m.Contains("связь с хостом потеряна")
+                || m.Contains("вышел из сессии")
+                || m.Contains("таймаут"))
+            {
+                return true;
+            }
+
+            // Key gameplay statuses: Confession boss signature, AFK, wheel transfer, hero request, end-run confirmation
+            if (m.Contains("подпис")
+                || m.Contains("afk")
+                || m.Contains("руль")
+                || m.Contains("рулём")
+                || m.Contains("водител")
+                || m.Contains("запрос на героя")
+                || m.Contains("хочет взять героя")
+                || m.Contains("попросил героя")
+                || m.Contains("забрать надежду")
+                || m.Contains("завершить поход"))
+            {
+                return true;
+            }
+
+            return false;
         }
 
         public void TickUi()
@@ -1138,6 +1177,17 @@ namespace Dd2RadminCoop.Plugin.UI
             if (showHud != CorePlugin.Settings.ShowHudOverlay.Value)
             {
                 CorePlugin.Settings.ShowHudOverlay.Value = showHud;
+            }
+
+            bool showLogToasts = GUILayout.Toggle(CorePlugin.Settings.ShowLogToasts.Value,
+                " Отображать логи (все всплывающие уведомления; ошибки и важные статусы видны всегда)");
+            if (showLogToasts != CorePlugin.Settings.ShowLogToasts.Value)
+            {
+                CorePlugin.Settings.ShowLogToasts.Value = showLogToasts;
+                if (!showLogToasts)
+                {
+                    _toasts.RemoveAll(t => !ShouldAlwaysShowToast(t.Text));
+                }
             }
 
             if (CanAccessDeveloperMenu)

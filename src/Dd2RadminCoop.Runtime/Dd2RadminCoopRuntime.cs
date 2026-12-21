@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.12";
+        public const string PluginVersion = "1.2.13";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
