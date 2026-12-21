@@ -491,7 +491,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
         }
 
-        private bool IsStoryCurrentlyRunning()
+        public bool IsStoryCurrentlyRunning()
         {
             try
             {
@@ -2574,12 +2574,58 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _log.LogInfo("[InnSync] Хост уже в диалоге встречи — отправлена команда открытия и варианты выбора Гостю.");
         }
 
-        private bool TryTriggerEnterNodeInteractNow()
+        public void BroadcastActiveLootIfOpen()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            try
+            {
+                var lootWidget = UnityEngine.Object.FindObjectOfType<LootInventoryWidgetBhv>();
+                if (lootWidget == null || !lootWidget.isActiveAndEnabled || !lootWidget.gameObject.activeInHierarchy) return;
+                var container = LootWidgetContainerRef(lootWidget);
+                if (container == null || container.Inventory == null) return;
+
+                var arr = new JArray();
+                ItemInventory inv = container.Inventory;
+                int total = inv.GetNumberOfTotalSlots();
+                for (int i = 0; i < total; i++)
+                {
+                    var item = inv.GetItem(i);
+                    if (item is ItemInstance ii && ItemUtils.IsValid(ii))
+                    {
+                        JToken tok = ii.ToJson();
+                        if (tok != null) arr.Add(tok);
+                    }
+                }
+
+                byte[] compressed = SaveArchiveBundler.CompressUtf8(arr.ToString(Newtonsoft.Json.Formatting.None));
+                string b64 = Convert.ToBase64String(compressed);
+                _net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "SyncLootWindow|" + b64
+                }.Write);
+                CoopDiagLog.Write("LOOT_CATCHUP_OUT", $"count={arr.Count} bytes={compressed.Length}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка рассылки активного окна лута: {ex.Message}");
+            }
+        }
+
+        public bool TryTriggerEnterNodeInteractNow()
         {
             if (IsStoryCurrentlyRunning()) return true;
+            var hosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
+            if (hosp != null && hosp.isActiveAndEnabled && hosp.gameObject.activeInHierarchy) return true;
+            var store = UnityEngine.Object.FindObjectOfType<StoreUiBhv>();
+            if (store != null && store.isActiveAndEnabled && store.gameObject.activeInHierarchy) return true;
+            var loot = UnityEngine.Object.FindObjectOfType<LootInventoryWidgetBhv>();
+            if (loot != null && loot.isActiveAndEnabled && loot.gameObject.activeInHierarchy) return true;
 
             var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
-            if (widget == null || !widget.isActiveAndEnabled) return false;
+            if (widget == null || !widget.isActiveAndEnabled || !widget.gameObject.activeInHierarchy) return false;
 
             _applyingRemote = true;
             try
@@ -2596,6 +2642,89 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             finally
             {
                 _applyingRemote = false;
+            }
+        }
+
+        public bool TryOpenPendingLootWindowFallback()
+        {
+            if (!_net.IsGuest || _pendingHostLootItems == null) return false;
+            if (!SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) || SingletonMonoBehaviour<CommonUiBhv>.Instance == null) return false;
+            var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+            if (cui.IsLootActive) return true;
+
+            try
+            {
+                IReadOnlyItemInstance[] items = _pendingHostLootItems;
+                _pendingHostLootItems = null;
+                _pendingHostLootAt = -1f;
+                _applyingRemote = true;
+                try
+                {
+                    cui.ShowLoot(
+                        Assets.Code.Loot.LootReason.NODE,
+                        string.Empty,
+                        items,
+                        0, 0, 0, 0,
+                        false, null, null,
+                        default(Assets.Code.Combat.CombatSource),
+                        string.Empty, null, string.Empty, 0u, null, 0);
+                }
+                finally
+                {
+                    _applyingRemote = false;
+                }
+                CoopDiagLog.Write("LOOT_CATCHUP_OPEN", $"count={items.Length}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка fallback-открытия окна лута: {ex.Message}");
+                return false;
+            }
+        }
+
+        public bool TryRetriggerStuckNearbyRoadNode()
+        {
+            try
+            {
+                var vehicle = UnityEngine.Object.FindObjectOfType<Assets.Code.Game.StageCoach.StageCoachVehicleControlBhv>();
+                if (vehicle == null) return false;
+                Vector3 coachPos = vehicle.transform.position;
+
+                Assets.Code.Map.Generation.TileNodeBhv nearest = null;
+                float bestDist = 40f;
+                foreach (var tn in UnityEngine.Object.FindObjectsOfType<Assets.Code.Map.Generation.TileNodeBhv>())
+                {
+                    if (tn == null || !tn.isActiveAndEnabled) continue;
+                    if (tn.GetTriggeredState() != TriggerState.Triggered) continue;
+                    float d = Vector3.Distance(coachPos, tn.transform.position);
+                    if (d < bestDist)
+                    {
+                        bestDist = d;
+                        nearest = tn;
+                    }
+                }
+
+                if (nearest == null) return false;
+
+                AccessTools.Method(typeof(Assets.Code.Map.Generation.TileNodeBhv), "SetTriggerState")
+                    ?.Invoke(nearest, new object[] { TriggerState.None });
+                var colField = AccessTools.Field(typeof(Assets.Code.Map.Generation.TileNodeBhv), "m_collisionCount");
+                if (colField != null)
+                {
+                    int curCount = (int)colField.GetValue(nearest);
+                    if (curCount <= 0)
+                    {
+                        colField.SetValue(nearest, 1);
+                    }
+                }
+                CoopDiagLog.Write("ROAD_NODE_RETRIGGER", $"node={nearest.name} dist={bestDist:F1}");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[InnSync] Ошибка повторного запуска узла дороги: {ex.Message}");
+                return false;
             }
         }
 

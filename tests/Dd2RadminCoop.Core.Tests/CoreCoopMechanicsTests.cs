@@ -354,9 +354,50 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV9_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip()
+        public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(9, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(10, ProtocolConstants.ProtocolVersion);
+
+            var screenState = new HostScreenStatePacket
+            {
+                GameModeName = "DRIVING",
+                ActiveSubScreenKey = "InnUpgradeSkills",
+                ActiveSubScreenIndex = 2,
+                RoadNodeScreen = HostRoadNodeScreenKind.Hospital,
+                HospitalTabIndex = 1,
+                HospitalOrTrainerActorGuid = 12,
+                TrainerPathPanelOpen = true,
+                CommonCharacterSheetOpen = true,
+                CharacterSheetActorGuid = 14,
+                CharacterSheetTab = 3,
+                SkillLoadoutOpen = true,
+                CommonInventoryOpen = true,
+                CommonStagecoachOpen = false,
+                CrossroadsPreviewActorGuid = 15,
+                CrossroadsPathPanelOpen = true,
+                CrossroadsLoadoutPanelOpen = false,
+                SelectedBossId = "act_02"
+            };
+            var hsw = new LiteNetLib.Utils.NetDataWriter();
+            screenState.Write(hsw);
+            var decodedScreen = HostScreenStatePacket.Read(new LiteNetLib.Utils.NetDataReader(hsw.CopyData()));
+            Assert.Equal("DRIVING", decodedScreen.GameModeName);
+            Assert.Equal("InnUpgradeSkills", decodedScreen.ActiveSubScreenKey);
+            Assert.Equal(2, decodedScreen.ActiveSubScreenIndex);
+            Assert.Equal(HostRoadNodeScreenKind.Hospital, decodedScreen.RoadNodeScreen);
+            Assert.Equal(1, decodedScreen.HospitalTabIndex);
+            Assert.Equal(12u, decodedScreen.HospitalOrTrainerActorGuid);
+            Assert.True(decodedScreen.TrainerPathPanelOpen);
+            Assert.True(decodedScreen.CommonCharacterSheetOpen);
+            Assert.Equal(14u, decodedScreen.CharacterSheetActorGuid);
+            Assert.Equal(3, decodedScreen.CharacterSheetTab);
+            Assert.True(decodedScreen.SkillLoadoutOpen);
+            Assert.True(decodedScreen.CommonInventoryOpen);
+            Assert.False(decodedScreen.CommonStagecoachOpen);
+            Assert.Equal(15u, decodedScreen.CrossroadsPreviewActorGuid);
+            Assert.True(decodedScreen.CrossroadsPathPanelOpen);
+            Assert.False(decodedScreen.CrossroadsLoadoutPanelOpen);
+            Assert.Equal("act_02", decodedScreen.SelectedBossId);
 
             var barkSync = new RoadBarkSyncPacket
             {

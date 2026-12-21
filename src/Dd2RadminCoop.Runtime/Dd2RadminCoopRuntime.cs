@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.9";
+        public const string PluginVersion = "1.2.10";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -72,6 +72,7 @@ namespace Dd2RadminCoop.Plugin
         private GameModeType _lastMode = GameModeType.UNDETERMINED;
         private string _partnerModeName = string.Empty;
         private float _modeMismatchSince = -1f;
+        private float _guestInMenuSince = -1f;
         private float _lastAutoCatchupAt = -999f;
         private float _nextBeaconTime;
         private Dictionary<uint, byte> _savedOwnershipHints;
@@ -654,37 +655,51 @@ namespace Dd2RadminCoop.Plugin
                 return;
             }
 
+            BroadcastHostSceneCatchupToGuest("force-sync-hud");
+            Ui.PushToast("Синхронизация состояния отправлена напарнику!");
+        }
+
+        private void BroadcastHostSceneCatchupToGuest(string contextTag)
+        {
+            if (!Net.IsHost || !Net.IsPartnerConnected) return;
+
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            TabSync.ForceUnstickAndReleaseBarrier();
             BroadcastSessionRules();
             ReconcileOwnershipWithActiveParty(forceBroadcast: true);
             RoadSync.BroadcastCurrentPartyOrder();
+            SoftResync.BroadcastAuthoritativeSoftPatch(contextTag);
 
-            if (mode == GameModeType.ALTAR_OF_HOPE)
+            if (mode == GameModeType.COMBAT)
+            {
+                CombatSync.BroadcastCurrentCombatSnapshot();
+                InnSync.BroadcastActiveLootIfOpen();
+            }
+            else if (mode == GameModeType.DRIVING)
+            {
+                RoadSync.ForceCoachSyncAndSnap();
+                InnSync.BroadcastActiveStoryIfRunning();
+                InnSync.BroadcastActiveLootIfOpen();
+                RoadSync.BroadcastActiveIntersectionIfAny();
+                CampaignSync.BroadcastBossSelectStateIfActive();
+            }
+            else if (mode == GameModeType.ALTAR_OF_HOPE)
             {
                 CampaignSync.BroadcastAltarOptionsSnapshot();
+                CampaignSync.BroadcastBossSelectStateIfActive();
             }
             else if (mode == GameModeType.HERO_SELECT)
             {
                 CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
                 CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
             }
-            else if (mode == GameModeType.INN)
+            else if (mode == GameModeType.INN || mode == GameModeType.EMBARK)
             {
                 CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
             }
-            else if (mode == GameModeType.COMBAT)
-            {
-                CombatSync.BroadcastCurrentCombatSnapshot();
-            }
-            else if (mode == GameModeType.DRIVING)
-            {
-                RoadSync.ForceCoachSyncAndSnap();
-                InnSync.BroadcastActiveStoryIfRunning();
-                RoadSync.BroadcastActiveIntersectionIfAny();
-            }
 
-            SoftResync.BroadcastAuthoritativeSoftPatch("force-sync-hud");
-            Ui.PushToast("Синхронизация состояния отправлена напарнику!");
+            // Always send Host's exact active screen/subscreen/tab/hero snapshot so Guest converges to the exact same screen
+            TabSync.BroadcastHostScreenStateSnapshot();
         }
 
         public void ToggleLocalAfkDelegation()
@@ -819,6 +834,26 @@ namespace Dd2RadminCoop.Plugin
                 {
                     _modeMismatchSince = -1f;
                 }
+
+                bool guestStrandedInMenu = _partnerModeName == "MAIN_MENU" && !Checkpoints.IsHostTransferInProgress;
+                if (guestStrandedInMenu)
+                {
+                    if (_guestInMenuSince < 0f)
+                    {
+                        _guestInMenuSince = Time.unscaledTime;
+                    }
+                    else if (Time.unscaledTime - _guestInMenuSince > 8.0f && Time.unscaledTime - _lastAutoCatchupAt > 12.0f)
+                    {
+                        _lastAutoCatchupAt = Time.unscaledTime;
+                        _guestInMenuSince = -1f;
+                        Logger.LogWarning($"[Watchdog] Гость застрял в MAIN_MENU пока Хост в '{hostModeStr}' -> авто-пересылка чекпоинта.");
+                        Checkpoints.RequestHostCheckpointTransfer($"catchup-menu-{hostModeStr}");
+                    }
+                }
+                else
+                {
+                    _guestInMenuSince = -1f;
+                }
             }
 
             Checkpoints.Tick(Rules);
@@ -909,6 +944,7 @@ namespace Dd2RadminCoop.Plugin
             CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms");
             _partnerModeName = string.Empty;
             _modeMismatchSince = -1f;
+            _guestInMenuSince = -1f;
             _hotReloadGuestReconnectIp = string.Empty;
             _hotReloadGuestReconnectAt = -1f;
             Ui.PushToast($"Подключён игрок: {Net.PartnerName}!");
@@ -931,11 +967,13 @@ namespace Dd2RadminCoop.Plugin
                     && mode != null && mode.ToString() == _hotReloadExpectedMode)
                 {
                     Logger.LogInfo($"[HotReload] Гость переподключился после hot-reload в той же сцене ({mode}) — пропускаю полную перезаливку сейва, делаю мягкий синк.");
-                    SoftResync.BroadcastAuthoritativeSoftPatch("post-hot-reload");
+                    BroadcastHostSceneCatchupToGuest("post-hot-reload");
                     return;
                 }
 
-                if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+                if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode)
+                    || mode == GameModeType.LOADING
+                    || mode == GameModeType.UNDETERMINED)
                 {
                     Checkpoints.RequestHostCheckpointTransfer("partner-joined");
                 }
@@ -946,6 +984,7 @@ namespace Dd2RadminCoop.Plugin
         {
             _partnerModeName = string.Empty;
             _modeMismatchSince = -1f;
+            _guestInMenuSince = -1f;
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
             TabSync.Reset();
@@ -1083,35 +1122,7 @@ namespace Dd2RadminCoop.Plugin
                     Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
                     if (Net.IsHost)
                     {
-                        TabSync.ForceUnstickAndReleaseBarrier();
-                        BroadcastSessionRules();
-                        ReconcileOwnershipWithActiveParty(forceBroadcast: true);
-                        RoadSync.BroadcastCurrentPartyOrder();
-                        SoftResync.BroadcastAuthoritativeSoftPatch($"post-cp-{cp}-rng");
-                        GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-                        if (curMode == GameModeType.COMBAT)
-                        {
-                            CombatSync.BroadcastCurrentCombatSnapshot();
-                        }
-                        else if (curMode == GameModeType.DRIVING)
-                        {
-                            RoadSync.ForceCoachSyncAndSnap();
-                            InnSync.BroadcastActiveStoryIfRunning();
-                            RoadSync.BroadcastActiveIntersectionIfAny();
-                        }
-                        else if (curMode == GameModeType.ALTAR_OF_HOPE)
-                        {
-                            CampaignSync.BroadcastAltarOptionsSnapshot();
-                        }
-                        else if (curMode == GameModeType.HERO_SELECT)
-                        {
-                            CampaignSync.BroadcastCurrentCrossroadsRoster(isFullShuffle: true);
-                            CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
-                        }
-                        else if (curMode == GameModeType.INN)
-                        {
-                            CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
-                        }
+                        BroadcastHostSceneCatchupToGuest($"post-cp-{cp}-rng");
                     }
                     break;
                 }
@@ -1279,6 +1290,10 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.TabSwitchRelease:
                     TabSync.OnTabSwitchReleaseReceived(reader.GetUInt());
+                    break;
+
+                case PacketType.HostScreenStateSync:
+                    TabSync.OnHostScreenStateReceived(HostScreenStatePacket.Read(reader));
                     break;
 
                 case PacketType.SpendApprovalRequested:

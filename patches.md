@@ -6,6 +6,23 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.2.10` (протокол `v10`, авто-догон экрана Хоста при подключении, фикс Госпиталя и векторный указатель)
+- **Авто-догон экрана Хоста `HostScreenStateSync` (`PacketProtocol`, `WindowTabSyncController`, `Dd2RadminCoopRuntime`, протокол `v10`):**
+  - Добавлен единый снимок текущего экрана Хоста (`HostScreenStatePacket`) и пошаговый асинхронный догонятель на Госте после `SaveTransferLoadedAck`, `ForceSync` и переподключения после hot-reload (`BroadcastHostSceneCatchupToGuest`).
+  - **Дорога (`DRIVING`):** автоматический вход в активный узел (`Hospital`, `DrivingStore`, `Story`, `Loot`, `BossSelect`) с выставлением точной вкладки и героя в Госпитале, а также fallback-перезапуск застрявшего `TileNodeBhv` и прямое открытие окна лута/выбора Исповеди.
+  - **Алтарь / Перекрёсток / Трактир / Бой:** синхронизация открытой вкладки `SubScreenCollectionBhv`, выбранного героя предпросмотра и панелей Перекрёстка, героя и панели Пути в Тренере, открытой карточки героя (+ раздел и окно сборок навыков), Инвентаря, Дилижанса и активного окна лута после боя.
+  - **Устранены слабые места подключения и Watchdog:** чекпоинт ставится в очередь, даже если Гость подключился во время `LOADING`/`UNDETERMINED` у Хоста; добавлена страховка от застревания Гостя в `MAIN_MENU` (> 8 с).
+- **Исправлен дедлок `Triggered` в `map.json` песочницы Гостя (`ProfileCheckpointCoordinator`):**
+  - При распаковке `DRIVING`-чекпоинта в песочнице Гостя все `"Triggered"` в `RowData.nodeTrig` сбрасываются в `"None"` (сейвы Хоста не затрагиваются), чтобы DD2 штатно активировал текущий дорожный узел у Гостя.
+- **Исправлены инициализация и синхронизация вкладок Госпиталя (`WindowTabSyncController`):**
+  - В `PartyBrowsePrefix` разрешён пропуск авто-инициализирующих вызовов `PartyBrowserBhv.OnBrowse` во время активного барьера синхронизации, а в обработчике `HospitalHero`/`TrainerHero` добавлена проверка готовности целевого экрана (устранены плейсхолдеры `actor_hp_value`, `minor_heal_amt`, `full_heal_cost` и чужой портрет).
+  - Добавлен `SuppressNestedHookPrefix` на `HospitalScreenBhv.InitUI` и перехват кликов мышью по вкладкам Госпиталя (`OnHealingOpen`, `OnQuirksOpen`, `OnStoreOpen` → `TabSwitchScope.HospitalSubTab`).
+- **Векторный указатель напарника (`PartnerCursorOverlay`):**
+  - ASCII-арт курсора заменён на векторную стрелку `32×32` с суперсэмплингом `4×4` (`SignedDistanceToPolygon`), выводом 1:1 с `FilterMode.Point` и тонкой светлой внешней каймой для чёткой видимости на тёмном фоне.
+- **Тесты:** добавлен раунд-трип тест `ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip` (11/11 тестов ядра).
+
+---
+
 ### `v1.2.9` (протокол `v9`, свободный режим без привязки вкладок, синхронизация пресетов, лута, барков, скинов дилижанса и подтверждение «Забрать надежду»)
 - **Свободный режим (`FullSyncMode = false`) и упрощение настроек (`SessionRules`, `CoopUiController`, `WindowTabSyncController`):**
   - Параметр `SyncInnAndCrossroadsTabs` объединён с `FullSyncMode`; устаревший барьер/кнопка «Готов» убраны (`ShouldShowReadyBarrier() == false`).

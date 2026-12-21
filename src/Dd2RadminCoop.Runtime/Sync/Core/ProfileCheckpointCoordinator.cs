@@ -10,6 +10,8 @@ using Assets.Code.UI.Managers;
 using Assets.Code.Utils;
 using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
@@ -43,6 +45,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         public int CurrentCheckpointId { get; private set; }
         public string LastTransferStatus { get; private set; } = string.Empty;
         public bool IsGuestSyncedInRun { get; private set; }
+        public bool IsHostTransferInProgress => _hostPendingSend;
 
         public event Action CheckpointApplied;
 
@@ -293,6 +296,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     string guestProfilesDir = SaveUtils.PROFILES_SAVE_ROOT_PATH;
                     SaveArchiveBundler.UnpackToDirectory(_guestPendingBundle, guestProfilesDir, cleanExisting: true);
+                    if (string.Equals(_guestPendingMeta.HostGameMode, "DRIVING", StringComparison.OrdinalIgnoreCase))
+                    {
+                        SanitizeTriggeredNodesInGuestSandbox(guestProfilesDir);
+                    }
                     SaveSandboxPatch.ReloadProfileByGuid(_guestPendingMeta.ProfileGuid);
 
                     DeterministicRngPatch.ActiveRunSeed = _guestPendingMeta.RunSeed;
@@ -345,6 +352,81 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 CheckpointApplied?.Invoke();
                 _log.LogInfo($"[Checkpoint] Гость завершил загрузку сцены ({mode}) и отправил ACK для чекпоинта #{cpId}.");
             }
+        }
+
+        private void SanitizeTriggeredNodesInGuestSandbox(string guestProfilesDir)
+        {
+            if (string.IsNullOrEmpty(guestProfilesDir) || !Directory.Exists(guestProfilesDir)) return;
+            if (!SaveSandboxPatch.IsSandboxActive) return;
+
+            try
+            {
+                int filesPatched = 0;
+                int nodesReset = 0;
+
+                foreach (string mapFile in Directory.GetFiles(guestProfilesDir, "map.json", SearchOption.AllDirectories))
+                {
+                    string raw = File.ReadAllText(mapFile);
+                    if (string.IsNullOrEmpty(raw) || raw.IndexOf("\"Triggered\"", StringComparison.Ordinal) < 0)
+                    {
+                        continue;
+                    }
+
+                    JObject root = JObject.Parse(raw);
+                    int changedInFile = ReplaceTriggeredNodeStates(root);
+                    if (changedInFile > 0)
+                    {
+                        File.WriteAllText(mapFile, root.ToString(Formatting.Indented));
+                        filesPatched++;
+                        nodesReset += changedInFile;
+                    }
+                }
+
+                if (nodesReset > 0)
+                {
+                    CoopDiagLog.Write("CP_SANITIZE_MAP", $"files={filesPatched} nodesReset={nodesReset}");
+                    _log.LogInfo($"[Checkpoint] В песочнице Гостя сброшено {nodesReset} активных дорожных узлов (Triggered -> None) в {filesPatched} map.json для корректного входа в текущий узел Хоста.");
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[Checkpoint] Предупреждение при санитизации map.json Гостя: {ex.Message}");
+            }
+        }
+
+        private static int ReplaceTriggeredNodeStates(JToken token)
+        {
+            int count = 0;
+            if (token is JObject obj)
+            {
+                foreach (var prop in obj.Properties())
+                {
+                    if (string.Equals(prop.Name, "nodeTrig", StringComparison.Ordinal) && prop.Value is JArray arr)
+                    {
+                        for (int i = 0; i < arr.Count; i++)
+                        {
+                            if (arr[i].Type == JTokenType.String
+                                && string.Equals(arr[i].Value<string>(), "Triggered", StringComparison.Ordinal))
+                            {
+                                arr[i] = "None";
+                                count++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        count += ReplaceTriggeredNodeStates(prop.Value);
+                    }
+                }
+            }
+            else if (token is JArray arr)
+            {
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    count += ReplaceTriggeredNodeStates(arr[i]);
+                }
+            }
+            return count;
         }
 
         private void ReturnToMainMenuCleanly()

@@ -1163,6 +1163,62 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return fallbackId ?? string.Empty;
         }
 
+        public string GetActiveBossSelectId()
+        {
+            try
+            {
+                var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+                if (widget == null || !widget.isActiveAndEnabled || !widget.gameObject.activeInHierarchy) return string.Empty;
+                SelectBossOptionBhv cur = BossSelectedOptionRef(widget);
+                return cur?.GetBossDefinition()?.m_Id ?? string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        public void BroadcastBossSelectStateIfActive()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            string bossId = GetActiveBossSelectId();
+            if (!string.IsNullOrEmpty(bossId))
+            {
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.AltarSelectBossConfession,
+                    StringArg1 = bossId
+                }.Write);
+            }
+            if (!string.IsNullOrEmpty(_localBossSignedId))
+            {
+                _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = CampaignActionType.BossConfessionSign,
+                    StringArg1 = _localBossSignedId
+                }.Write);
+            }
+        }
+
+        public bool ApplyBossOptionSelectionForCatchup(string bossId)
+        {
+            if (string.IsNullOrEmpty(bossId)) return false;
+            bool prev = _applyingRemote;
+            _applyingRemote = true;
+            try
+            {
+                return SelectBossOptionLocally(bossId, out _);
+            }
+            finally
+            {
+                _applyingRemote = prev;
+            }
+        }
+
         private bool SelectBossOptionLocally(string bossId, out SelectBossOptionBhv matchedOption)
         {
             matchedOption = null;
@@ -2469,7 +2525,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             return true;
         }
 
-        private void ApplyRemoteCrossroadsPreviewHero(uint actorGuid)
+        public void ApplyRemoteCrossroadsPreviewHero(uint actorGuid)
         {
             if (actorGuid == 0) return;
             var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
@@ -2480,8 +2536,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             HeroSelectActorUIBhv heroObj = hs.GetHeroSelectObject(actorGuid);
             if (heroObj == null) return;
 
-            hs.OnActorSelected(heroObj, false);
-            CoopDiagLog.Write("CROSSROADS_PREVIEW_APPLY", $"actor={actorGuid}");
+            bool prev = _applyingRemote;
+            _applyingRemote = true;
+            try
+            {
+                hs.OnActorSelected(heroObj, false);
+                CoopDiagLog.Write("CROSSROADS_PREVIEW_APPLY", $"actor={actorGuid}");
+            }
+            finally
+            {
+                _applyingRemote = prev;
+            }
         }
 
         private static void HeroSelectOnActorSelectedPrefix(HeroSelectBhv __instance, out uint __state)

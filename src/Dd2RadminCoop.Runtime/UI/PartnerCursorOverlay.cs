@@ -311,8 +311,8 @@ namespace Dd2RadminCoop.Plugin.UI
             GUI.color = new Color(1f, 1f, 1f, baseAlpha);
 
             Texture2D arrowTex = _remotePeerId == SessionRules.HostPeerId ? _hostArrowTex : _guestArrowTex;
-            // Offset by -2px so the sharp gothic tip aligns precisely with the true pointer hotspot
-            GUI.DrawTexture(new Rect(px - 2f, py - 2f, 28f, 28f), arrowTex);
+            // Draw 1:1 at 32x32 so edges stay crisp; offset by -2px so the sharp tip aligns with the true hotspot
+            GUI.DrawTexture(new Rect(px - 2f, py - 2f, 32f, 32f), arrowTex);
 
             GUIStyle activeStyle = !_remoteWindowFocused
                 ? _unfocusedBadgeStyle
@@ -569,9 +569,9 @@ namespace Dd2RadminCoop.Plugin.UI
         }
 
         /// <summary>
-        /// Draws a 32x32 hand-inked gothic spearhead/gauntlet cursor inspired by Darkest Dungeon II's Iron Crown UI:
-        /// sharp top-left tip, heavy ink contour, soft drop shadow, split light/dark metallic bevel facets,
-        /// flared wrought-iron crossguard, and glowing pommel gem.
+        /// Draws a crisp 32x32 (4x4 supersampled) beveled gothic arrow pointer with clean ink contour,
+        /// subtle metallic rim (visible on dark backgrounds), split light/dark facets, and soft drop shadow.
+        /// Drawn 1:1 at 32x32 with FilterMode.Point to avoid bilinear smearing.
         /// </summary>
         private static Texture2D BuildGothicCursorTexture(
             Color ink,
@@ -581,101 +581,180 @@ namespace Dd2RadminCoop.Plugin.UI
             Color guardMetal,
             Color gemCore)
         {
-            // Legend:
-            // '.' = transparent, 'S' = soft ink shadow, 'K' = heavy black ink outline
-            // 'H' = specular ridge, 'L' = sunlit upper-left facet, 'D' = shaded lower-right facet
-            // 'G' = wrought-iron gothic crossguard/hilt, 'J' = glowing pommel jewel
-            string[] art =
+            const int size = 32;
+            const int ss = 4; // 4x4 supersampling per pixel for smooth vector edges
+            const float invSs = 1f / ss;
+            const float invSs2 = 1f / (ss * ss);
+
+            // Top-down coordinates (y=0 at top, tip at (2.0, 2.0) matching the -2px hotspot offset)
+            Vector2[] arrowPoly =
             {
-                "................................",
-                ".KK.............................",
-                ".KHK............................",
-                ".KHLK...........................",
-                ".KLLHK..........................",
-                ".KLLLHK.........................",
-                ".KLLLLHK........................",
-                ".KLLLLLHK.......................",
-                ".KLLLLLDHK......................",
-                ".KLLLLLDDHK.....................",
-                ".KLLLLLLDDHK....................",
-                ".KLLLLLLDDDHK...................",
-                ".KLLLLLLLDDDHK..................",
-                ".KLLLLLLLLDDDHK.................",
-                ".KLLLLLLLLDDDDHK................",
-                ".KLLLLLLLLDDDDDHK...............",
-                ".KLLLLLKKKDDDDDDHK..............",
-                ".KLLLLK..KDDDDDDDHK.............",
-                ".KLLLK...KGGDDDDDDKK............",
-                ".KLLK.....KGGKKDDDDK............",
-                ".KLK......KGJGK.KKKK............",
-                ".KK.......KGGGK.................",
-                "..........KGGK..................",
-                "..........KGK...................",
-                "...........KK...................",
-                "................................",
-                "................................",
-                "................................",
-                "................................",
-                "................................",
-                "................................",
-                "................................"
+                new Vector2(2.0f, 2.0f),   // 0: sharp tip (hotspot)
+                new Vector2(2.0f, 22.0f),  // 1: left wing tip
+                new Vector2(7.6f, 17.6f),  // 2: inner left notch
+                new Vector2(11.3f, 26.8f), // 3: stem bottom-left
+                new Vector2(14.9f, 25.3f), // 4: stem bottom-right
+                new Vector2(11.2f, 16.2f), // 5: inner right notch
+                new Vector2(18.6f, 15.6f), // 6: right wing tip
             };
 
-            const int size = 32;
-            var pixels = new Color[size * size];
-            Color clear = new Color(0f, 0f, 0f, 0f);
-            Color shadow = new Color(0f, 0f, 0f, 0.42f);
-
-            // Pass 1: subtle 2px offset ink drop shadow for crisp visibility over light or dark scenes
-            for (int y = 0; y < size; y++)
+            Vector2[] shadowPoly = new Vector2[arrowPoly.Length];
+            for (int i = 0; i < arrowPoly.Length; i++)
             {
-                string row = art[y];
-                for (int x = 0; x < size; x++)
-                {
-                    if (row[x] == '.') continue;
-                    int sx = x + 2;
-                    int sy = y + 2;
-                    if (sx < size && sy < size)
-                    {
-                        int texY = size - 1 - sy;
-                        pixels[texY * size + sx] = shadow;
-                    }
-                }
+                shadowPoly[i] = arrowPoly[i] + new Vector2(1.8f, 1.8f);
             }
 
-            // Pass 2: main gothic inked cursor body
+            Vector2 tip = arrowPoly[0];
+            Vector2 ridgeEnd = new Vector2(9.4f, 16.9f);
+            Vector2 ridgeDir = ridgeEnd - tip;
+            float ridgeLenSq = Mathf.Max(0.0001f, ridgeDir.sqrMagnitude);
+
+            Color outerRim = Color.Lerp(lightFacet, Color.white, 0.25f);
+            outerRim.a = 0.72f;
+            Color shadowCol = new Color(0f, 0f, 0f, 0.45f);
+            Color clear = new Color(0f, 0f, 0f, 0f);
+
+            var pixels = new Color[size * size];
+
             for (int y = 0; y < size; y++)
             {
-                string row = art[y];
-                int texY = size - 1 - y;
+                int texY = size - 1 - y; // Unity Texture2D y=0 is bottom
                 for (int x = 0; x < size; x++)
                 {
-                    char c = row[x];
-                    if (c == '.') continue;
+                    float rAcc = 0f, gAcc = 0f, bAcc = 0f, aAcc = 0f;
 
-                    Color col = c switch
+                    for (int sy = 0; sy < ss; sy++)
                     {
-                        'K' => ink,
-                        'H' => specularRidge,
-                        'L' => lightFacet,
-                        'D' => darkFacet,
-                        'G' => guardMetal,
-                        'J' => gemCore,
-                        _ => clear
-                    };
-                    pixels[texY * size + x] = col;
+                        float py = y + (sy + 0.5f) * invSs;
+                        for (int sx = 0; sx < ss; sx++)
+                        {
+                            float px = x + (sx + 0.5f) * invSs;
+                            var pt = new Vector2(px, py);
+
+                            float dBody = SignedDistanceToPolygon(pt, arrowPoly);
+                            Color sample = clear;
+
+                            if (dBody <= 0f)
+                            {
+                                // Inside the arrow: split into crisp sunlit/shaded metallic facets
+                                float t = Mathf.Clamp01(Vector2.Dot(pt - tip, ridgeDir) / ridgeLenSq);
+                                float cross = (ridgeDir.x * (pt.y - tip.y)) - (ridgeDir.y * (pt.x - tip.x));
+
+                                Color fill;
+                                if (py > 17.5f && px > 7.2f && dBody < -1.0f)
+                                {
+                                    // Forged-iron hilt/stem accent
+                                    fill = cross >= 0f
+                                        ? Color.Lerp(darkFacet, guardMetal, 0.45f)
+                                        : Color.Lerp(darkFacet, guardMetal, 0.65f);
+                                }
+                                else
+                                {
+                                    // Left (upper) facet vs right (lower) facet
+                                    fill = cross >= 0f ? lightFacet : darkFacet;
+                                    // Subtle center bevel ridge highlight
+                                    if (t <= 1.0f)
+                                    {
+                                        float distToRidge = Mathf.Abs(cross) / Mathf.Sqrt(ridgeLenSq);
+                                        if (distToRidge < 0.7f)
+                                        {
+                                            fill = Color.Lerp(fill, specularRidge, (1f - distToRidge / 0.7f) * 0.65f);
+                                        }
+                                    }
+                                    // Slight top-to-bottom shading
+                                    fill = Color.Lerp(Color.Lerp(fill, specularRidge, 0.16f), fill, Mathf.Clamp01(py / 24f));
+                                }
+
+                                // Inner crisp black ink contour (1.25px inside polygon edge)
+                                if (dBody > -1.25f)
+                                {
+                                    sample = ink;
+                                }
+                                // Thin specular edge glint along upper/left inner border
+                                else if (dBody > -2.05f && cross >= 0f)
+                                {
+                                    sample = Color.Lerp(fill, specularRidge, 0.55f);
+                                }
+                                else
+                                {
+                                    sample = fill;
+                                }
+                            }
+                            else if (dBody <= 0.75f)
+                            {
+                                // Subtle outer rim so the pointer pops cleanly on pure-black backgrounds
+                                sample = outerRim;
+                            }
+                            else
+                            {
+                                // Soft drop shadow outside the pointer
+                                float dShadow = SignedDistanceToPolygon(pt, shadowPoly);
+                                if (dShadow <= 0.9f)
+                                {
+                                    float alpha = Mathf.Clamp01(1f - Mathf.Max(0f, dShadow) / 0.9f) * shadowCol.a;
+                                    sample = new Color(shadowCol.r, shadowCol.g, shadowCol.b, alpha);
+                                }
+                            }
+
+                            // Premultiplied alpha accumulation for clean supersampling
+                            rAcc += sample.r * sample.a;
+                            gAcc += sample.g * sample.a;
+                            bAcc += sample.b * sample.a;
+                            aAcc += sample.a;
+                        }
+                    }
+
+                    float a = aAcc * invSs2;
+                    if (a > 0.001f)
+                    {
+                        float invA = 1f / aAcc;
+                        pixels[texY * size + x] = new Color(rAcc * invA, gAcc * invA, bAcc * invA, a);
+                    }
+                    else
+                    {
+                        pixels[texY * size + x] = clear;
+                    }
                 }
             }
 
             var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
             {
-                filterMode = FilterMode.Bilinear,
+                filterMode = FilterMode.Point,
                 wrapMode = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.HideAndDontSave
             };
             tex.SetPixels(pixels);
             tex.Apply();
             return tex;
+        }
+
+        /// <summary>
+        /// Signed distance from point p to a simple closed polygon (negative inside, positive outside).
+        /// </summary>
+        private static float SignedDistanceToPolygon(Vector2 p, Vector2[] poly)
+        {
+            float d = (p - poly[0]).sqrMagnitude;
+            float s = 1f;
+            int n = poly.Length;
+            for (int i = 0, j = n - 1; i < n; j = i, i++)
+            {
+                Vector2 e = poly[j] - poly[i];
+                Vector2 w = p - poly[i];
+                float denom = Mathf.Max(0.000001f, Vector2.Dot(e, e));
+                float t = Mathf.Clamp01(Vector2.Dot(w, e) / denom);
+                Vector2 b = w - e * t;
+                float bSq = b.sqrMagnitude;
+                if (bSq < d) d = bSq;
+
+                bool c0 = p.y >= poly[i].y;
+                bool c1 = p.y < poly[j].y;
+                bool c2 = e.x * w.y > e.y * w.x;
+                if ((c0 && c1 && c2) || (!c0 && !c1 && !c2))
+                {
+                    s = -s;
+                }
+            }
+            return s * Mathf.Sqrt(d);
         }
 
         /// <summary>

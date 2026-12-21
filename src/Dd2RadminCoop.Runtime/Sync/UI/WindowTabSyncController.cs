@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using Assets.Code.Actor;
 using Assets.Code.Campaign;
 using Assets.Code.Game;
 using Assets.Code.UI;
@@ -36,6 +37,21 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
 
         private static readonly AccessTools.FieldRef<SubScreenCollectionBhv, List<ISubscreenContent>> DynamicContentRef =
             AccessTools.FieldRefAccess<SubScreenCollectionBhv, List<ISubscreenContent>>("m_DynamicContent");
+
+        private static readonly AccessTools.FieldRef<SubScreenCollectionBhv, bool> SubScreenIsInitedRef =
+            AccessTools.FieldRefAccess<SubScreenCollectionBhv, bool>("m_IsInited");
+
+        private static readonly AccessTools.FieldRef<HospitalScreenBhv, int> HospitalCurrentTabRef =
+            AccessTools.FieldRefAccess<HospitalScreenBhv, int>("m_currentTab");
+
+        private static readonly AccessTools.FieldRef<HospitalScreenBhv, ActorInstance> HospitalSelectedActorRef =
+            AccessTools.FieldRefAccess<HospitalScreenBhv, ActorInstance>("m_selectedActor");
+
+        private static readonly AccessTools.FieldRef<InnUpgradeSkillsBhv, uint> TrainerActiveActorRef =
+            AccessTools.FieldRefAccess<InnUpgradeSkillsBhv, uint>("m_activeActorGuid");
+
+        private static readonly MethodInfo TrainerIsPathPanelOpenMethod =
+            AccessTools.Method(typeof(InnUpgradeSkillsBhv), "IsPathPanelOpen");
 
         private static readonly AccessTools.FieldRef<CharacterSheetTabBhv, CharacterSheetUiBhv> CharSheetTabOwnerRef =
             AccessTools.FieldRefAccess<CharacterSheetTabBhv, CharacterSheetUiBhv>("m_charSheetBhv");
@@ -73,6 +89,16 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
         private bool _pendingSendAckAfterExec;
         private float _pendingExecQueuedAt;
 
+        // Staged async screen catch-up on Guest after checkpoint load / ForceSync / reconnect
+        private HostScreenStatePacket _pendingHostScreen;
+        private float _pendingHostScreenStartedAt = -1f;
+        private float _nextHostScreenStepAt = -1f;
+        private bool _hostScreenRetriggerTried;
+        private bool _hostScreenBossOpenTried;
+        private bool _hostScreenLootFallbackTried;
+        private bool _hostScreenSubScreenToggled;
+        private bool _hostScreenCharSheetOpened;
+
         private Texture2D _dimTex;
         private Texture2D _boxTex;
         private GUIStyle _overlayBoxStyle;
@@ -108,10 +134,18 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                 prefix: nameof(StoreClosePrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(HospitalScreenBhv), "HandleCloseButton",
                 prefix: nameof(HospitalClosePrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "InitUI",
+                prefix: nameof(SuppressNestedHookPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(InnUpgradeSkillsBhv), "OnClosePressed",
                 prefix: nameof(TrainerClosePrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(HospitalScreenBhv), "ActivateTabAtIndex",
                 prefix: nameof(HospitalSubTabPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "OnHealingOpen",
+                prefix: nameof(HospitalHealingOpenPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "OnQuirksOpen",
+                prefix: nameof(HospitalQuirksOpenPrefix), finalizer: nameof(NestedHookFinalizer));
+            PatchIfFound(harmony, typeof(HospitalScreenBhv), "OnStoreOpen",
+                prefix: nameof(HospitalStoreOpenPrefix), finalizer: nameof(NestedHookFinalizer));
             PatchIfFound(harmony, typeof(PartyBrowserBhv), "OnBrowse",
                 prefix: nameof(PartyBrowsePrefix), finalizer: nameof(NestedHookFinalizer));
 
@@ -193,6 +227,10 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             _pendingCloseCharacterSheet = false;
             _pendingCloseInventory = false;
             _pendingCloseSkillLoadout = false;
+            if (newMode == GameModeType.MAIN_MENU)
+            {
+                ClearPendingHostScreenCatchup();
+            }
         }
 
         public void Reset()
@@ -203,6 +241,19 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             _pendingCloseCharacterSheet = false;
             _pendingCloseInventory = false;
             _pendingCloseSkillLoadout = false;
+            ClearPendingHostScreenCatchup();
+        }
+
+        private void ClearPendingHostScreenCatchup()
+        {
+            _pendingHostScreen = null;
+            _pendingHostScreenStartedAt = -1f;
+            _nextHostScreenStepAt = -1f;
+            _hostScreenRetriggerTried = false;
+            _hostScreenBossOpenTried = false;
+            _hostScreenLootFallbackTried = false;
+            _hostScreenSubScreenToggled = false;
+            _hostScreenCharSheetOpened = false;
         }
 
         public void ForceUnstickAndReleaseBarrier()
@@ -276,6 +327,652 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             }
 
             FlushDeferredCloseIfReady();
+            TickHostScreenCatchup();
+        }
+
+        // =========================================================================
+        // FULL HOST SCREEN SNAPSHOT & STAGED ASYNC GUEST CATCH-UP (Protocol v10)
+        // =========================================================================
+
+        public HostScreenStatePacket CaptureHostScreenState()
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            var pkt = new HostScreenStatePacket
+            {
+                GameModeName = mode != null ? mode.ToString() : string.Empty,
+                ActiveSubScreenKey = string.Empty,
+                ActiveSubScreenIndex = -1,
+                RoadNodeScreen = HostRoadNodeScreenKind.None,
+                HospitalTabIndex = -1,
+                CharacterSheetTab = -1,
+                SelectedBossId = string.Empty
+            };
+
+            try
+            {
+                // 1) Active SubScreenCollectionBhv element (Altar of Hope / Inn / Embark)
+                if (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.INN || mode == GameModeType.EMBARK)
+                {
+                    foreach (var col in UnityEngine.Object.FindObjectsOfType<SubScreenCollectionBhv>())
+                    {
+                        if (col == null || !col.isActiveAndEnabled) continue;
+                        ISubscreenContent openElem = FindCurrentlyOpenSubScreen(col);
+                        if (openElem != null)
+                        {
+                            pkt.ActiveSubScreenKey = BuildElementKey(openElem);
+                            pkt.ActiveSubScreenIndex = openElem.ChildIndex;
+                            break;
+                        }
+                    }
+                }
+
+                // 2) Road Node / Modal screens (Hospital, Driving Store, Story, Loot, BossSelect)
+                var hosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
+                if (hosp != null && hosp.isActiveAndEnabled && hosp.gameObject.activeInHierarchy)
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.Hospital;
+                    try { pkt.HospitalTabIndex = HospitalCurrentTabRef(hosp); } catch { pkt.HospitalTabIndex = 0; }
+                    try
+                    {
+                        var selActor = HospitalSelectedActorRef(hosp);
+                        if (selActor != null) pkt.HospitalOrTrainerActorGuid = selActor.ActorGuid;
+                    }
+                    catch { }
+                }
+                else if (IsBossSelectOpen())
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.BossSelect;
+                    if (Dd2RadminCoopRuntime.Instance != null)
+                    {
+                        pkt.SelectedBossId = Dd2RadminCoopRuntime.Instance.CampaignSync.GetActiveBossSelectId();
+                    }
+                }
+                else if (mode == GameModeType.DRIVING && IsActiveComponent<StoreUiBhv>())
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.DrivingStore;
+                }
+                else if (mode == GameModeType.DRIVING
+                    && Dd2RadminCoopRuntime.Instance != null
+                    && Dd2RadminCoopRuntime.Instance.InnSync.IsStoryCurrentlyRunning())
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.Story;
+                }
+                else if (IsLootScreenOpen())
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.Loot;
+                }
+                else if (mode == GameModeType.DRIVING && IsActiveComponent<EnterNodeScreenWidgetBhv>())
+                {
+                    pkt.RoadNodeScreen = HostRoadNodeScreenKind.EnterNodePrompt;
+                }
+
+                // 3) Mastery Trainer selected hero & Path panel (Inn)
+                var trainer = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
+                if (trainer != null && trainer.isActiveAndEnabled && trainer.gameObject.activeInHierarchy)
+                {
+                    try { pkt.HospitalOrTrainerActorGuid = TrainerActiveActorRef(trainer); } catch { }
+                    try { pkt.TrainerPathPanelOpen = TrainerIsPathPanelOpenMethod != null && (bool)TrainerIsPathPanelOpenMethod.Invoke(trainer, null); } catch { }
+                }
+
+                // 4) Crossroads preview hero & side panels
+                if (mode == GameModeType.HERO_SELECT)
+                {
+                    var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+                    if (hs != null && hs.isActiveAndEnabled && hs.gameObject.activeInHierarchy)
+                    {
+                        try { pkt.CrossroadsPreviewActorGuid = hs.GetSpawnedActorGuid(); } catch { }
+                        try { pkt.CrossroadsPathPanelOpen = HeroSelectPathPanelOpenRef(hs); } catch { }
+                        try { pkt.CrossroadsLoadoutPanelOpen = HeroSelectLoadoutPanelOpenRef(hs); } catch { }
+                    }
+                }
+
+                // 5) CommonUiBhv overlays (NEVER mirrored during DRIVING or COMBAT!)
+                if (mode == GameModeType.INN || mode == GameModeType.EMBARK || mode == GameModeType.HERO_SELECT || mode == GameModeType.RESULTS)
+                {
+                    if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) && SingletonMonoBehaviour<CommonUiBhv>.Instance != null)
+                    {
+                        var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+                        pkt.CommonCharacterSheetOpen = cui.IsCharacterSheetActiveAndNotClosing;
+                        if (pkt.CommonCharacterSheetOpen)
+                        {
+                            var sheet = UnityEngine.Object.FindObjectOfType<CharacterSheetUiBhv>();
+                            if (sheet != null && sheet.isActiveAndEnabled)
+                            {
+                                pkt.CharacterSheetActorGuid = sheet.ActorGuid;
+                                pkt.CharacterSheetTab = (int)sheet.ActiveTab;
+                            }
+                            pkt.SkillLoadoutOpen = IsSkillLoadoutScreenOpen();
+                        }
+
+                        if (mode == GameModeType.INN || mode == GameModeType.EMBARK)
+                        {
+                            pkt.CommonInventoryOpen = cui.IsInventoryActive;
+                            pkt.CommonStagecoachOpen = cui.IsStageCoachSheetActive;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[TabSync] Ошибка захвата состояния экрана Хоста: {ex.Message}");
+            }
+
+            return pkt;
+        }
+
+        public void BroadcastHostScreenStateSnapshot()
+        {
+            if (!_net.IsHost || !_net.IsPartnerConnected) return;
+            HostScreenStatePacket pkt = CaptureHostScreenState();
+            _net.SendReliable(PacketType.HostScreenStateSync, pkt.Write);
+            CoopDiagLog.Write("HOST_SCREEN_OUT",
+                $"mode={pkt.GameModeName} sub='{pkt.ActiveSubScreenKey}'({pkt.ActiveSubScreenIndex}) road={pkt.RoadNodeScreen} hospTab={pkt.HospitalTabIndex} actor={pkt.HospitalOrTrainerActorGuid} sheet={pkt.CommonCharacterSheetOpen}(tab={pkt.CharacterSheetTab},a={pkt.CharacterSheetActorGuid},lo={pkt.SkillLoadoutOpen}) inv={pkt.CommonInventoryOpen} sc={pkt.CommonStagecoachOpen} crPrev={pkt.CrossroadsPreviewActorGuid} crPath={pkt.CrossroadsPathPanelOpen} crLo={pkt.CrossroadsLoadoutPanelOpen} boss='{pkt.SelectedBossId}'");
+        }
+
+        public void OnHostScreenStateReceived(HostScreenStatePacket pkt)
+        {
+            if (!_net.IsGuest || pkt == null) return;
+            _pendingHostScreen = pkt;
+            _pendingHostScreenStartedAt = Time.unscaledTime;
+            _nextHostScreenStepAt = Time.unscaledTime + 0.15f;
+            _hostScreenRetriggerTried = false;
+            _hostScreenBossOpenTried = false;
+            _hostScreenLootFallbackTried = false;
+            _hostScreenSubScreenToggled = false;
+            _hostScreenCharSheetOpened = false;
+            CoopDiagLog.Write("HOST_SCREEN_IN",
+                $"mode={pkt.GameModeName} sub='{pkt.ActiveSubScreenKey}'({pkt.ActiveSubScreenIndex}) road={pkt.RoadNodeScreen} hospTab={pkt.HospitalTabIndex} actor={pkt.HospitalOrTrainerActorGuid} boss='{pkt.SelectedBossId}'");
+        }
+
+        private void TickHostScreenCatchup()
+        {
+            if (!_net.IsGuest || _pendingHostScreen == null) return;
+
+            float now = Time.unscaledTime;
+            float elapsed = now - _pendingHostScreenStartedAt;
+            if (elapsed > 12.0f)
+            {
+                CoopDiagLog.Write("HOST_SCREEN_TIMEOUT", $"mode={_pendingHostScreen.GameModeName} road={_pendingHostScreen.RoadNodeScreen} sub='{_pendingHostScreen.ActiveSubScreenKey}'");
+                ClearPendingHostScreenCatchup();
+                return;
+            }
+
+            if (now < _nextHostScreenStepAt) return;
+            _nextHostScreenStepAt = now + 0.12f;
+
+            var gm = Singleton<GameModeMgr>.Instance;
+            if (gm != null && gm.IsChangingState()) return;
+            if (IsAnySubScreenAnimating()) return;
+
+            GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            string curModeName = curMode != null ? curMode.ToString() : string.Empty;
+            if (!string.Equals(curModeName, _pendingHostScreen.GameModeName, StringComparison.OrdinalIgnoreCase))
+            {
+                // Still transitioning into target GameModeType; keep waiting
+                return;
+            }
+
+            var target = _pendingHostScreen;
+            bool prevApplying = _applyingRemote;
+            _applyingRemote = true;
+            _suppressNestedHooks++;
+            try
+            {
+                bool allDone = true;
+
+                // --- STAGE 1: DRIVING / MODAL ROAD NODE SCREENS ---
+                if (target.RoadNodeScreen != HostRoadNodeScreenKind.None && target.RoadNodeScreen != HostRoadNodeScreenKind.EnterNodePrompt)
+                {
+                    if (!StepRoadNodeCatchup(target, elapsed))
+                    {
+                        allDone = false;
+                    }
+                }
+
+                // --- STAGE 2: ALTAR / INN / EMBARK SUBSCREENS ---
+                if (allDone && (curMode == GameModeType.ALTAR_OF_HOPE || curMode == GameModeType.INN || curMode == GameModeType.EMBARK))
+                {
+                    if (!StepSubScreenCollectionCatchup(target))
+                    {
+                        allDone = false;
+                    }
+                }
+
+                // --- STAGE 3: CROSSROADS PREVIEW HERO & PANELS ---
+                if (allDone && curMode == GameModeType.HERO_SELECT)
+                {
+                    if (!StepCrossroadsCatchup(target))
+                    {
+                        allDone = false;
+                    }
+                }
+
+                // --- STAGE 4: COMMON UI OVERLAYS (NON-DRIVING/COMBAT ONLY) ---
+                if (allDone && (curMode == GameModeType.INN || curMode == GameModeType.EMBARK || curMode == GameModeType.HERO_SELECT || curMode == GameModeType.RESULTS))
+                {
+                    if (!StepCommonOverlaysCatchup(target, curMode))
+                    {
+                        allDone = false;
+                    }
+                }
+
+                if (allDone)
+                {
+                    CoopDiagLog.Write("HOST_SCREEN_DONE", $"mode={target.GameModeName} road={target.RoadNodeScreen} sub='{target.ActiveSubScreenKey}' elapsed={elapsed:F2}s");
+                    ClearPendingHostScreenCatchup();
+                }
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[TabSync] Ошибка авто-догона экрана Хоста: {ex.Message}");
+            }
+            finally
+            {
+                _suppressNestedHooks = Math.Max(0, _suppressNestedHooks - 1);
+                _applyingRemote = prevApplying;
+            }
+        }
+
+        private bool StepRoadNodeCatchup(HostScreenStatePacket target, float elapsed)
+        {
+            var rt = Dd2RadminCoopRuntime.Instance;
+            if (rt == null) return true;
+
+            switch (target.RoadNodeScreen)
+            {
+                case HostRoadNodeScreenKind.Hospital:
+                {
+                    var hosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
+                    if (hosp == null || !hosp.isActiveAndEnabled || !hosp.gameObject.activeInHierarchy)
+                    {
+                        if (rt.InnSync.TryTriggerEnterNodeInteractNow())
+                        {
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            return false;
+                        }
+                        if (!_hostScreenRetriggerTried && elapsed >= 1.6f)
+                        {
+                            _hostScreenRetriggerTried = true;
+                            rt.InnSync.TryRetriggerStuckNearbyRoadNode();
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                        }
+                        return false;
+                    }
+
+                    // Wait for HospitalScreenBhv.InitUI() to populate m_selectedActor
+                    ActorInstance curActor = null;
+                    try { curActor = HospitalSelectedActorRef(hosp); } catch { }
+                    if (curActor == null && elapsed < 6.0f) return false;
+
+                    if (target.HospitalOrTrainerActorGuid != 0 && (curActor == null || curActor.ActorGuid != target.HospitalOrTrainerActorGuid))
+                    {
+                        InvokePartyBrowseLocally(target.HospitalOrTrainerActorGuid);
+                        _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                        return false;
+                    }
+
+                    int curTab = -1;
+                    try { curTab = HospitalCurrentTabRef(hosp); } catch { }
+                    if (target.HospitalTabIndex >= 0 && curTab != target.HospitalTabIndex)
+                    {
+                        AccessTools.Method(typeof(HospitalScreenBhv), "ActivateTabAtIndex")?.Invoke(hosp, new object[] { target.HospitalTabIndex });
+                        _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                        return false;
+                    }
+
+                    return true;
+                }
+
+                case HostRoadNodeScreenKind.DrivingStore:
+                {
+                    if (!IsActiveComponent<StoreUiBhv>())
+                    {
+                        if (rt.InnSync.TryTriggerEnterNodeInteractNow())
+                        {
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            return false;
+                        }
+                        if (!_hostScreenRetriggerTried && elapsed >= 1.6f)
+                        {
+                            _hostScreenRetriggerTried = true;
+                            rt.InnSync.TryRetriggerStuckNearbyRoadNode();
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                        }
+                        return false;
+                    }
+                    return true;
+                }
+
+                case HostRoadNodeScreenKind.Story:
+                {
+                    if (!rt.InnSync.IsStoryCurrentlyRunning())
+                    {
+                        if (rt.InnSync.TryTriggerEnterNodeInteractNow())
+                        {
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            return false;
+                        }
+                        if (!_hostScreenRetriggerTried && elapsed >= 1.6f)
+                        {
+                            _hostScreenRetriggerTried = true;
+                            rt.InnSync.TryRetriggerStuckNearbyRoadNode();
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                        }
+                        return false;
+                    }
+                    return true;
+                }
+
+                case HostRoadNodeScreenKind.Loot:
+                {
+                    if (!IsLootScreenOpen())
+                    {
+                        if (rt.InnSync.TryTriggerEnterNodeInteractNow())
+                        {
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            return false;
+                        }
+                        if (!_hostScreenLootFallbackTried && elapsed >= 1.5f)
+                        {
+                            _hostScreenLootFallbackTried = true;
+                            if (rt.InnSync.TryOpenPendingLootWindowFallback())
+                            {
+                                _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            }
+                        }
+                        return false;
+                    }
+                    return true;
+                }
+
+                case HostRoadNodeScreenKind.BossSelect:
+                {
+                    if (!IsBossSelectOpen())
+                    {
+                        if (rt.InnSync.TryTriggerEnterNodeInteractNow())
+                        {
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                            return false;
+                        }
+                        if (!_hostScreenBossOpenTried && elapsed >= 0.8f
+                            && SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                            && SingletonMonoBehaviour<CommonUiBhv>.Instance != null)
+                        {
+                            _hostScreenBossOpenTried = true;
+                            var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+                            cui.StartCoroutine(cui.ShowBossSelectScreen());
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.45f;
+                        }
+                        return false;
+                    }
+
+                    if (!string.IsNullOrEmpty(target.SelectedBossId))
+                    {
+                        rt.CampaignSync.ApplyBossOptionSelectionForCatchup(target.SelectedBossId);
+                    }
+                    return true;
+                }
+
+                default:
+                    return true;
+            }
+        }
+
+        private bool StepSubScreenCollectionCatchup(HostScreenStatePacket target)
+        {
+            var collections = UnityEngine.Object.FindObjectsOfType<SubScreenCollectionBhv>();
+            SubScreenCollectionBhv activeCol = null;
+            foreach (var col in collections)
+            {
+                if (col != null && col.isActiveAndEnabled)
+                {
+                    activeCol = col;
+                    break;
+                }
+            }
+
+            if (activeCol == null) return string.IsNullOrEmpty(target.ActiveSubScreenKey);
+
+            bool inited = true;
+            try { inited = SubScreenIsInitedRef(activeCol); } catch { }
+            if (!inited) return false;
+
+            ISubscreenContent curOpen = FindCurrentlyOpenSubScreen(activeCol);
+
+            if (string.IsNullOrEmpty(target.ActiveSubScreenKey))
+            {
+                if (curOpen != null && !_hostScreenSubScreenToggled)
+                {
+                    _hostScreenSubScreenToggled = true;
+                    activeCol.CloseActiveSubScreen();
+                    _nextHostScreenStepAt = Time.unscaledTime + 0.30f;
+                    return false;
+                }
+                return true;
+            }
+
+            string curKey = curOpen != null ? BuildElementKey(curOpen) : string.Empty;
+            bool alreadyMatched = curOpen != null
+                && (string.Equals(curKey, target.ActiveSubScreenKey, StringComparison.OrdinalIgnoreCase)
+                    || (target.ActiveSubScreenIndex >= 0 && curOpen.ChildIndex == target.ActiveSubScreenIndex));
+
+            if (!alreadyMatched)
+            {
+                if (_hostScreenSubScreenToggled) return false;
+
+                ISubscreenContent matched = FindSubScreenContent(activeCol, target.ActiveSubScreenKey, target.ActiveSubScreenIndex);
+                if (matched == null) return false;
+
+                _hostScreenSubScreenToggled = true;
+                activeCol.ToggleSubScreenElement(matched, null);
+                _nextHostScreenStepAt = Time.unscaledTime + 0.35f;
+                return false;
+            }
+
+            // If Mastery Trainer is open, align selected hero & Path panel
+            var trainer = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
+            if (trainer != null && trainer.isActiveAndEnabled && trainer.gameObject.activeInHierarchy)
+            {
+                uint curTrainerActor = 0u;
+                try { curTrainerActor = TrainerActiveActorRef(trainer); } catch { }
+                if (target.HospitalOrTrainerActorGuid != 0 && curTrainerActor != target.HospitalOrTrainerActorGuid)
+                {
+                    InvokePartyBrowseLocally(target.HospitalOrTrainerActorGuid);
+                    _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                    return false;
+                }
+
+                bool curPathOpen = false;
+                try { curPathOpen = TrainerIsPathPanelOpenMethod != null && (bool)TrainerIsPathPanelOpenMethod.Invoke(trainer, null); } catch { }
+                if (curPathOpen != target.TrainerPathPanelOpen)
+                {
+                    trainer.TogglePathSwitchingPanel();
+                    _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private bool StepCrossroadsCatchup(HostScreenStatePacket target)
+        {
+            var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
+            if (hs == null || !hs.isActiveAndEnabled || !hs.gameObject.activeInHierarchy) return false;
+
+            if (target.CrossroadsPreviewActorGuid != 0 && hs.GetSpawnedActorGuid() != target.CrossroadsPreviewActorGuid)
+            {
+                Dd2RadminCoopRuntime.Instance?.CampaignSync.ApplyRemoteCrossroadsPreviewHero(target.CrossroadsPreviewActorGuid);
+                _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                return false;
+            }
+
+            bool curPath = false;
+            bool curLoadout = false;
+            try { curPath = HeroSelectPathPanelOpenRef(hs); } catch { }
+            try { curLoadout = HeroSelectLoadoutPanelOpenRef(hs); } catch { }
+
+            if (curPath != target.CrossroadsPathPanelOpen)
+            {
+                hs.TogglePathSelectionPanel();
+                _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                return false;
+            }
+
+            if (curLoadout != target.CrossroadsLoadoutPanelOpen)
+            {
+                hs.TogglePartyLoadoutPanel();
+                _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                return false;
+            }
+
+            return true;
+        }
+
+        private bool StepCommonOverlaysCatchup(HostScreenStatePacket target, GameModeType curMode)
+        {
+            if (!SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false) || SingletonMonoBehaviour<CommonUiBhv>.Instance == null)
+            {
+                return true;
+            }
+            var cui = SingletonMonoBehaviour<CommonUiBhv>.Instance;
+
+            // Character Sheet + Actor + Sub-Tab + Skill Loadout
+            if (target.CommonCharacterSheetOpen)
+            {
+                if (!cui.IsCharacterSheetActiveAndNotClosing)
+                {
+                    if (!_hostScreenCharSheetOpened)
+                    {
+                        _hostScreenCharSheetOpened = true;
+                        uint guid = target.CharacterSheetActorGuid;
+                        if (guid == 0)
+                        {
+                            var actors = SoftJsonResyncService.GetPartyActors();
+                            if (actors.Count > 0) guid = actors[0].ActorGuid;
+                        }
+                        if (guid != 0)
+                        {
+                            CharacterSheetUiBhv.Tab? tab = target.CharacterSheetTab >= 0 ? (CharacterSheetUiBhv.Tab?)target.CharacterSheetTab : null;
+                            cui.ShowCharacterSheet(tab, guid, true, true, false, false);
+                            _nextHostScreenStepAt = Time.unscaledTime + 0.30f;
+                        }
+                    }
+                    return false;
+                }
+
+                var sheet = UnityEngine.Object.FindObjectOfType<CharacterSheetUiBhv>();
+                if (sheet != null && sheet.isActiveAndEnabled)
+                {
+                    if (target.CharacterSheetActorGuid != 0 && sheet.ActorGuid != target.CharacterSheetActorGuid)
+                    {
+                        cui.SetActiveCharacterSheetActor(target.CharacterSheetActorGuid);
+                        _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                        return false;
+                    }
+                    if (target.CharacterSheetTab >= 0 && (int)sheet.ActiveTab != target.CharacterSheetTab)
+                    {
+                        ApplyCharacterSheetSubTab(new TabSwitchPacket
+                        {
+                            Scope = TabSwitchScope.CharacterSheetSubTab,
+                            Action = TabSwitchAction.SelectActorOrSubTab,
+                            SubIndex = target.CharacterSheetTab,
+                            ActorGuid = sheet.ActorGuid
+                        });
+                        _nextHostScreenStepAt = Time.unscaledTime + 0.20f;
+                        return false;
+                    }
+                    if (target.SkillLoadoutOpen && !IsSkillLoadoutScreenOpen())
+                    {
+                        cui.ToggleSkillLoadoutScreen(sheet.ActorGuid, ScreenStackBhv.Layer.Modal);
+                        _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                        return false;
+                    }
+                }
+            }
+            else if (curMode == GameModeType.INN || curMode == GameModeType.EMBARK)
+            {
+                if (target.CommonInventoryOpen && !cui.IsInventoryActive)
+                {
+                    cui.TogglePlayerInventory();
+                    _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                    return false;
+                }
+
+                if (target.CommonStagecoachOpen && !cui.IsStageCoachSheetActive)
+                {
+                    cui.ToggleStageCoachSheet(null);
+                    _nextHostScreenStepAt = Time.unscaledTime + 0.25f;
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static ISubscreenContent FindCurrentlyOpenSubScreen(SubScreenCollectionBhv col)
+        {
+            if (col == null) return null;
+            var candidates = new List<ISubscreenContent>();
+            try
+            {
+                var spawned = SpawnedElementsRef(col);
+                if (spawned != null) candidates.AddRange(spawned);
+                var dynamic = DynamicContentRef(col);
+                if (dynamic != null) candidates.AddRange(dynamic);
+            }
+            catch
+            {
+            }
+
+            foreach (var c in candidates)
+            {
+                if (c == null) continue;
+                try
+                {
+                    if (c.IsOpen() && c.ScreenState != UiScreenState.Closing && c.ScreenState != UiScreenState.Closed)
+                    {
+                        return c;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return null;
+        }
+
+        private static bool IsBossSelectOpen()
+        {
+            try
+            {
+                if (SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                    && SingletonMonoBehaviour<CommonUiBhv>.Instance != null
+                    && SingletonMonoBehaviour<CommonUiBhv>.Instance.IsBossSelectActive)
+                {
+                    return true;
+                }
+                return IsActiveComponent<BossSelectWidgetBhv>();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static void InvokePartyBrowseLocally(uint actorGuid)
+        {
+            if (actorGuid == 0) return;
+            var browser = UnityEngine.Object.FindObjectOfType<PartyBrowserBhv>();
+            MethodInfo onBrowse = browser != null ? AccessTools.Method(typeof(PartyBrowserBhv), "OnBrowse") : null;
+            if (onBrowse != null)
+            {
+                onBrowse.Invoke(browser, new object[] { actorGuid });
+            }
+            else
+            {
+                EventPartyBrowsed.Trigger(actorGuid);
+            }
         }
 
         private void FlushDeferredCloseIfReady()
@@ -439,6 +1136,12 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             }
         }
 
+        private static bool IsActiveComponent<T>() where T : MonoBehaviour
+        {
+            var found = UnityEngine.Object.FindObjectOfType<T>();
+            return found != null && found.isActiveAndEnabled && found.gameObject.activeInHierarchy;
+        }
+
         private bool IsAltarTabSyncActive()
         {
             if (!_net.IsPartnerConnected) return false;
@@ -584,6 +1287,16 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
                     {
                         if (pkt.ActorGuid != 0)
                         {
+                            bool targetScreenReady = pkt.Scope == TabSwitchScope.TrainerHero
+                                ? IsActiveComponent<InnUpgradeSkillsBhv>()
+                                : IsActiveComponent<HospitalScreenBhv>();
+
+                            if (!targetScreenReady)
+                            {
+                                CoopDiagLog.Write("TAB_EXEC_DEFER", $"Skip premature {pkt.Scope} OnBrowse({pkt.ActorGuid}) — target screen not active yet");
+                                break;
+                            }
+
                             var browser = UnityEngine.Object.FindObjectOfType<PartyBrowserBhv>();
                             MethodInfo onBrowse = browser != null ? AccessTools.Method(typeof(PartyBrowserBhv), "OnBrowse") : null;
                             if (onBrowse != null)
@@ -1039,19 +1752,49 @@ namespace Dd2RadminCoop.Plugin.Sync.UI
             return BeginGuardedSwitch(inst, TabSwitchScope.HospitalSubTab, TabSwitchAction.SelectActorOrSubTab, "HospitalTab", newIndex, 0u, out __state);
         }
 
+        private static bool HospitalDirectTabOpenPrefix(HospitalScreenBhv instance, int tabIndex, out bool __state)
+        {
+            __state = false;
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode()) return true;
+            if (instance != null)
+            {
+                try
+                {
+                    if (HospitalCurrentTabRef(instance) == tabIndex)
+                    {
+                        return true;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return BeginGuardedSwitch(inst, TabSwitchScope.HospitalSubTab, TabSwitchAction.SelectActorOrSubTab, "HospitalTab", tabIndex, 0u, out __state);
+        }
+
+        private static bool HospitalHealingOpenPrefix(HospitalScreenBhv __instance, out bool __state)
+            => HospitalDirectTabOpenPrefix(__instance, 0, out __state);
+
+        private static bool HospitalQuirksOpenPrefix(HospitalScreenBhv __instance, out bool __state)
+            => HospitalDirectTabOpenPrefix(__instance, 1, out __state);
+
+        private static bool HospitalStoreOpenPrefix(HospitalScreenBhv __instance, out bool __state)
+            => HospitalDirectTabOpenPrefix(__instance, 2, out __state);
+
         private static bool PartyBrowsePrefix(uint newActorGuid, out bool __state)
         {
             __state = false;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || inst._suppressNestedHooks > 0 || !inst.IsSyncActiveForCurrentMode() || newActorGuid == 0) return true;
 
-            // When opening Mastery Trainer / Hospital itself, DD2 auto-fires PartyBrowserBhv.OnBrowse for the initial hero
-            // while the parent InnSubScreen barrier is still active — let it run locally instead of dropping it!
-            if (inst._coordinator.IsBarrierActive
-                && inst._coordinator.LastCommittedPacket != null
-                && inst._coordinator.LastCommittedPacket.Scope != TabSwitchScope.TrainerHero
-                && inst._coordinator.LastCommittedPacket.Scope != TabSwitchScope.HospitalHero)
+            // When opening Mastery Trainer / Hospital itself (including from road events), DD2 auto-fires
+            // PartyBrowserBhv.OnBrowse for the initial hero. While the sync barrier overlay is active,
+            // user input is blocked anyway — NEVER drop DD2's internal auto-initialization OnBrowse call
+            // (dropping it leaves HospitalScreenBhv stuck with uninitialized placeholder text/portrait).
+            if (inst._coordinator.IsBarrierActive)
             {
+                CoopDiagLog.Write("TAB_ALLOW_AUTO", $"Allow PartyBrowserBhv.OnBrowse({newActorGuid}) during active barrier");
                 return true;
             }
 

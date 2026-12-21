@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 9;
+        public const int ProtocolVersion = 10;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -69,6 +69,7 @@ namespace Dd2RadminCoop.Core.Protocol
         TabSwitchCommit = 81,
         TabSwitchAck = 82,
         TabSwitchRelease = 83,
+        HostScreenStateSync = 84,
 
         DevCleanReloadNotice = 90,
         DevTriggerEvent = 91
@@ -759,6 +760,88 @@ namespace Dd2RadminCoop.Core.Protocol
                 SourceId = r.GetString(),
                 VariantIndex = r.GetInt(),
                 TextPatchOnly = r.GetBool()
+            };
+        }
+    }
+
+    public enum HostRoadNodeScreenKind : byte
+    {
+        None = 0,
+        EnterNodePrompt = 1,
+        Hospital = 2,
+        DrivingStore = 3,
+        Story = 4,
+        Loot = 5,
+        BossSelect = 6
+    }
+
+    /// <summary>
+    /// Full authoritative snapshot of the Host's currently open screen, sub-screen, tab, overlay, and selected hero.
+    /// Sent to Guest after checkpoint load (SaveTransferLoadedAck), ForceSync, or HotReload reconnect so Guest
+    /// always lands on the exact same screen as Host.
+    /// </summary>
+    public sealed class HostScreenStatePacket
+    {
+        public string GameModeName { get; set; }
+        public string ActiveSubScreenKey { get; set; }
+        public int ActiveSubScreenIndex { get; set; } = -1;
+        public HostRoadNodeScreenKind RoadNodeScreen { get; set; }
+        public int HospitalTabIndex { get; set; } = -1;
+        public uint HospitalOrTrainerActorGuid { get; set; }
+        public bool TrainerPathPanelOpen { get; set; }
+        public bool CommonCharacterSheetOpen { get; set; }
+        public uint CharacterSheetActorGuid { get; set; }
+        public int CharacterSheetTab { get; set; } = -1;
+        public bool SkillLoadoutOpen { get; set; }
+        public bool CommonInventoryOpen { get; set; }
+        public bool CommonStagecoachOpen { get; set; }
+        public uint CrossroadsPreviewActorGuid { get; set; }
+        public bool CrossroadsPathPanelOpen { get; set; }
+        public bool CrossroadsLoadoutPanelOpen { get; set; }
+        public string SelectedBossId { get; set; }
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(GameModeName ?? string.Empty);
+            w.Put(ActiveSubScreenKey ?? string.Empty);
+            w.Put(ActiveSubScreenIndex);
+            w.Put((byte)RoadNodeScreen);
+            w.Put(HospitalTabIndex);
+            w.Put(HospitalOrTrainerActorGuid);
+            w.Put(TrainerPathPanelOpen);
+            w.Put(CommonCharacterSheetOpen);
+            w.Put(CharacterSheetActorGuid);
+            w.Put(CharacterSheetTab);
+            w.Put(SkillLoadoutOpen);
+            w.Put(CommonInventoryOpen);
+            w.Put(CommonStagecoachOpen);
+            w.Put(CrossroadsPreviewActorGuid);
+            w.Put(CrossroadsPathPanelOpen);
+            w.Put(CrossroadsLoadoutPanelOpen);
+            w.Put(SelectedBossId ?? string.Empty);
+        }
+
+        public static HostScreenStatePacket Read(NetDataReader r)
+        {
+            return new HostScreenStatePacket
+            {
+                GameModeName = r.GetString(),
+                ActiveSubScreenKey = r.GetString(),
+                ActiveSubScreenIndex = r.GetInt(),
+                RoadNodeScreen = (HostRoadNodeScreenKind)r.GetByte(),
+                HospitalTabIndex = r.GetInt(),
+                HospitalOrTrainerActorGuid = r.GetUInt(),
+                TrainerPathPanelOpen = r.GetBool(),
+                CommonCharacterSheetOpen = r.GetBool(),
+                CharacterSheetActorGuid = r.GetUInt(),
+                CharacterSheetTab = r.GetInt(),
+                SkillLoadoutOpen = r.GetBool(),
+                CommonInventoryOpen = r.GetBool(),
+                CommonStagecoachOpen = r.GetBool(),
+                CrossroadsPreviewActorGuid = r.GetUInt(),
+                CrossroadsPathPanelOpen = r.GetBool(),
+                CrossroadsLoadoutPanelOpen = r.GetBool(),
+                SelectedBossId = r.GetString()
             };
         }
     }
