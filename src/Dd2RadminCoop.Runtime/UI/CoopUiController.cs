@@ -56,6 +56,8 @@ namespace Dd2RadminCoop.Plugin.UI
         private GUIStyle _heroNameStyle;
         private GUIStyle _heroSubStyle;
         private GUIStyle _heroMonogramStyle;
+        private GUIStyle _syncLockTitleStyle;
+        private GUIStyle _syncLockReasonStyle;
         private Texture2D _darkBgTex;
         private Texture2D _hostRowTex;
         private Texture2D _guestRowTex;
@@ -318,6 +320,17 @@ namespace Dd2RadminCoop.Plugin.UI
                 fontStyle = FontStyle.Bold
             };
             _heroMonogramStyle.normal.textColor = new Color(0.95f, 0.86f, 0.62f);
+
+            _syncLockTitleStyle = new GUIStyle(_headerStyle)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 18
+            };
+            _syncLockReasonStyle = new GUIStyle(_hudLabelStyle)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 13
+            };
         }
 
         public void DrawOnGui()
@@ -342,6 +355,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 CorePlugin.TabSync.DrawBarrierOverlayOnGui();
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
+                DrawDelaySyncLockOverlayOnGui();
                 CorePlugin.CursorOverlay.DrawOnGui();
 
                 if (_menuOpen)
@@ -616,6 +630,61 @@ namespace Dd2RadminCoop.Plugin.UI
                     _nextHudRefreshAt = 0f;
                 }
                 GUI.backgroundColor = prevBg;
+            }
+        }
+
+        private void DrawDelaySyncLockOverlayOnGui()
+        {
+            if (!CorePlugin.IsDelaySyncLockActive
+                || !CorePlugin.Net.IsPartnerConnected
+                || !CorePlugin.Settings.LockInputOnDelayOrDesync.Value)
+            {
+                return;
+            }
+
+            Rect full = new Rect(0f, 0f, Screen.width, Screen.height);
+            GUI.DrawTexture(full, _darkBgTex);
+
+            int dots = ((int)(Time.unscaledTime * 3.0f)) % 4;
+            string dotStr = new string('.', dots);
+
+            const float w = 420f;
+            const float h = 132f;
+            Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+            GUI.Box(box, GUIContent.none, _hudBoxStyle);
+
+            GUI.Label(new Rect(box.x + 16f, box.y + 18f, w - 32f, 30f), $"Синхронизация с компаньоном{dotStr}", _syncLockTitleStyle);
+
+            string reason = !string.IsNullOrEmpty(CorePlugin.DelaySyncLockReason)
+                ? CorePlugin.DelaySyncLockReason
+                : "Ожидание ответа от напарника";
+            GUI.Label(new Rect(box.x + 16f, box.y + 50f, w - 32f, 24f), $"<color=#ffd166>{reason}</color>", _syncLockReasonStyle);
+
+            const float btnW = 190f;
+            const float btnH = 30f;
+            Rect cancelBtn = new Rect(box.x + (w - btnW) * 0.5f, box.y + 84f, btnW, btnH);
+            if (GUI.Button(cancelBtn, "Отменить ожидание"))
+            {
+                CorePlugin.CancelDelaySyncLock();
+                return;
+            }
+
+            // Swallow all game mouse/keyboard input while sync lock is active (F8 window is drawn afterwards)
+            var ev = Event.current;
+            if (ev != null)
+            {
+                bool isInput = ev.type == EventType.MouseDown
+                    || ev.type == EventType.MouseUp
+                    || ev.type == EventType.MouseDrag
+                    || ev.type == EventType.ScrollWheel
+                    || ev.type == EventType.KeyDown
+                    || ev.type == EventType.KeyUp;
+
+                bool isMenuOpenAndInside = _menuOpen && _windowRect.Contains(ev.mousePosition);
+                if (isInput && !isMenuOpenAndInside)
+                {
+                    ev.Use();
+                }
             }
         }
 
@@ -1008,6 +1077,16 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUILayout.Label("  • <b>Синхронизация</b> — мягкая сверка без перезагрузки сцены: снимает зависшие барьеры вкладок и боя, подравнивает дилижанс, порядок отряда, снаряжение, открытый экран, событие или лут. Используйте при мелком рассинхроне, подвисании ожидания или расхождении позиции повозки.", _hudLabelStyle);
             GUILayout.Label("  • <b>Перезагрузка</b> — полная отправка свежего сохранения Хоста Гостю с перезагрузкой сцены и сбросом очередей/барьеров. Используйте, если мягкая синхронизация не помогла, пропали предметы/кнопки или состояние сильно разошлось.", _hudLabelStyle);
+            bool lockOnDelay = GUILayout.Toggle(CorePlugin.Settings.LockInputOnDelayOrDesync.Value,
+                " Блокировать ввод при задержке или рассинхроне («Синхронизация с компаньоном»)");
+            if (lockOnDelay != CorePlugin.Settings.LockInputOnDelayOrDesync.Value)
+            {
+                CorePlugin.Settings.LockInputOnDelayOrDesync.Value = lockOnDelay;
+                if (!lockOnDelay)
+                {
+                    CorePlugin.ClearDelaySyncLockLocalAndNotify();
+                }
+            }
             if (!net.IsPartnerConnected)
             {
                 GUILayout.Label("<color=#aaaaaa>Кнопки станут доступны после подключения напарника.</color>", _hudLabelStyle);

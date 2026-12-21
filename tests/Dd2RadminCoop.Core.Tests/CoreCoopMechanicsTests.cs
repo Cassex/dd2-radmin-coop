@@ -356,7 +356,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(10, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(11, ProtocolConstants.ProtocolVersion);
 
             var screenState = new HostScreenStatePacket
             {
@@ -569,6 +569,36 @@ namespace Dd2RadminCoop.Core.Tests
             var target = new HeroOwnershipRegistry();
             Assert.True(target.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData())));
             Assert.False(target.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData())));
+        }
+
+        [Fact]
+        public void ProtocolV11_SyncDelayLockPacket_RoundTrip()
+        {
+            var original = new SyncDelayLockPacket
+            {
+                IsLocked = true,
+                CancelledByPeer = false,
+                Reason = "Высокая задержка сети (850 мс)"
+            };
+            var writer = new LiteNetLib.Utils.NetDataWriter();
+            original.Write(writer);
+            var decoded = SyncDelayLockPacket.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData()));
+            Assert.True(decoded.IsLocked);
+            Assert.False(decoded.CancelledByPeer);
+            Assert.Equal("Высокая задержка сети (850 мс)", decoded.Reason);
+
+            var cancel = new SyncDelayLockPacket
+            {
+                IsLocked = false,
+                CancelledByPeer = true,
+                Reason = string.Empty
+            };
+            writer.Reset();
+            cancel.Write(writer);
+            var decodedCancel = SyncDelayLockPacket.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData()));
+            Assert.False(decodedCancel.IsLocked);
+            Assert.True(decodedCancel.CancelledByPeer);
+            Assert.Equal(string.Empty, decodedCancel.Reason);
         }
     }
 }

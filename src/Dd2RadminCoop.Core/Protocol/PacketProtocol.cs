@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 10;
+        public const int ProtocolVersion = 11;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -38,6 +38,7 @@ namespace Dd2RadminCoop.Core.Protocol
         StateDigestReport = 20,
         SoftJsonStatePatch = 21,
         ForceSyncRequest = 22,
+        SyncDelayLockState = 23,
 
         PingMarker = 30,
         VoteOpened = 31,
@@ -842,6 +843,30 @@ namespace Dd2RadminCoop.Core.Protocol
                 CrossroadsPathPanelOpen = r.GetBool(),
                 CrossroadsLoadoutPanelOpen = r.GetBool(),
                 SelectedBossId = r.GetString()
+            };
+        }
+    }
+
+    public sealed class SyncDelayLockPacket
+    {
+        public bool IsLocked { get; set; }
+        public bool CancelledByPeer { get; set; }
+        public string Reason { get; set; } = string.Empty;
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(IsLocked);
+            w.Put(CancelledByPeer);
+            w.Put(Reason ?? string.Empty);
+        }
+
+        public static SyncDelayLockPacket Read(NetDataReader r)
+        {
+            return new SyncDelayLockPacket
+            {
+                IsLocked = r.GetBool(),
+                CancelledByPeer = r.GetBool(),
+                Reason = r.GetString()
             };
         }
     }

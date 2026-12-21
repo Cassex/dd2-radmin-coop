@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <NoWarn>1701;1702;1705;1591</NoWarn>
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
-    <Version>1.2.11</Version>
+    <Version>1.2.12</Version>
   </PropertyGroup>
 
   <ItemGroup>

@@ -56,6 +56,7 @@ namespace Dd2RadminCoop.Core.Network
         private readonly Action<string> _logInfo;
         private readonly Action<string> _logWarn;
         private volatile int _partnerPingMs;
+        private long _lastInboundUtcTicks;
         private int _appliedSimLatency = -1;
         private int _appliedSimLoss = -1;
 
@@ -65,6 +66,15 @@ namespace Dd2RadminCoop.Core.Network
         public bool IsGuest => Role == TransportRole.ConnectedGuest || Role == TransportRole.Connecting;
         public bool IsPartnerConnected => _partnerPeer != null && _partnerPeer.ConnectionState == ConnectionState.Connected;
         public int PartnerPingMs => _partnerPingMs;
+        public double SecondsSinceLastPartnerSignal
+        {
+            get
+            {
+                long ticks = System.Threading.Interlocked.Read(ref _lastInboundUtcTicks);
+                if (ticks <= 0) return 0.0;
+                return Math.Max(0.0, (DateTime.UtcNow.Ticks - ticks) / (double)TimeSpan.TicksPerSecond);
+            }
+        }
         public string PartnerName { get; private set; } = "Напарник";
         public string PartnerGameVersion { get; private set; } = string.Empty;
         public string LocalPlayerName { get; set; } = "Игрок";
@@ -155,6 +165,7 @@ namespace Dd2RadminCoop.Core.Network
             _net = null;
             _partnerPeer = null;
             _partnerPingMs = 0;
+            System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, 0);
             _appliedSimLatency = -1;
             _appliedSimLoss = -1;
             Role = TransportRole.Offline;
@@ -337,6 +348,7 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnPeerConnected(NetPeer peer)
         {
+            System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
             _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
                 _partnerPeer = peer;
@@ -391,6 +403,7 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
+            System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
             int len = reader.AvailableBytes;
             if (len <= 0)
             {
@@ -465,6 +478,7 @@ namespace Dd2RadminCoop.Core.Network
         public void OnNetworkLatencyUpdate(NetPeer peer, int latency)
         {
             _partnerPingMs = latency;
+            System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
         }
 
         public void Dispose()

@@ -26,7 +26,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.11";
+        public const string PluginVersion = "1.2.12";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -64,6 +64,8 @@ namespace Dd2RadminCoop.Plugin
 
         public bool IsHostDevTransitionActive => CleanReload.IsHostReloadInProgress || DevScenarios.IsHostTransitionInProgress;
         public bool IsAnyDevTransitionActive => CleanReload.IsAnyReloadInProgress || DevScenarios.IsHostTransitionInProgress;
+        public bool IsDelaySyncLockActive { get; private set; }
+        public string DelaySyncLockReason { get; private set; } = string.Empty;
 
         private readonly Action<string> _requestHotReload;
         private readonly Func<string> _getReloadStatus;
@@ -74,6 +76,12 @@ namespace Dd2RadminCoop.Plugin
         private float _modeMismatchSince = -1f;
         private float _guestInMenuSince = -1f;
         private float _lastAutoCatchupAt = -999f;
+        private float _highLatencySince = -1f;
+        private float _delayLockSuppressedUntil = -1f;
+        private bool _remoteDelayLockActive;
+        private string _remoteDelayLockReason = string.Empty;
+        private bool _lastSentDelayLockActive;
+        private string _lastSentDelayLockReason = string.Empty;
         private float _nextBeaconTime;
         private Dictionary<uint, byte> _savedOwnershipHints;
         private float _nextOwnershipMonitorAt;
@@ -212,6 +220,7 @@ namespace Dd2RadminCoop.Plugin
             Barrier.Reset();
             Pings.ClearAll();
             _modeMismatchSince = -1f;
+            ResetDelaySyncLock();
         }
 
         public Dictionary<string, object> ShutdownForHotReload()
@@ -857,6 +866,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Checkpoints.Tick(Rules);
+            TickDelaySyncLock(mode);
             if (!Net.IsGuest && Time.unscaledTime >= _nextOwnershipMonitorAt)
             {
                 _nextOwnershipMonitorAt = Time.unscaledTime + 0.5f;
@@ -980,6 +990,138 @@ namespace Dd2RadminCoop.Plugin
             }
         }
 
+        public void CancelDelaySyncLock()
+        {
+            _delayLockSuppressedUntil = Time.unscaledTime + 12.0f;
+            ResetDelaySyncLock();
+
+            if (Net.IsPartnerConnected)
+            {
+                var cancelPkt = new SyncDelayLockPacket
+                {
+                    IsLocked = false,
+                    CancelledByPeer = true,
+                    Reason = string.Empty
+                };
+                Net.SendReliable(PacketType.SyncDelayLockState, cancelPkt.Write);
+                _lastSentDelayLockActive = false;
+                _lastSentDelayLockReason = string.Empty;
+            }
+
+            Ui.PushToast("Ожидание синхронизации отменено.");
+        }
+
+        public void ClearDelaySyncLockLocalAndNotify()
+        {
+            bool hadActive = _lastSentDelayLockActive || IsDelaySyncLockActive;
+            ResetDelaySyncLock();
+
+            if (hadActive && Net.IsPartnerConnected)
+            {
+                var clearPkt = new SyncDelayLockPacket
+                {
+                    IsLocked = false,
+                    CancelledByPeer = false,
+                    Reason = string.Empty
+                };
+                Net.SendReliable(PacketType.SyncDelayLockState, clearPkt.Write);
+                _lastSentDelayLockActive = false;
+                _lastSentDelayLockReason = string.Empty;
+            }
+        }
+
+        private void ResetDelaySyncLock()
+        {
+            IsDelaySyncLockActive = false;
+            DelaySyncLockReason = string.Empty;
+            _remoteDelayLockActive = false;
+            _remoteDelayLockReason = string.Empty;
+            _highLatencySince = -1f;
+            _lastSentDelayLockActive = false;
+            _lastSentDelayLockReason = string.Empty;
+        }
+
+        private void TickDelaySyncLock(GameModeType mode)
+        {
+            if (!Net.IsPartnerConnected || !Settings.LockInputOnDelayOrDesync.Value)
+            {
+                if (IsDelaySyncLockActive || _lastSentDelayLockActive)
+                {
+                    ClearDelaySyncLockLocalAndNotify();
+                }
+                else
+                {
+                    _highLatencySince = -1f;
+                }
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (now < _delayLockSuppressedUntil)
+            {
+                IsDelaySyncLockActive = false;
+                DelaySyncLockReason = string.Empty;
+                return;
+            }
+
+            string localReason = string.Empty;
+            double silenceSec = Net.SecondsSinceLastPartnerSignal;
+            int pingMs = Net.PartnerPingMs;
+
+            if (silenceSec >= 3.5)
+            {
+                localReason = $"Нет ответа от напарника ({silenceSec:0.0} с)";
+            }
+            else if (pingMs >= 600)
+            {
+                if (_highLatencySince < 0f) _highLatencySince = now;
+                if (now - _highLatencySince >= 2.0f)
+                {
+                    localReason = $"Высокая задержка сети ({pingMs} мс)";
+                }
+            }
+            else
+            {
+                _highLatencySince = -1f;
+            }
+
+            if (string.IsNullOrEmpty(localReason)
+                && Net.IsHost
+                && !IsAnyDevTransitionActive
+                && !Checkpoints.IsHostTransferInProgress
+                && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            {
+                if (_modeMismatchSince >= 0f && now - _modeMismatchSince >= 2.5f)
+                {
+                    localReason = "Обнаружен рассинхрон сцен";
+                }
+                else if (_guestInMenuSince >= 0f && now - _guestInMenuSince >= 4.0f)
+                {
+                    localReason = "Напарник ещё в главном меню";
+                }
+            }
+
+            bool localActive = !string.IsNullOrEmpty(localReason);
+            if (localActive != _lastSentDelayLockActive || !string.Equals(localReason, _lastSentDelayLockReason, StringComparison.Ordinal))
+            {
+                _lastSentDelayLockActive = localActive;
+                _lastSentDelayLockReason = localReason;
+                var syncPkt = new SyncDelayLockPacket
+                {
+                    IsLocked = localActive,
+                    CancelledByPeer = false,
+                    Reason = localReason
+                };
+                Net.SendReliable(PacketType.SyncDelayLockState, syncPkt.Write);
+            }
+
+            bool shouldLock = localActive || _remoteDelayLockActive;
+            string finalReason = localActive ? localReason : _remoteDelayLockReason;
+
+            IsDelaySyncLockActive = shouldLock;
+            DelaySyncLockReason = shouldLock ? finalReason : string.Empty;
+        }
+
         private void OnPartnerDisconnected(string reason)
         {
             _partnerModeName = string.Empty;
@@ -994,6 +1136,7 @@ namespace Dd2RadminCoop.Plugin
             SpendQueue.Clear();
             Barrier.Reset();
             Pings.ClearAll();
+            ResetDelaySyncLock();
 
             if (Net.IsHost)
             {
@@ -1151,6 +1294,28 @@ namespace Dd2RadminCoop.Plugin
                     {
                         Ui.PushToast($"{Net.PartnerName} запросил принудительную синхронизацию");
                         ExecuteForceSyncOnHost(fullCp);
+                    }
+                    break;
+                }
+
+                case PacketType.SyncDelayLockState:
+                {
+                    var lockPkt = SyncDelayLockPacket.Read(reader);
+                    if (lockPkt.CancelledByPeer)
+                    {
+                        _delayLockSuppressedUntil = Time.unscaledTime + 12.0f;
+                        ResetDelaySyncLock();
+                        Ui.PushToast($"{Net.PartnerName} отменил ожидание синхронизации.");
+                    }
+                    else
+                    {
+                        _remoteDelayLockActive = lockPkt.IsLocked;
+                        _remoteDelayLockReason = lockPkt.Reason ?? string.Empty;
+                        if (Settings.LockInputOnDelayOrDesync.Value && Time.unscaledTime >= _delayLockSuppressedUntil)
+                        {
+                            IsDelaySyncLockActive = _lastSentDelayLockActive || _remoteDelayLockActive;
+                            DelaySyncLockReason = _lastSentDelayLockActive ? _lastSentDelayLockReason : _remoteDelayLockReason;
+                        }
                     }
                     break;
                 }

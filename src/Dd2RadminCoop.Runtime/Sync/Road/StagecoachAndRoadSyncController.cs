@@ -1018,7 +1018,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             var inst = Instance;
             if (inst == null || !inst._net.IsPartnerConnected) return;
-            if (!inst.IsLocalPlayerDriver)
+            if (!inst.IsLocalPlayerDriver || (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive))
             {
                 __result = false;
             }
