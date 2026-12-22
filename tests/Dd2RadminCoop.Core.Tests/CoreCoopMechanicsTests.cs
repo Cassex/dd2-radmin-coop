@@ -138,7 +138,7 @@ namespace Dd2RadminCoop.Core.Tests
                 Assert.True(guest.ConnectToHost("127.0.0.1", port));
 
                 var sw = DateTime.UtcNow;
-                while ((!host.IsPartnerConnected || !guest.IsPartnerConnected) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+                while ((!host.IsPartnerConnected || !guest.IsPartnerConnected || guest.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
                 {
                     host.Poll();
                     guest.Poll();
@@ -251,7 +251,7 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(guest.ConnectToHost("127.0.0.1", port));
 
             var sw = DateTime.UtcNow;
-            while ((!host.IsPartnerConnected || !guest.IsPartnerConnected) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            while ((!host.IsPartnerConnected || !guest.IsPartnerConnected || guest.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
             {
                 host.Poll();
                 guest.Poll();
@@ -300,7 +300,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(11, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(12, ProtocolConstants.ProtocolVersion);
 
             var screenState = new HostScreenStatePacket
             {
@@ -543,6 +543,81 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.False(decodedCancel.IsLocked);
             Assert.True(decodedCancel.CancelledByPeer);
             Assert.Equal(string.Empty, decodedCancel.Reason);
+        }
+
+        [Fact]
+        public void LoopbackTransport_SessionEpochIncrements_AndReplacesStalePeerOnFastReconnect()
+        {
+            using var host = new CoopNetworkTransport { LocalPlayerName = "Host", DisconnectTimeoutMs = 15000 };
+            using var guest1 = new CoopNetworkTransport { LocalPlayerName = "Cass", DisconnectTimeoutMs = 15000 };
+            using var guest2 = new CoopNetworkTransport { LocalPlayerName = "Cass", DisconnectTimeoutMs = 15000 };
+
+            Assert.True(host.StartHost(0));
+            int port = host.BoundPort;
+
+            int hostConnectedCount = 0;
+            int hostDisconnectedCount = 0;
+            string receivedNotice = null;
+
+            host.PartnerConnected += () => hostConnectedCount++;
+            host.PartnerDisconnected += _ => hostDisconnectedCount++;
+            host.PacketReceived += (type, reader) =>
+            {
+                if (type == PacketType.ToastNotice)
+                {
+                    receivedNotice = reader.GetString();
+                }
+            };
+
+            // 1) Initial connection: epoch = 1
+            Assert.True(guest1.ConnectToHost("127.0.0.1", port));
+            var sw = DateTime.UtcNow;
+            while ((!host.IsPartnerConnected || !guest1.IsPartnerConnected || guest1.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(host.IsPartnerConnected);
+            Assert.True(guest1.IsPartnerConnected);
+            Assert.Equal(1u, host.SessionEpoch);
+            Assert.Equal(1u, guest1.SessionEpoch);
+            Assert.True(host.IsEpochAccepted(1u));
+            Assert.False(host.IsEpochAccepted(99u));
+
+            // 2) Fast reconnect from same player/IP BEFORE old peer times out -> replaces stale peer, epoch = 2
+            Assert.True(guest2.ConnectToHost("127.0.0.1", port));
+            sw = DateTime.UtcNow;
+            while ((hostConnectedCount < 2 || !guest2.IsPartnerConnected || guest2.SessionEpoch != 2u) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                guest2.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(host.IsPartnerConnected);
+            Assert.True(guest2.IsPartnerConnected);
+            Assert.Equal(2u, host.SessionEpoch);
+            Assert.Equal(2u, guest2.SessionEpoch);
+            Assert.False(host.IsEpochAccepted(1u));
+            Assert.True(host.IsEpochAccepted(2u));
+            // Old replaced peer disconnect MUST NOT tear down the new active connection
+            Assert.Equal(0, hostDisconnectedCount);
+
+            // 3) New guest can immediately exchange packets on epoch 2
+            guest2.SendReliable(PacketType.ToastNotice, w => w.Put("after-reconnect-ok"));
+            sw = DateTime.UtcNow;
+            while (receivedNotice == null && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                guest2.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.Equal("after-reconnect-ok", receivedNotice);
         }
     }
 }

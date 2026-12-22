@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 11;
+        public const int ProtocolVersion = 12;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 

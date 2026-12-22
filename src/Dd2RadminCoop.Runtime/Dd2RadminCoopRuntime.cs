@@ -199,6 +199,11 @@ namespace Dd2RadminCoop.Plugin
 
         public void ResetGameplaySyncControllersForReload()
         {
+            ResetForNewSession("reload");
+        }
+
+        public void ResetForNewSession(string reason)
+        {
             Checkpoints.Reset();
             SoftResync.Reset();
             CombatSync.ResetCombatSyncState();
@@ -208,8 +213,12 @@ namespace Dd2RadminCoop.Plugin
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
+            _partnerModeName = string.Empty;
             _modeMismatchSince = -1f;
+            _guestInMenuSince = -1f;
+            _lastAutoCatchupAt = -999f;
             ResetDelaySyncLock();
+            CoopDiagLog.Write("SESSION_RESET", $"reason={reason} epoch={Net.SessionEpoch}");
         }
 
         public Dictionary<string, object> ShutdownForHotReload()
@@ -927,10 +936,8 @@ namespace Dd2RadminCoop.Plugin
         private void OnPartnerConnected()
         {
             CoopDiagLog.SetRole(Net.IsHost ? "HOST" : "GUEST");
-            CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms");
-            _partnerModeName = string.Empty;
-            _modeMismatchSince = -1f;
-            _guestInMenuSince = -1f;
+            ResetForNewSession("partner-connected");
+            CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms epoch={Net.SessionEpoch}");
             _hotReloadGuestReconnectIp = string.Empty;
             _hotReloadGuestReconnectAt = -1f;
             Ui.PushToast($"Подключён игрок: {Net.PartnerName}!");
@@ -1100,17 +1107,7 @@ namespace Dd2RadminCoop.Plugin
 
         private void OnPartnerDisconnected(string reason)
         {
-            _partnerModeName = string.Empty;
-            _modeMismatchSince = -1f;
-            _guestInMenuSince = -1f;
-            CombatSync.ResetCombatSyncState();
-            Arbiter.Reset();
-            CampaignSync.Reset();
-            CursorOverlay.Reset();
-            Votes.Cancel();
-            SpendQueue.Clear();
-            Barrier.Reset();
-            ResetDelaySyncLock();
+            ResetForNewSession($"partner-disconnected:{reason}");
 
             if (Net.IsHost)
             {

@@ -59,12 +59,18 @@ namespace Dd2RadminCoop.Core.Network
         private long _lastInboundUtcTicks;
         private int _appliedSimLatency = -1;
         private int _appliedSimLoss = -1;
+        private uint _hostEpochCounter;
+        private volatile uint _sessionEpoch;
+        private long _stalePacketsDropped;
+        private string _partnerIpAddress = string.Empty;
 
         public TransportRole Role { get; private set; } = TransportRole.Offline;
         public byte LocalPeerId => Role == TransportRole.Hosting ? SessionRules.HostPeerId : SessionRules.GuestPeerId;
         public bool IsHost => Role == TransportRole.Hosting;
         public bool IsGuest => Role == TransportRole.ConnectedGuest || Role == TransportRole.Connecting;
         public bool IsPartnerConnected => _partnerPeer != null && _partnerPeer.ConnectionState == ConnectionState.Connected;
+        public uint SessionEpoch => _sessionEpoch;
+        public long StalePacketsDropped => System.Threading.Interlocked.Read(ref _stalePacketsDropped);
         public int PartnerPingMs => _partnerPingMs;
         public double SecondsSinceLastPartnerSignal
         {
@@ -164,7 +170,9 @@ namespace Dd2RadminCoop.Core.Network
 
             _net = null;
             _partnerPeer = null;
+            _partnerIpAddress = string.Empty;
             _partnerPingMs = 0;
+            _sessionEpoch = 0;
             System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, 0);
             _appliedSimLatency = -1;
             _appliedSimLoss = -1;
@@ -260,15 +268,27 @@ namespace Dd2RadminCoop.Core.Network
             _logInfo($"[Net] Отправлен чекпоинт #{meta.CheckpointId} ({compressedArchive.Length} байт в сжатом виде, {chunks.Count} частей).");
         }
 
+        public bool IsEpochAccepted(uint packetEpoch)
+        {
+            uint expected = _sessionEpoch;
+            if (expected == 0) return true;
+            return packetEpoch == expected;
+        }
+
         private void SendInternal(PacketType type, byte channel, DeliveryMethod method, Action<NetDataWriter> writePayload)
         {
             var peer = _partnerPeer;
             if (peer == null || peer.ConnectionState != ConnectionState.Connected) return;
+            if (type != PacketType.HelloHandshake && !IsHost && _sessionEpoch == 0) return;
 
             lock (_sendLock)
             {
                 _sendWriter.Reset();
                 _sendWriter.Put((byte)type);
+                if (type != PacketType.HelloHandshake)
+                {
+                    _sendWriter.Put(_sessionEpoch);
+                }
                 writePayload?.Invoke(_sendWriter);
                 peer.Send(_sendWriter, channel, method);
             }
@@ -313,14 +333,6 @@ namespace Dd2RadminCoop.Core.Network
                 return;
             }
 
-            if (IsPartnerConnected)
-            {
-                var busy = new NetDataWriter();
-                busy.Put("Комната уже занята (максимум 2 игрока).");
-                request.Reject(busy);
-                return;
-            }
-
             try
             {
                 string key = request.Data.GetString();
@@ -336,8 +348,47 @@ namespace Dd2RadminCoop.Core.Network
                     return;
                 }
 
-                PartnerName = string.IsNullOrWhiteSpace(guestName) ? "Гость" : guestName.Trim();
+                string normalizedName = string.IsNullOrWhiteSpace(guestName) ? "Гость" : guestName.Trim();
+                string reqIp = request.RemoteEndPoint?.Address?.ToString() ?? string.Empty;
+
+                if (IsPartnerConnected)
+                {
+                    bool samePlayer = string.Equals(PartnerName, normalizedName, StringComparison.OrdinalIgnoreCase);
+                    bool sameIp = !string.IsNullOrEmpty(reqIp) && string.Equals(_partnerIpAddress, reqIp, StringComparison.Ordinal);
+                    bool oldPeerStale = SecondsSinceLastPartnerSignal >= 2.0;
+
+                    if (samePlayer || sameIp || oldPeerStale)
+                    {
+                        var stalePeer = _partnerPeer;
+                        _partnerPeer = null;
+                        _partnerIpAddress = string.Empty;
+                        IncomingSaveAssembler.Reset();
+                        _logWarn($"[Net] Замещение предыдущего подключения ({stalePeer?.Address}:{stalePeer?.Port}) новым подключением '{normalizedName}' ({reqIp}).");
+                        if (stalePeer != null)
+                        {
+                            try
+                            {
+                                var replaced = new NetDataWriter();
+                                replaced.Put("Подключение замещено переподключением.");
+                                stalePeer.Disconnect(replaced);
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var busy = new NetDataWriter();
+                        busy.Put("Комната уже занята (максимум 2 игрока).");
+                        request.Reject(busy);
+                        return;
+                    }
+                }
+
+                PartnerName = normalizedName;
                 PartnerGameVersion = guestVer ?? string.Empty;
+                _partnerIpAddress = reqIp;
                 request.Accept();
             }
             catch
@@ -352,20 +403,41 @@ namespace Dd2RadminCoop.Core.Network
             _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
                 _partnerPeer = peer;
-                if (Role == TransportRole.Connecting)
+                _partnerIpAddress = peer.Address != null ? peer.Address.ToString() : string.Empty;
+                IncomingSaveAssembler.Reset();
+
+                if (Role == TransportRole.Hosting)
+                {
+                    _hostEpochCounter++;
+                    if (_hostEpochCounter == 0) _hostEpochCounter = 1;
+                    _sessionEpoch = _hostEpochCounter;
+
+                    SendReliable(PacketType.HelloHandshake, w =>
+                    {
+                        w.Put(LocalPlayerName ?? "Игрок");
+                        w.Put(LocalGameVersion ?? "2.04.85095");
+                        w.Put(ProtocolConstants.ProtocolVersion);
+                        w.Put(_sessionEpoch);
+                    });
+
+                    _logInfo($"[Net] Подключён напарник ({peer.Address}:{peer.Port}), epoch={_sessionEpoch}.");
+                    PartnerConnected?.Invoke();
+                }
+                else if (Role == TransportRole.Connecting)
                 {
                     Role = TransportRole.ConnectedGuest;
+                    _sessionEpoch = 0;
+
+                    SendReliable(PacketType.HelloHandshake, w =>
+                    {
+                        w.Put(LocalPlayerName ?? "Игрок");
+                        w.Put(LocalGameVersion ?? "2.04.85095");
+                        w.Put(ProtocolConstants.ProtocolVersion);
+                        w.Put(0u);
+                    });
+
+                    _logInfo($"[Net] Транспорт подключён к хосту ({peer.Address}:{peer.Port}), ожидаю SessionEpoch...");
                 }
-
-                SendReliable(PacketType.HelloHandshake, w =>
-                {
-                    w.Put(LocalPlayerName ?? "Игрок");
-                    w.Put(LocalGameVersion ?? "2.04.85095");
-                    w.Put(ProtocolConstants.ProtocolVersion);
-                });
-
-                _logInfo($"[Net] Подключён напарник ({peer.Address}:{peer.Port}).");
-                PartnerConnected?.Invoke();
             }));
         }
 
@@ -386,10 +458,12 @@ namespace Dd2RadminCoop.Core.Network
 
             _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
-                if (_partnerPeer == peer || Role == TransportRole.Connecting)
+                if (_partnerPeer == peer || (Role == TransportRole.Connecting && _partnerPeer == null))
                 {
                     _partnerPeer = null;
+                    _partnerIpAddress = string.Empty;
                     _partnerPingMs = 0;
+                    _sessionEpoch = 0;
                     IncomingSaveAssembler.Reset();
                     if (Role == TransportRole.Connecting || Role == TransportRole.ConnectedGuest)
                     {
@@ -397,6 +471,10 @@ namespace Dd2RadminCoop.Core.Network
                     }
                     _logWarn($"[Net] Соединение с напарником разорвано ({reason}).");
                     PartnerDisconnected?.Invoke(reason);
+                }
+                else
+                {
+                    _logInfo($"[Net] Игнорирую отключение уже замещённого пира ({peer?.Address}:{peer?.Port}): {reason}.");
                 }
             }));
         }
@@ -430,7 +508,32 @@ namespace Dd2RadminCoop.Core.Network
                 PartnerName = _recvReader.GetString();
                 PartnerGameVersion = _recvReader.GetString();
                 int proto = _recvReader.GetInt();
-                _logInfo($"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}");
+                uint remoteEpoch = _recvReader.AvailableBytes >= 4 ? _recvReader.GetUInt() : 0;
+                bool shouldFireGuestConnected = false;
+                if (!IsHost && remoteEpoch != 0)
+                {
+                    shouldFireGuestConnected = _sessionEpoch == 0;
+                    _sessionEpoch = remoteEpoch;
+                }
+                _logInfo($"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}, epoch={_sessionEpoch}");
+                if (shouldFireGuestConnected)
+                {
+                    PartnerConnected?.Invoke();
+                }
+                return;
+            }
+
+            if (_recvReader.AvailableBytes < 4)
+            {
+                System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                return;
+            }
+
+            uint pktEpoch = _recvReader.GetUInt();
+            if (!IsEpochAccepted(pktEpoch))
+            {
+                System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                _logWarn($"[Net] Отброшен устаревший пакет {pktType}: pktEpoch={pktEpoch}, currentEpoch={_sessionEpoch}.");
                 return;
             }
 
