@@ -2558,11 +2558,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
-            if (Dd2RadminCoop.Plugin.Sync.UI.WindowTabSyncController.Instance != null
-                && Dd2RadminCoop.Plugin.Sync.UI.WindowTabSyncController.Instance.IsApplyingRemote)
-            {
-                return;
-            }
             if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
 
             var rules = inst._getRules();

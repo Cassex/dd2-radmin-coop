@@ -17,7 +17,6 @@ using Dd2RadminCoop.Plugin.Sync.Combat;
 using Dd2RadminCoop.Plugin.Sync.Core;
 using Dd2RadminCoop.Plugin.Sync.Inn;
 using Dd2RadminCoop.Plugin.Sync.Road;
-using Dd2RadminCoop.Plugin.Sync.UI;
 using Dd2RadminCoop.Plugin.UI;
 
 namespace Dd2RadminCoop.Plugin
@@ -37,7 +36,6 @@ namespace Dd2RadminCoop.Plugin
         public SessionRules Rules { get; private set; }
         public HeroOwnershipRegistry Ownership { get; }
         public FirstWinsArbiter Arbiter { get; }
-        public TabSyncCoordinator TabCoordinator { get; }
         public VoteCoordinator Votes { get; }
         public SpendApprovalQueue SpendQueue { get; }
         public ReadyBarrier Barrier { get; }
@@ -52,9 +50,7 @@ namespace Dd2RadminCoop.Plugin
         public StagecoachAndRoadSyncController RoadSync { get; }
         public CombatAndShrineSyncController CombatSync { get; }
         public InnAndEconomySyncController InnSync { get; }
-        public WindowTabSyncController TabSync { get; }
         public PartnerCursorOverlay CursorOverlay { get; }
-        public PingOverlayManager Pings { get; }
         public HeroPortraitCache PortraitCache { get; }
         public CoopUiController Ui { get; }
 
@@ -123,7 +119,6 @@ namespace Dd2RadminCoop.Plugin
             _savedOwnershipHints = HeroOwnershipRegistry.ParseHints(Settings.SavedHeroOwnershipHints.Value);
             PortraitCache = new HeroPortraitCache();
             Arbiter = new FirstWinsArbiter();
-            TabCoordinator = new TabSyncCoordinator();
             Votes = new VoteCoordinator();
             SpendQueue = new SpendApprovalQueue();
             Barrier = new ReadyBarrier();
@@ -156,11 +151,7 @@ namespace Dd2RadminCoop.Plugin
             Ui = new CoopUiController(this);
             Ui.InitializeFromSettings(Settings);
 
-            Pings = new PingOverlayManager(Net, Ui.PushToast);
             CursorOverlay = new PartnerCursorOverlay(Net, () => Settings.ShowPartnerCursor.Value, () => Ui != null && Ui.IsMenuOpen);
-
-            TabSync = new WindowTabSyncController(
-                HarmonyInstance, Net, TabCoordinator, () => Rules, Ui.PushToast, Logger);
 
             CampaignSync = new AltarAndCrossroadsSyncController(
                 HarmonyInstance, Net, Ownership, Barrier, Arbiter, () => Rules, Ui.PushToast, Logger);
@@ -212,13 +203,11 @@ namespace Dd2RadminCoop.Plugin
             SoftResync.Reset();
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
-            TabSync.Reset();
             CampaignSync.Reset();
             CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
-            Pings.ClearAll();
             _modeMismatchSince = -1f;
             ResetDelaySyncLock();
         }
@@ -278,7 +267,6 @@ namespace Dd2RadminCoop.Plugin
                 Ui?.DisposeResources();
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
-                TabSync?.DisposeResources();
                 CampaignSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
                 Instance = null;
@@ -454,7 +442,6 @@ namespace Dd2RadminCoop.Plugin
                 Ui?.DisposeResources();
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
-                TabSync?.DisposeResources();
                 CampaignSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
             }
@@ -625,7 +612,6 @@ namespace Dd2RadminCoop.Plugin
             if (Net.IsGuest)
             {
                 // Immediately unstick any local wait barriers / coach drift before asking Host to sync
-                TabSync.ForceUnstickAndReleaseBarrier();
                 CombatSync.ClearStuckWaitBarriers();
                 if (fullCheckpoint)
                 {
@@ -650,9 +636,6 @@ namespace Dd2RadminCoop.Plugin
         {
             if (!Net.IsHost || !Net.IsPartnerConnected) return;
 
-            // Always clear any stuck tab barrier / vote arbitration first
-            TabSync.ForceUnstickAndReleaseBarrier();
-
             if (fullCheckpoint)
             {
                 Arbiter.Reset();
@@ -673,7 +656,6 @@ namespace Dd2RadminCoop.Plugin
             if (!Net.IsHost || !Net.IsPartnerConnected) return;
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-            TabSync.ForceUnstickAndReleaseBarrier();
             BroadcastSessionRules();
             ReconcileOwnershipWithActiveParty(forceBroadcast: true);
             RoadSync.BroadcastCurrentPartyOrder();
@@ -706,9 +688,6 @@ namespace Dd2RadminCoop.Plugin
             {
                 CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
             }
-
-            // Always send Host's exact active screen/subscreen/tab/hero snapshot so Guest converges to the exact same screen
-            TabSync.BroadcastHostScreenStateSnapshot();
         }
 
         public void ToggleLocalAfkDelegation()
@@ -878,7 +857,6 @@ namespace Dd2RadminCoop.Plugin
             RoadSync.Tick(mode);
             CombatSync.Tick(mode);
             InnSync.Tick();
-            TabSync.Tick();
             CursorOverlay.Tick(mode);
             Ui.TickUi();
         }
@@ -923,14 +901,12 @@ namespace Dd2RadminCoop.Plugin
             CoopDiagLog.Write("MODE", $"{prev} -> {next} (runInBg={Application.runInBackground}, timeScale={Time.timeScale:F2})");
             Arbiter.Reset();
             Votes.Cancel();
-            Pings.ClearAll();
 
             if (next == GameModeType.MAIN_MENU)
             {
                 CombatSync.ResetCombatSyncState();
             }
 
-            TabSync.OnModeChanged(next);
             CursorOverlay.OnModeChanged();
             CampaignSync.OnModeChanged(next);
             InnSync.OnModeChanged(next);
@@ -1129,13 +1105,11 @@ namespace Dd2RadminCoop.Plugin
             _guestInMenuSince = -1f;
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
-            TabSync.Reset();
             CampaignSync.Reset();
             CursorOverlay.Reset();
             Votes.Cancel();
             SpendQueue.Clear();
             Barrier.Reset();
-            Pings.ClearAll();
             ResetDelaySyncLock();
 
             if (Net.IsHost)
@@ -1188,14 +1162,12 @@ namespace Dd2RadminCoop.Plugin
                         }
                         if (prevFullSync != Rules.FullSyncMode)
                         {
-                            TabSync.Reset();
                             Ui.PushToast(Rules.FullSyncMode
                                 ? "Хост включил режим полной синхронизации окон и действий"
                                 : "Хост отключил полную синхронизацию (вкладки независимы, решения у Хоста)");
                         }
                         else if (prevSyncInnCrossroads != Rules.SyncInnAndCrossroadsTabs)
                         {
-                            TabSync.Reset();
                             Ui.PushToast(Rules.SyncInnAndCrossroadsTabs
                                 ? "Хост включил синхронизацию вкладок Трактира и Перекрёстка"
                                 : "Хост отключил синхронизацию вкладок Трактира и Перекрёстка");
@@ -1279,7 +1251,6 @@ namespace Dd2RadminCoop.Plugin
                     var patchPkt = SoftJsonStatePatchPacket.Read(reader);
                     if (Net.IsGuest && patchPkt != null && string.Equals(patchPkt.ContextTag, "force-sync-hud", StringComparison.Ordinal))
                     {
-                        TabSync.ForceUnstickAndReleaseBarrier();
                         CombatSync.ClearStuckWaitBarriers();
                         RoadSync.ForceCoachSyncAndSnap();
                     }
@@ -1442,23 +1413,10 @@ namespace Dd2RadminCoop.Plugin
                     break;
 
                 case PacketType.TabSwitchRequest:
-                    TabSync.OnTabSwitchRequestReceived(TabSwitchPacket.Read(reader));
-                    break;
-
                 case PacketType.TabSwitchCommit:
-                    TabSync.OnTabSwitchCommitReceived(TabSwitchPacket.Read(reader));
-                    break;
-
                 case PacketType.TabSwitchAck:
-                    TabSync.OnTabSwitchAckReceived(reader.GetUInt());
-                    break;
-
                 case PacketType.TabSwitchRelease:
-                    TabSync.OnTabSwitchReleaseReceived(reader.GetUInt());
-                    break;
-
                 case PacketType.HostScreenStateSync:
-                    TabSync.OnHostScreenStateReceived(HostScreenStatePacket.Read(reader));
                     break;
 
                 case PacketType.SpendApprovalRequested:

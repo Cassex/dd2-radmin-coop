@@ -391,7 +391,6 @@ namespace Dd2RadminCoop.Plugin.UI
                     DrawToasts();
                 }
 
-                CorePlugin.TabSync.DrawBarrierOverlayOnGui();
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
                 DrawDelaySyncLockOverlayOnGui();
@@ -1157,7 +1156,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 rules.FullSyncMode = newFullSync;
                 rules.SyncInnAndCrossroadsTabs = newFullSync;
                 rules.Normalize();
-                CorePlugin.TabSync.Reset();
                 CorePlugin.Settings.SaveRulesToConfig(rules);
                 CorePlugin.BroadcastSessionRules();
             }

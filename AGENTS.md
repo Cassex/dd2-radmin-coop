@@ -107,14 +107,25 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
   - Гость отправляет `SaveTransferLoadedAck` только **после** фактической загрузки в игровую сцену (`IsInPlayableCampaignMode(mode)`), а не в момент вызова `OnContinueGameType`.
   - В `ProfileCheckpointCoordinator` вызов `ReturnToMainMenuCleanly()` обязан быть затроттлен (`>= 3 с`) и должен закрывать активный `StoryBhv.EndStory()` (класс `Assets.Code.Story.StoryBhv` — `internal`, обращайтесь через `AccessTools.TypeByName` + `Traverse`).
 
-### Режимы синхронизации (`FullSyncMode`), `FirstWinsArbiter` и барьер вкладок
-- **По умолчанию `SessionRules.FullSyncMode = true`** (переключает Хост в `F8`; всплывающие голосования и всплывающее одобрение трат отключены в обоих режимах):
-  - `FullSyncMode = true`: оба переключают вкладки Алтаря/Трактира/Госпиталя/Тренера и героев в Тренере/Госпитале через барьер загрузки `TabSyncCoordinator` (`tabSeq` + ACK, победа Хоста при гонке, таймаут `3.0 с`); оба покупают, выбирают в событиях/развилках и нажимают `Embark` (`FirstWinsArbiter` на Хосте); кнопка «Готов» скрыта.
-  - `FullSyncMode = false`: вкладки независимы (без барьера); `Embark` и ключевые выборы — только Хост; покупки и развилки дорог — оба (`first wins`).
-  - **Исключения (действуют всегда):**
-    - В пути (`DRIVING`) локальные окна (`M` Карта, `C` Герой, `I` Инвентарь, `Q` Дилижанс) **не зеркалируются**, но мутации данных синхронизируются (в т.ч. свободная перестановка героев любым игроком через `HeroRibbonContainerBhv` → `PartyOrderSync` и экипировка Гостя через `SoftJsonResyncService.BroadcastPeerGearPatch`).
-    - Бой — строго `2 + 2` по `ActorGuid` (+ `AFK`-делегат).
-    - Святилище Размышлений — мини-игра (`HERO_STORY_INTRO` и боевая глава) эксклюзивно у владельца выбранного героя (+ `AFK`-делегат).
+### Целевая архитектура v2 (см. [plan.md](plan.md)) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
+- **Вкладки и UI-окна асинхронны:** `WindowTabSyncController` / `TabSyncCoordinator` / `tabSeq`-барьер **выбрасываются** в v2. Синхронизируются только **значения** (валюты, очки мастерства, инвентарь, статы, квирки, экипировка, раскладки) через схему `Intent → Host validates (FirstWinsArbiter) → StateSlice`.
+- **Пинги (`PingMarker` / `PingOverlayManager`) удалены из целевой архитектуры:** роль живого указателя выполняет **постоянно отображаемый курсор напарника** (`PartnerCursorOverlay`).
+- **Визуально в реальном времени синхронизируются только:**
+  1. Поездка на дилижансе (поток `20 Гц`, кинематический `m_body`) и сбитый дорожный мусор.
+  2. Переходы сцен (свечи → дорога → алтарь → дорога → перекрёсток → выбор главы → дорога → остановки / события → трактир). Глобальные переходы (`Embark`, выбор главы, выход из Алтаря/Перекрёстка) может запускать **любой игрок** (арбитраж «первый успел» на Хосте).
+  3. Бой (`2+2` по `ActorGuid` + `AFK`-делегация): все анимации, статусы, токены, порядок ходов; **выбранный навык** персонажа отображается у обоих (выбирать может только владелец), подсветка цели — опциональна (только если легко и без риска).
+- **Свободные траты и выборы:**
+  - Валюты и очки мастерства в Трактире/Алтаре тратят **оба свободно** (правило «первый успел»).
+  - Развилки и дорожные события: **первый клик решает**; при одновременном клике побеждает Хост.
+  - Святилище Размышлений: играет **только владелец героя** (или AFK-напарник), второй наблюдает.
+- **Самовосстановление и реконнект (v2):** на каждое подключение — новый `SessionEpoch`, полный сброс всех счётчиков/очередей/барьеров (`ResetForNewSession()`), замещение подвисшего пира вместо «Комната занята», и сверка FNV-1a хешей доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) на границах.
+
+### Текущее состояние v1 (Legacy, до перехода на ветку v2)
+- В `main` сейчас ещё присутствует старая логика `SessionRules.FullSyncMode` и `TabSyncCoordinator` (см. [plan.md](plan.md) раздел 8, Шаг 0).
+- **Действуют всегда (и в v1, и в v2):**
+  - В пути (`DRIVING`) локальные окна (`M`, `C`, `I`, `Q`) не зеркалируются; мутации данных синхронизируются (перестановка героев, экипировка).
+  - Бой — строго `2 + 2` по `ActorGuid` (+ `AFK`-делегат).
+  - Святилище Размышлений — мини-игра эксклюзивно у владельца выбранного героя (+ `AFK`-делегат).
 
 ### Критические тонкости `IronCrown.dll` (`v2.04.85095`) — проверенные грабли
 1. **`RandomContainer` (`s_Saved` и `s_Unsaved`):**
@@ -137,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX-патчи и рекурсия:**
    - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 6`)
+### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 11` в `main`)
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
   - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`, `DevTriggerEvent`.
   - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).

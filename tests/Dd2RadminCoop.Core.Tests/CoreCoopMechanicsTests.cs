@@ -135,15 +135,6 @@ namespace Dd2RadminCoop.Core.Tests
                     receivedBytes = bytes;
                 };
 
-                PingMarkerPacket receivedPing = null;
-                host.PacketReceived += (type, reader) =>
-                {
-                    if (type == PacketType.PingMarker)
-                    {
-                        receivedPing = PingMarkerPacket.Read(reader);
-                    }
-                };
-
                 Assert.True(guest.ConnectToHost("127.0.0.1", port));
 
                 var sw = DateTime.UtcNow;
@@ -156,16 +147,6 @@ namespace Dd2RadminCoop.Core.Tests
 
                 Assert.True(host.IsPartnerConnected);
                 Assert.True(guest.IsPartnerConnected);
-
-                // Guest sends an RMB ping
-                guest.SendBulkOrPing(PacketType.PingMarker, new PingMarkerPacket
-                {
-                    SenderPeerId = SessionRules.GuestPeerId,
-                    SenderName = "Cass",
-                    TargetKind = PingTargetKind.RoadForkOption,
-                    TargetIndex = 2,
-                    TargetKey = "fork_right"
-                }.Write);
 
                 // Host packs and streams save archive
                 byte[] archive = SaveArchiveBundler.PackDirectory(tempSrc, out int fileCount);
@@ -181,16 +162,12 @@ namespace Dd2RadminCoop.Core.Tests
                 }, archive);
 
                 sw = DateTime.UtcNow;
-                while ((receivedBytes == null || receivedPing == null) && (DateTime.UtcNow - sw).TotalSeconds < 8)
+                while (receivedBytes == null && (DateTime.UtcNow - sw).TotalSeconds < 8)
                 {
                     host.Poll();
                     guest.Poll();
                     Thread.Sleep(10);
                 }
-
-                Assert.NotNull(receivedPing);
-                Assert.Equal(2, receivedPing.TargetIndex);
-                Assert.Equal("Cass", receivedPing.SenderName);
 
                 Assert.NotNull(receivedMeta);
                 Assert.NotNull(receivedBytes);
@@ -235,39 +212,6 @@ namespace Dd2RadminCoop.Core.Tests
             var decoded = SessionRules.Read(reader);
             Assert.False(decoded.FullSyncMode);
             Assert.False(decoded.SyncInnAndCrossroadsTabs);
-        }
-
-        [Fact]
-        public void TabSyncCoordinator_HostWinsRaceCondition_AndTimeoutReleasesBarrier()
-        {
-            var host = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
-            var guest = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
-
-            // 1) Normal Guest-initiated switch: Request -> Commit -> Ack -> Release
-            var req = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnUpgradeSkillsBhv", 2, 0, nowSeconds: 10.0);
-            Assert.True(guest.IsBarrierActive);
-
-            Assert.True(host.TryAcceptGuestRequestOnHost(req, nowSeconds: 10.05, out var commit));
-            Assert.Equal(1u, commit.TabSeq);
-            Assert.True(host.IsBarrierActive);
-
-            Assert.True(guest.ApplyCommitOnGuest(commit, nowSeconds: 10.10));
-            Assert.True(host.HandlePartnerAckOnHost(commit.TabSeq));
-            Assert.False(host.IsBarrierActive);
-            Assert.True(guest.ApplyReleaseOnGuest(commit.TabSeq));
-            Assert.False(guest.IsBarrierActive);
-
-            // 2) Simultaneous race: Host initiates tab #2 while Guest concurrently sends request seenSeq=1 -> Host wins!
-            var hostCommit = host.BeginHostLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnStoreUiBhv", 0, 0, nowSeconds: 20.0);
-            var racingGuestReq = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "HospitalScreenBhv", 1, 0, nowSeconds: 20.01);
-            Assert.False(host.TryAcceptGuestRequestOnHost(racingGuestReq, nowSeconds: 20.05, out _));
-            Assert.Equal("InnStoreUiBhv", host.LastCommittedPacket.TargetKey);
-
-            // 3) Safety timeout releases barrier after 3.0s
-            Assert.False(host.TickTimeout(22.5, out _));
-            Assert.True(host.TickTimeout(23.1, out uint timedOutSeq));
-            Assert.Equal(hostCommit.TabSeq, timedOutSeq);
-            Assert.False(host.IsBarrierActive);
         }
 
         [Fact]
