@@ -202,6 +202,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastEnemyGuids.Clear();
             _lastObservedRound = -1;
             _combatWaveIndex = 0;
+            _lastSentSkillPreviewKey = string.Empty;
             _softResync?.Reset();
         }
 
@@ -1482,6 +1483,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 {
                     ActorSelectedSkillIdRef(actor) = pkt.SkillId ?? string.Empty;
                 }
+                EventSkillSelectionChanged.Trigger(true, pkt.ActorGuid, pkt.SkillId ?? string.Empty, false, false);
                 CoopDiagLog.Write("SKILL_PREVIEW_IN", $"actor={pkt.ActorGuid} skill={pkt.SkillId}");
             }
             catch (Exception ex)
