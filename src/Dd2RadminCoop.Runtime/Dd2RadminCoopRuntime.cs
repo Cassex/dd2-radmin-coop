@@ -44,6 +44,7 @@ namespace Dd2RadminCoop.Plugin
         public RadminLanDiscovery Discovery { get; }
 
         public SoftJsonResyncService SoftResync { get; }
+        public DomainSyncService DomainSync { get; }
         public SceneTransitionController SceneTransitions { get; }
         public ProfileCheckpointCoordinator Checkpoints { get; }
         public CleanSaveReloadController CleanReload { get; }
@@ -147,6 +148,7 @@ namespace Dd2RadminCoop.Plugin
             CleanSaveReloadController.InstallPatches(HarmonyInstance, Logger);
 
             SoftResync = new SoftJsonResyncService(Net, Logger);
+            DomainSync = new DomainSyncService(Net, SoftResync, Logger);
             SceneTransitions = new SceneTransitionController(Net, Transitions, SoftResync, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
             CleanReload = new CleanSaveReloadController(this, Logger);
@@ -210,6 +212,7 @@ namespace Dd2RadminCoop.Plugin
         {
             Checkpoints.Reset();
             SoftResync.Reset();
+            DomainSync.Reset();
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
             SceneTransitions.ResetForNewSession();
@@ -702,6 +705,9 @@ namespace Dd2RadminCoop.Plugin
             {
                 CampaignSync.BroadcastLoadoutsSnapshot(saveToDiskFirst: false);
             }
+
+            // Broadcast per-domain FNV-1a hashes so any single-domain drift heals automatically
+            DomainSync.BroadcastDomainDigest(contextTag);
         }
 
         public void ToggleLocalAfkDelegation()
@@ -1247,6 +1253,14 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.StateDigestReport:
                     SoftResync.OnDigestReceived(reader.GetString(), reader.GetString());
+                    break;
+
+                case PacketType.DomainDigestReport:
+                    DomainSync.OnDomainDigestReceived(DomainDigestPacket.Read(reader));
+                    break;
+
+                case PacketType.DomainResyncRequest:
+                    DomainSync.OnDomainResyncRequestReceived(DomainResyncRequestPacket.Read(reader));
                     break;
 
                 case PacketType.SoftJsonStatePatch:

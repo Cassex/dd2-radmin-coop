@@ -300,7 +300,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(13, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(14, ProtocolConstants.ProtocolVersion);
 
             var screenState = new HostScreenStatePacket
             {
@@ -673,6 +673,52 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.Equal(commit.TargetMode, decoded.TargetMode);
             Assert.Equal(commit.ContextKey, decoded.ContextKey);
             Assert.Equal(commit.RngBundleCompressed, decoded.RngBundleCompressed);
+        }
+
+        [Fact]
+        public void DomainDigestPacket_DetectsExactMismatchedDomains_AndRoundTrips()
+        {
+            var hostDigest = new DomainDigestPacket
+            {
+                ContextTag = "inn-boundary",
+                RngHash = 111ul,
+                PartyHash = 222ul,
+                EconomyHash = 333ul,
+                MapHash = 444ul,
+                CombatHash = 0ul
+            };
+
+            var guestDigest = new DomainDigestPacket
+            {
+                ContextTag = "inn-boundary",
+                RngHash = 111ul,
+                PartyHash = 999ul, // diverged
+                EconomyHash = 888ul, // diverged
+                MapHash = 444ul,
+                CombatHash = 0ul
+            };
+
+            SyncDomainFlags diff = guestDigest.CompareTo(hostDigest);
+            Assert.Equal(SyncDomainFlags.PartyState | SyncDomainFlags.EconomyAndInventory, diff);
+            Assert.Equal("PartyState,EconomyAndInventory", DomainDigestPacket.FormatDomains(diff));
+            Assert.Equal(SyncDomainFlags.None, hostDigest.CompareTo(hostDigest));
+
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            hostDigest.Write(w);
+            var decoded = DomainDigestPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(hostDigest.ContextTag, decoded.ContextTag);
+            Assert.Equal(hostDigest.RngHash, decoded.RngHash);
+            Assert.Equal(hostDigest.PartyHash, decoded.PartyHash);
+            Assert.Equal(hostDigest.EconomyHash, decoded.EconomyHash);
+            Assert.Equal(hostDigest.MapHash, decoded.MapHash);
+            Assert.Equal(hostDigest.CombatHash, decoded.CombatHash);
+
+            var req = new DomainResyncRequestPacket { ContextTag = "inn-boundary", Domains = diff };
+            w.Reset();
+            req.Write(w);
+            var decodedReq = DomainResyncRequestPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal("inn-boundary", decodedReq.ContextTag);
+            Assert.Equal(diff, decodedReq.Domains);
         }
     }
 }
