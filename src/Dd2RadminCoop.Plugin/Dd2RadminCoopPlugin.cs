@@ -20,7 +20,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.2.13";
+        public const string PluginVersion = "1.3.0";
 
         private const string RuntimeEntryTypeName = "Dd2RadminCoop.Plugin.RuntimeEntryPoint";
         private const string RuntimeEntryMethodName = "Create";
