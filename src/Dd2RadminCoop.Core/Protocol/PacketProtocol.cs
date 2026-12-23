@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 12;
+        public const int ProtocolVersion = 13;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -71,6 +71,8 @@ namespace Dd2RadminCoop.Core.Protocol
         TabSwitchAck = 82,
         TabSwitchRelease = 83,
         HostScreenStateSync = 84,
+        SceneTransitionIntent = 85,
+        SceneTransitionCommit = 86,
 
         DevCleanReloadNotice = 90,
         DevTriggerEvent = 91
@@ -867,6 +869,51 @@ namespace Dd2RadminCoop.Core.Protocol
                 IsLocked = r.GetBool(),
                 CancelledByPeer = r.GetBool(),
                 Reason = r.GetString()
+            };
+        }
+    }
+
+    public enum SceneTransitionKind : byte
+    {
+        None = 0,
+        AltarContinue = 1,
+        CrossroadsEmbark = 2,
+        BossSelectConfirm = 3,
+        InnEmbark = 4,
+        RoadNodeEnter = 5,
+        RoadNodeExit = 6,
+        GenericScene = 7
+    }
+
+    public sealed class SceneTransitionPacket
+    {
+        public uint TransitionId { get; set; }
+        public byte SenderPeerId { get; set; }
+        public SceneTransitionKind Kind { get; set; }
+        public string TargetMode { get; set; } = string.Empty;
+        public string ContextKey { get; set; } = string.Empty;
+        public byte[] RngBundleCompressed { get; set; } = Array.Empty<byte>();
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(TransitionId);
+            w.Put(SenderPeerId);
+            w.Put((byte)Kind);
+            w.Put(TargetMode ?? string.Empty);
+            w.Put(ContextKey ?? string.Empty);
+            w.PutBytesWithLength(RngBundleCompressed ?? Array.Empty<byte>());
+        }
+
+        public static SceneTransitionPacket Read(NetDataReader r)
+        {
+            return new SceneTransitionPacket
+            {
+                TransitionId = r.GetUInt(),
+                SenderPeerId = r.GetByte(),
+                Kind = (SceneTransitionKind)r.GetByte(),
+                TargetMode = r.GetString(),
+                ContextKey = r.GetString(),
+                RngBundleCompressed = r.GetBytesWithLength()
             };
         }
     }

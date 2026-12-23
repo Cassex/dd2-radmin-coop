@@ -300,7 +300,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(12, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(13, ProtocolConstants.ProtocolVersion);
 
             var screenState = new HostScreenStatePacket
             {
@@ -618,6 +618,61 @@ namespace Dd2RadminCoop.Core.Tests
             }
 
             Assert.Equal("after-reconnect-ok", receivedNotice);
+        }
+
+        [Fact]
+        public void TransitionCoordinator_FirstWinsRace_DeduplicatesAndResets()
+        {
+            var host = new TransitionCoordinator(new FirstWinsArbiter(1.5), transitionLockTtlSeconds: 3.0);
+            var guest = new TransitionCoordinator(new FirstWinsArbiter(1.5), transitionLockTtlSeconds: 3.0);
+
+            var hostIntent = new SceneTransitionPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                Kind = SceneTransitionKind.InnEmbark,
+                TargetMode = "DRIVING",
+                ContextKey = "inn-1"
+            };
+            var guestIntent = new SceneTransitionPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                Kind = SceneTransitionKind.InnEmbark,
+                TargetMode = "DRIVING",
+                ContextKey = "inn-1"
+            };
+
+            // Simultaneous global transition click -> only FIRST wins!
+            Assert.True(host.TryAcceptIntentOnHost(guestIntent, nowSeconds: 10.0, out var commit));
+            Assert.Equal(1u, commit.TransitionId);
+            Assert.Equal(SessionRules.GuestPeerId, commit.SenderPeerId);
+            Assert.False(host.TryAcceptIntentOnHost(hostIntent, nowSeconds: 10.05, out _));
+
+            // Guest accepts commit #1 once, ignores duplicate #1
+            Assert.True(guest.TryAcceptCommitOnGuest(commit, nowSeconds: 10.1));
+            Assert.False(guest.TryAcceptCommitOnGuest(commit, nowSeconds: 10.15));
+
+            // Grace period suppresses false mismatch warning during load, then clears on arrival
+            Assert.False(host.IsModeMismatchAfterTransition("DRIVING", "INN", nowSeconds: 12.0, graceSeconds: 5.0));
+            Assert.True(host.IsModeMismatchAfterTransition("DRIVING", "INN", nowSeconds: 16.0, graceSeconds: 5.0));
+            host.OnLocalModeChanged("DRIVING");
+            Assert.False(host.HasActiveTransition);
+
+            // ResetForNewSession zeroes transition ids cleanly
+            host.ResetForNewSession();
+            guest.ResetForNewSession();
+            Assert.Equal(0u, host.LastCommittedTransitionId);
+            Assert.Equal(0u, guest.LastCommittedTransitionId);
+
+            // Wire round-trip symmetry check
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            commit.RngBundleCompressed = new byte[] { 1, 2, 3, 4 };
+            commit.Write(w);
+            var decoded = SceneTransitionPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(commit.TransitionId, decoded.TransitionId);
+            Assert.Equal(commit.Kind, decoded.Kind);
+            Assert.Equal(commit.TargetMode, decoded.TargetMode);
+            Assert.Equal(commit.ContextKey, decoded.ContextKey);
+            Assert.Equal(commit.RngBundleCompressed, decoded.RngBundleCompressed);
         }
     }
 }

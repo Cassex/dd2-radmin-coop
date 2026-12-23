@@ -36,6 +36,7 @@ namespace Dd2RadminCoop.Plugin
         public SessionRules Rules { get; private set; }
         public HeroOwnershipRegistry Ownership { get; }
         public FirstWinsArbiter Arbiter { get; }
+        public TransitionCoordinator Transitions { get; }
         public VoteCoordinator Votes { get; }
         public SpendApprovalQueue SpendQueue { get; }
         public ReadyBarrier Barrier { get; }
@@ -43,6 +44,7 @@ namespace Dd2RadminCoop.Plugin
         public RadminLanDiscovery Discovery { get; }
 
         public SoftJsonResyncService SoftResync { get; }
+        public SceneTransitionController SceneTransitions { get; }
         public ProfileCheckpointCoordinator Checkpoints { get; }
         public CleanSaveReloadController CleanReload { get; }
         public DevQuickScenarioController DevScenarios { get; }
@@ -119,6 +121,7 @@ namespace Dd2RadminCoop.Plugin
             _savedOwnershipHints = HeroOwnershipRegistry.ParseHints(Settings.SavedHeroOwnershipHints.Value);
             PortraitCache = new HeroPortraitCache();
             Arbiter = new FirstWinsArbiter();
+            Transitions = new TransitionCoordinator(Arbiter);
             Votes = new VoteCoordinator();
             SpendQueue = new SpendApprovalQueue();
             Barrier = new ReadyBarrier();
@@ -144,6 +147,7 @@ namespace Dd2RadminCoop.Plugin
             CleanSaveReloadController.InstallPatches(HarmonyInstance, Logger);
 
             SoftResync = new SoftJsonResyncService(Net, Logger);
+            SceneTransitions = new SceneTransitionController(Net, Transitions, SoftResync, Logger);
             Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
             CleanReload = new CleanSaveReloadController(this, Logger);
             DevScenarios = new DevQuickScenarioController(this, Logger);
@@ -208,6 +212,7 @@ namespace Dd2RadminCoop.Plugin
             SoftResync.Reset();
             CombatSync.ResetCombatSyncState();
             Arbiter.Reset();
+            SceneTransitions.ResetForNewSession();
             CampaignSync.Reset();
             CursorOverlay.Reset();
             Votes.Cancel();
@@ -910,6 +915,7 @@ namespace Dd2RadminCoop.Plugin
             CoopDiagLog.Write("MODE", $"{prev} -> {next} (runInBg={Application.runInBackground}, timeScale={Time.timeScale:F2})");
             Arbiter.Reset();
             Votes.Cancel();
+            SceneTransitions.OnLocalModeChanged(next != null ? next.ToString() : string.Empty);
 
             if (next == GameModeType.MAIN_MENU)
             {
@@ -1414,6 +1420,14 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.TabSwitchAck:
                 case PacketType.TabSwitchRelease:
                 case PacketType.HostScreenStateSync:
+                    break;
+
+                case PacketType.SceneTransitionIntent:
+                    SceneTransitions.OnTransitionIntentReceived(SceneTransitionPacket.Read(reader));
+                    break;
+
+                case PacketType.SceneTransitionCommit:
+                    SceneTransitions.OnTransitionCommitReceived(SceneTransitionPacket.Read(reader));
                     break;
 
                 case PacketType.SpendApprovalRequested:
