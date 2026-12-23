@@ -22,11 +22,6 @@ namespace Dd2RadminCoop.Plugin.Config
         public ConfigEntry<bool> LockInputOnDelayOrDesync { get; }
         public ConfigEntry<int> DisconnectTimeoutMs { get; }
 
-        public ConfigEntry<bool> DefaultFullSyncMode { get; }
-        public ConfigEntry<bool> DefaultSyncInnAndCrossroadsTabs { get; }
-        public ConfigEntry<bool> DefaultForkVoting { get; }
-        public ConfigEntry<bool> DefaultEncounterVoting { get; }
-        public ConfigEntry<bool> DefaultRequireSpendApproval { get; }
         public ConfigEntry<int> DefaultVoteTimeoutSeconds { get; }
         public ConfigEntry<string> DefaultGuestSlots { get; }
         public ConfigEntry<string> SavedHeroOwnershipHints { get; }
@@ -66,17 +61,6 @@ namespace Dd2RadminCoop.Plugin.Config
             DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,
                 "Время молчания в миллисекундах, после которого соединение считается разорванным.");
 
-            DefaultFullSyncMode = config.Bind("ПравилаХоста", "РежимПолнойСинхронизации", true,
-                "Вкл (по умолчанию): все вкладки и меню на Алтаре, Перекрёстке и в Трактире зеркалируются у обоих (в пути и в бою локальны). Выкл: оба свободно ходят по любым меню и параллельно тратят ресурсы/готовят своих героев.");
-            DefaultSyncInnAndCrossroadsTabs = config.Bind("ПравилаХоста", "СинхронизацияВкладокТрактираИПерекрестка", true,
-                "Устаревший параметр (объединён с РежимПолнойСинхронизации).");
-
-            DefaultForkVoting = config.Bind("ПравилаХоста", "ГолосованиеНаРазвилках", false,
-                "Устаревший параметр (голосование отключено; решения принимаются по правилам режима сессии).");
-            DefaultEncounterVoting = config.Bind("ПравилаХоста", "ГолосованиеВСобытиях", false,
-                "Голосование у страждущих, в логовах, при выборе региона, сборе лута и отступлении.");
-            DefaultRequireSpendApproval = config.Bind("ПравилаХоста", "ОдобрениеТратГостя", false,
-                "Если Вкл — покупки и трата очков Мастерства гостем требуют подтверждения Хоста.");
             DefaultVoteTimeoutSeconds = config.Bind("ПравилаХоста", "ТаймерГолосованияСек", 20,
                 "Сколько секунд длится голосование до броска монетки 50/50 при споре.");
             DefaultGuestSlots = config.Bind("ПравилаХоста", "СлотыГероевГостя", "3,4",
@@ -112,11 +96,6 @@ namespace Dd2RadminCoop.Plugin.Config
         {
             if (rules == null) return;
             rules.Normalize();
-            DefaultFullSyncMode.Value = rules.FullSyncMode;
-            DefaultSyncInnAndCrossroadsTabs.Value = rules.SyncInnAndCrossroadsTabs;
-            DefaultForkVoting.Value = rules.ForkVotingEnabled;
-            DefaultEncounterVoting.Value = rules.EncounterVotingEnabled;
-            DefaultRequireSpendApproval.Value = rules.RequireApprovalForGuestSpend;
             DefaultVoteTimeoutSeconds.Value = rules.VoteTimeoutSeconds;
             DefaultGuestSlots.Value = $"{rules.GuestHeroSlots[0] + 1},{rules.GuestHeroSlots[1] + 1}";
         }

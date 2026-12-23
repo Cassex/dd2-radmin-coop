@@ -701,26 +701,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.CrossroadsSelectPreviewHero:
                 {
-                    if (req.ActorGuid == 0) return;
-                    if (!rules.ShouldSyncInnAndCrossroadsWindows()) return;
-
-                    _applyingRemote = true;
-                    try
-                    {
-                        ApplyRemoteCrossroadsPreviewHero(req.ActorGuid);
-                    }
-                    finally
-                    {
-                        _applyingRemote = false;
-                    }
-
-                    _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-                    {
-                        SenderPeerId = req.SenderPeerId,
-                        IsRequestToHost = false,
-                        ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
-                        ActorGuid = req.ActorGuid
-                    }.Write);
+                    // Tabs/preview hero selection are always asynchronous in v2.
                     break;
                 }
 
@@ -2585,37 +2566,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private static void HeroSelectOnActorSelectedPostfix(HeroSelectBhv __instance, uint __state)
         {
-            var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
-            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
-
-            var rules = inst._getRules();
-            if (rules == null || !rules.ShouldSyncInnAndCrossroadsWindows()) return;
-
-            uint newGuid = __instance.GetSpawnedActorGuid();
-            if (newGuid == 0 || newGuid == __state) return;
-
-            if (inst._net.IsGuest)
-            {
-                CoopDiagLog.Write("CROSSROADS_PREVIEW_REQ", $"actor={newGuid}");
-                inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-                {
-                    SenderPeerId = SessionRules.GuestPeerId,
-                    IsRequestToHost = true,
-                    ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
-                    ActorGuid = newGuid
-                }.Write);
-                return;
-            }
-
-            CoopDiagLog.Write("CROSSROADS_PREVIEW_OUT", $"actor={newGuid}");
-            inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
-            {
-                SenderPeerId = SessionRules.HostPeerId,
-                IsRequestToHost = false,
-                ActionType = CampaignActionType.CrossroadsSelectPreviewHero,
-                ActorGuid = newGuid
-            }.Write);
+            // Tabs/preview hero selection are always asynchronous in v2.
         }
 
         private static bool HeroSelectSetPathPrefix(HeroSelectBhv __instance)

@@ -1759,9 +1759,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.12f;
             }
-            else if (!inst._getRules().ShouldSyncInnAndCrossroadsWindows())
+            else
             {
-                // In Free Mode (independent tabs), Guest closing Trainer commits staged upgrades locally -> tell Host to flush & resync!
+                // Independent tabs in v2: Guest closing Trainer commits staged upgrades locally -> tell Host to flush & resync!
                 inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
                 {
                     SenderPeerId = SessionRules.GuestPeerId,

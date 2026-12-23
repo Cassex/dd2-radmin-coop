@@ -486,20 +486,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
             }
 
-            if (rules.ShouldShowReadyBarrier()
-                && (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK))
-            {
-                bool myReady = net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
-                bool partnerReady = net.IsHost ? CorePlugin.Barrier.GuestReady : CorePlugin.Barrier.HostReady;
-                string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>готовится...</color>";
-                _hudLinePartnerReady = $"Напарник: {pMark}";
-
-                if (net.IsGuest)
-                {
-                    _hudGuestReadyBtnLabel = myReady ? "✓ ГОТОВ (нажмите для отмены)" : "► ПОДСКАЗАТЬ ХОСТУ «Я ГОТОВ»";
-                }
-            }
-
             _hudShowAfkLine = myAfk;
             _hudShowQuickControls = true;
             _hudAfkBtnLabel = myAfk ? "✓ AFK: ВКЛ (вернуть)" : "AFK: отдать ход";
@@ -621,23 +607,6 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineContext, _hudSmallLabelStyle);
                 curY += rowH + gap;
-            }
-
-            if (!string.IsNullOrEmpty(_hudLinePartnerReady))
-            {
-                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLinePartnerReady, _hudSmallLabelStyle);
-                curY += rowH + gap;
-            }
-
-            if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel))
-            {
-                if (GUI.Button(new Rect(curX, curY, contentW, btnH), _hudGuestReadyBtnLabel))
-                {
-                    bool myReady = CorePlugin.Net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
-                    CorePlugin.SetLocalBarrierReady(!myReady);
-                    _nextHudRefreshAt = 0f;
-                }
-                curY += btnH + gap;
             }
 
             if (_hudShowAfkLine)
