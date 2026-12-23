@@ -2854,6 +2854,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 _pendingHostLootItems = hostList.Cast<IReadOnlyItemInstance>().ToArray();
                 _pendingHostLootAt = Time.unscaledTime;
                 CoopDiagLog.Write("LOOT_WINDOW_QUEUED", $"count={hostList.Count}");
+                // If Guest is still sitting on the big node title button (e.g. after checkpoint catch-up), enter the node automatically.
+                if (_net.IsGuest)
+                {
+                    TryTriggerEnterNodeInteractNow();
+                }
             }
             catch (Exception ex)
             {
