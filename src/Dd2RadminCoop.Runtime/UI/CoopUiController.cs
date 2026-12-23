@@ -23,7 +23,7 @@ namespace Dd2RadminCoop.Plugin.UI
         public Dd2RadminCoopRuntime CorePlugin { get; }
         public bool IsMenuOpen => _menuOpen;
         public int SelectedTab => _selectedTab;
-        private bool CanAccessDeveloperMenu => CorePlugin != null && !CorePlugin.Net.IsGuest;
+        private bool CanAccessDeveloperMenu => CorePlugin != null;
 
         private bool _menuOpen;
         private int _selectedTab;
