@@ -21,8 +21,8 @@ namespace Dd2RadminCoop.Core.Domain
         public const byte HostPeerId = 0;
         public const byte GuestPeerId = 1;
 
-        public bool FullSyncMode { get; set; } = true;
-        public bool SyncInnAndCrossroadsTabs { get; set; } = true;
+        public bool FullSyncMode { get; set; } = false;
+        public bool SyncInnAndCrossroadsTabs { get; set; } = false;
         public bool ForkVotingEnabled { get; set; } = false;
         public bool EncounterVotingEnabled { get; set; } = false;
         public bool RequireApprovalForGuestSpend { get; set; } = false;
@@ -32,53 +32,25 @@ namespace Dd2RadminCoop.Core.Domain
         public bool GuestAfkDelegated { get; set; } = false;
         public int[] GuestHeroSlots { get; set; } = new[] { 2, 3 };
 
-        public bool CanTriggerKeyDecision(byte peerId)
-        {
-            return true;
-        }
+        public bool CanTriggerKeyDecision(byte peerId) => true;
+        public bool CanTriggerEmbark(byte peerId) => true;
+        public bool CanSpendOrPickFork(byte peerId) => true;
 
-        public bool CanTriggerEmbark(byte peerId)
-        {
-            return true;
-        }
+        // v2 invariant (plan.md): UI tabs are always asynchronous; only data & visual moments sync.
+        public bool ShouldSyncWindows() => false;
+        public bool ShouldSyncAltarWindows() => false;
+        public bool ShouldSyncInnAndCrossroadsWindows() => false;
+        public bool ShouldShowReadyBarrier() => false;
 
-        public bool CanSpendOrPickFork(byte peerId)
-        {
-            return true;
-        }
-
-        public bool ShouldSyncWindows()
-        {
-            return FullSyncMode;
-        }
-
-        public bool ShouldSyncAltarWindows()
-        {
-            return FullSyncMode;
-        }
-
-        public bool ShouldSyncInnAndCrossroadsWindows()
-        {
-            return FullSyncMode;
-        }
-
-        public bool ShouldShowReadyBarrier()
-        {
-            return false;
-        }
-
-        public bool IsVotingEnabledFor(VoteCategory category)
-        {
-            if (category == VoteCategory.RoadFork)
-            {
-                return ForkVotingEnabled;
-            }
-            return EncounterVotingEnabled;
-        }
+        public bool IsVotingEnabledFor(VoteCategory category) => false;
 
         public void Normalize()
         {
-            SyncInnAndCrossroadsTabs = FullSyncMode;
+            FullSyncMode = false;
+            SyncInnAndCrossroadsTabs = false;
+            ForkVotingEnabled = false;
+            EncounterVotingEnabled = false;
+            RequireApprovalForGuestSpend = false;
             if (VoteTimeoutSeconds < 5) VoteTimeoutSeconds = 5;
             if (VoteTimeoutSeconds > 120) VoteTimeoutSeconds = 120;
             if (DriverPeerId > GuestPeerId) DriverPeerId = HostPeerId;

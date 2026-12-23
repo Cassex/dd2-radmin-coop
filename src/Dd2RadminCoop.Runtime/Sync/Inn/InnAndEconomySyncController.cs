@@ -489,6 +489,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (!_net.IsGuest || pkt == null) return;
             _pendingStoryChoices = pkt;
             _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
+            // If Guest is still sitting on the big node title button (e.g. after checkpoint catch-up), enter the story node automatically.
+            if (pkt.ActorGuids != null && pkt.ActorGuids.Length > 0)
+            {
+                TryTriggerEnterNodeInteractNow();
+            }
         }
 
         public bool IsStoryCurrentlyRunning()
@@ -804,6 +809,37 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                 _pendingEnterNodeInteractUntil = Time.unscaledTime + 8.0f;
                             }
                         }
+                        else if (pkt.ItemOrSkillId == "LootConfirmYes" || pkt.ItemOrSkillId == "LootConfirmNo")
+                        {
+                            bool confirm = pkt.ItemOrSkillId == "LootConfirmYes";
+                            bool applied = false;
+                            foreach (var dlg in UnityEngine.Object.FindObjectsOfType<ConfirmationDialogBhv>())
+                            {
+                                if (dlg == null || !dlg.isActiveAndEnabled) continue;
+                                if (dlg.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRun
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRunMainMenu
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRunExitGame
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.MainMenuExitGame)
+                                {
+                                    continue;
+                                }
+                                AccessTools.Method(typeof(ConfirmationDialogBhv), confirm ? "OnConfirmPressed" : "OnDeclinePressed")?.Invoke(dlg, null);
+                                applied = true;
+                                break;
+                            }
+                            if (!applied && confirm
+                                && SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                                && SingletonMonoBehaviour<CommonUiBhv>.Instance != null
+                                && SingletonMonoBehaviour<CommonUiBhv>.Instance.IsLootActive)
+                            {
+                                // Sync outcome over modal click: if the "Leave?" popup wasn't open here, close loot directly.
+                                SingletonMonoBehaviour<CommonUiBhv>.Instance.HideLoot();
+                                applied = true;
+                                CoopDiagLog.Write("LOOT_HIDE_FALLBACK", "Closed loot window directly without modal popup.");
+                            }
+                            CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=Loot confirm={confirm} applied={applied}");
+                        }
                         else if (pkt.ItemOrSkillId == "InnEmbarkConfirm" || pkt.ItemOrSkillId == "InnEmbarkDecline")
                         {
                             bool confirm = pkt.ItemOrSkillId == "InnEmbarkConfirm";
@@ -817,6 +853,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                     applied = true;
                                     break;
                                 }
+                            }
+                            if (!applied && confirm)
+                            {
+                                // Sync outcome over modal click: if the Embark confirmation popup wasn't open here, trigger Embark directly.
+                                var embark = UnityEngine.Object.FindObjectOfType<EmbarkUiBhv>();
+                                if (embark != null)
+                                {
+                                    embark.OnEmbark();
+                                    applied = true;
+                                }
+                                else
+                                {
+                                    var innPres = UnityEngine.Object.FindObjectOfType<InnPresentationBhv>();
+                                    if (innPres != null)
+                                    {
+                                        Traverse.Create(innPres).Method("OnEmbark").GetValue();
+                                        applied = true;
+                                    }
+                                }
+                                CoopDiagLog.Write("CONFIRM_DIALOG_FALLBACK", $"type=InnEmbark applied={applied}");
                             }
                             CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=InnEmbark confirm={confirm} applied={applied}");
                         }
@@ -1703,9 +1759,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.12f;
             }
-            else if (!inst._getRules().ShouldSyncInnAndCrossroadsWindows())
+            else
             {
-                // In Free Mode (independent tabs), Guest closing Trainer commits staged upgrades locally -> tell Host to flush & resync!
+                // Independent tabs in v2: Guest closing Trainer commits staged upgrades locally -> tell Host to flush & resync!
                 inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
                 {
                     SenderPeerId = SessionRules.GuestPeerId,
@@ -1753,6 +1809,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 // Debounce long enough (0.55s) for Guest's RoadEventBhv.RunInteractionSequence coroutine to finish
                 // BEFORE Host's authoritative SetValue soft patch lands (prevents double wheel/armor loss!).
                 inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.55f;
+            }
+            else if (runValueType == RunValueType.HERO_UPGRADE_POINTS)
+            {
+                // Immediately flush authoritative mastery points from Host to prevent transient mismatch on Guest.
+                inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.15f;
             }
         }
 
@@ -2176,7 +2237,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }, isEconomyAction: false, isEmbarkAction: true);
             }
 
+            if (IsLootConfirmationDialogOpen(type))
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=Loot({type}) confirm=True isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "LootConfirmYes",
+                    BoolArg = true
+                }, isEconomyAction: false, isEmbarkAction: false);
+            }
+
             return true;
+        }
+
+        private static bool IsLootConfirmationDialogOpen(CommonUiBhv.ConfirmationDialogType type)
+        {
+            if (type == CommonUiBhv.ConfirmationDialogType.InnEmbark
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRun
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRunMainMenu
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRunExitGame
+                || type == CommonUiBhv.ConfirmationDialogType.MainMenuExitGame)
+            {
+                return false;
+            }
+            return SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                && SingletonMonoBehaviour<CommonUiBhv>.Instance != null
+                && SingletonMonoBehaviour<CommonUiBhv>.Instance.IsLootActive;
         }
 
         private static bool InnEndRunCollectHopePrefix()
@@ -2492,6 +2579,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 {
                     ActionType = InnEconomyActionType.CloseSubScreen,
                     ItemOrSkillId = "InnEmbarkDecline",
+                    BoolArg = false
+                }, isEconomyAction: false, isEmbarkAction: false);
+            }
+
+            if (IsLootConfirmationDialogOpen(__instance.DialogType))
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=Loot({__instance.DialogType}) confirm=False isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "LootConfirmNo",
                     BoolArg = false
                 }, isEconomyAction: false, isEmbarkAction: false);
             }
@@ -2854,6 +2952,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 _pendingHostLootItems = hostList.Cast<IReadOnlyItemInstance>().ToArray();
                 _pendingHostLootAt = Time.unscaledTime;
                 CoopDiagLog.Write("LOOT_WINDOW_QUEUED", $"count={hostList.Count}");
+                // If Guest is still sitting on the big node title button (e.g. after checkpoint catch-up), enter the node automatically.
+                if (_net.IsGuest)
+                {
+                    TryTriggerEnterNodeInteractNow();
+                }
             }
             catch (Exception ex)
             {

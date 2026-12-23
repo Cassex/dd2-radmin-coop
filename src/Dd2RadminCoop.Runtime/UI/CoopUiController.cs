@@ -23,7 +23,7 @@ namespace Dd2RadminCoop.Plugin.UI
         public Dd2RadminCoopRuntime CorePlugin { get; }
         public bool IsMenuOpen => _menuOpen;
         public int SelectedTab => _selectedTab;
-        private bool CanAccessDeveloperMenu => CorePlugin != null && !CorePlugin.Net.IsGuest;
+        private bool CanAccessDeveloperMenu => CorePlugin != null;
 
         private bool _menuOpen;
         private int _selectedTab;
@@ -391,7 +391,6 @@ namespace Dd2RadminCoop.Plugin.UI
                     DrawToasts();
                 }
 
-                CorePlugin.TabSync.DrawBarrierOverlayOnGui();
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
                 DrawDelaySyncLockOverlayOnGui();
@@ -466,9 +465,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (!net.IsPartnerConnected) return;
 
-            string modeBadge = rules.FullSyncMode
-                ? "<color=#6ef78d>Полная синхр.</color>"
-                : "<color=#ffd166>Свободный режим</color>";
+            string modeBadge = "<color=#6ef78d>Co-op v2</color>";
             _hudLineMode = $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>";
 
             if (mode == GameModeType.HERO_SELECT)
@@ -486,20 +483,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (!string.IsNullOrEmpty(turnOwner))
                 {
                     _hudLineContext = $"Бой: <b>{turnOwner}</b>";
-                }
-            }
-
-            if (rules.ShouldShowReadyBarrier()
-                && (mode == GameModeType.ALTAR_OF_HOPE || mode == GameModeType.HERO_SELECT || mode == GameModeType.INN || mode == GameModeType.EMBARK))
-            {
-                bool myReady = net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
-                bool partnerReady = net.IsHost ? CorePlugin.Barrier.GuestReady : CorePlugin.Barrier.HostReady;
-                string pMark = partnerReady ? "<color=#6ef78d>ГОТОВ</color>" : "<color=#ff9f68>готовится...</color>";
-                _hudLinePartnerReady = $"Напарник: {pMark}";
-
-                if (net.IsGuest)
-                {
-                    _hudGuestReadyBtnLabel = myReady ? "✓ ГОТОВ (нажмите для отмены)" : "► ПОДСКАЗАТЬ ХОСТУ «Я ГОТОВ»";
                 }
             }
 
@@ -624,23 +607,6 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLineContext, _hudSmallLabelStyle);
                 curY += rowH + gap;
-            }
-
-            if (!string.IsNullOrEmpty(_hudLinePartnerReady))
-            {
-                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), _hudLinePartnerReady, _hudSmallLabelStyle);
-                curY += rowH + gap;
-            }
-
-            if (!string.IsNullOrEmpty(_hudGuestReadyBtnLabel))
-            {
-                if (GUI.Button(new Rect(curX, curY, contentW, btnH), _hudGuestReadyBtnLabel))
-                {
-                    bool myReady = CorePlugin.Net.IsHost ? CorePlugin.Barrier.HostReady : CorePlugin.Barrier.GuestReady;
-                    CorePlugin.SetLocalBarrierReady(!myReady);
-                    _nextHudRefreshAt = 0f;
-                }
-                curY += btnH + gap;
             }
 
             if (_hudShowAfkLine)
@@ -1136,31 +1102,11 @@ namespace Dd2RadminCoop.Plugin.UI
             DrawHeroAssignmentSection(canEditRules);
 
             GUILayout.Space(10f);
-            GUILayout.Label(canEditRules
-                ? "Правила сессии (управляет Хост, синхронизируются мгновенно)"
-                : "Текущие правила сессии (установлены Хостом)", _headerStyle);
-
-            GUI.enabled = canEditRules;
-
-            bool newFullSync = GUILayout.Toggle(rules.FullSyncMode,
-                " Режим полной синхронизации (FullSyncMode)");
-            GUILayout.Label(rules.FullSyncMode
-                ? "  • Вкл (дублирование): Полное дублировние всех действий напарнику, кроме езды в дилижансе и боя."
-                : "  • Выкл (по умолчанию): оба свободно ходят по любым меню/вкладкам, тратят свечи и ресурсы, покупают и готовят своих героев параллельно.");
-
-            GUILayout.Label("  • Всегда: Любые изменения в снаряжении персонажа доступны только тому, кто управляет персонажем (вещицы, расходуемые предметы, переключение навыков и выбор пути). Еда/предметы трактира, дилижанс, перестановка и выезд доступны обоим.");
-
-            GUI.enabled = true;
-
-            if (canEditRules && newFullSync != rules.FullSyncMode)
-            {
-                rules.FullSyncMode = newFullSync;
-                rules.SyncInnAndCrossroadsTabs = newFullSync;
-                rules.Normalize();
-                CorePlugin.TabSync.Reset();
-                CorePlugin.Settings.SaveRulesToConfig(rules);
-                CorePlugin.BroadcastSessionRules();
-            }
+            GUILayout.Label("Правила сессии (архитектура v2 — закреплены)", _headerStyle);
+            GUILayout.Label("  • Вкладки и окна всегда асинхронны (каждый смотрит своё).");
+            GUILayout.Label("  • Валюты, очки мастерства, покупки, развилки и глобальные переходы доступны обоим («первый успел»).");
+            GUILayout.Label("  • В бою строго 2+2 (+AFK-делегация), выбранный навык виден обоим. В Святилище играет владелец героя.");
+            GUILayout.Label("  • Снаряжение персонажа меняет только его владелец; перестановка отряда и дилижанс — общие.");
 
             GUILayout.Space(8f);
             GUILayout.Label("Локальные настройки интерфейса (только для вашего экрана)", _headerStyle);

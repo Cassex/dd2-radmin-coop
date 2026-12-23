@@ -145,7 +145,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             PatchIfFound(harmony, typeof(BattleStateMachine), "OnEnterState", prefix: nameof(BsmOnEnterStatePrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "Update", prefix: nameof(BsmUpdatePrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventSelectActor", prefix: nameof(SelectActorPrefix));
-            PatchIfFound(harmony, typeof(ActorInstance), "SetSelectedSkill", prefix: nameof(SetSelectedSkillPrefix));
+            PatchIfFound(harmony, typeof(ActorInstance), "SetSelectedSkill", prefix: nameof(SetSelectedSkillPrefix), postfix: nameof(SetSelectedSkillPostfix));
             PatchIfFound(harmony, typeof(EventSkillTargetSelected), "Trigger", prefix: nameof(SkillTargetSelectedPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattlePass", prefix: nameof(BattlePassPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattleRetreat", prefix: nameof(BattleRetreatPrefix));
@@ -202,6 +202,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastEnemyGuids.Clear();
             _lastObservedRound = -1;
             _combatWaveIndex = 0;
+            _lastSentSkillPreviewKey = string.Empty;
             _softResync?.Reset();
         }
 
@@ -1420,6 +1421,80 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
         }
 
+        private static string _lastSentSkillPreviewKey = string.Empty;
+
+        private static void SetSelectedSkillPostfix(ActorInstance __instance, string skillId)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
+            if (IsAutoSelectSelfTargetSkill(skillId)) return;
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
+
+            var combat = CombatBhv.Instance;
+            if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return;
+
+            uint actorGuid = __instance.ActorGuid;
+            if (actorGuid == 0 || !IsHeroTeamActor(combat, actorGuid)) return;
+            if (combat.GetCurrentActorGuid() != actorGuid) return;
+            if (!inst.CanLocalPlayerActFor(actorGuid)) return;
+
+            string safeSkillId = skillId ?? string.Empty;
+            string dedupeKey = $"{combat.CurrentRound}:{combat.CurrentTurn}:{actorGuid}:{safeSkillId}";
+            if (string.Equals(_lastSentSkillPreviewKey, dedupeKey, StringComparison.Ordinal)) return;
+            _lastSentSkillPreviewKey = dedupeKey;
+
+            CoopDiagLog.Write("SKILL_PREVIEW_OUT", $"actor={actorGuid} skill={safeSkillId}");
+            inst._net.SendBulkOrPing(PacketType.CombatSkillPreview, new CombatSkillPreviewPacket
+            {
+                ActorGuid = actorGuid,
+                SkillId = safeSkillId
+            }.Write);
+        }
+
+        public void OnCombatSkillPreviewReceived(CombatSkillPreviewPacket pkt)
+        {
+            if (pkt == null || pkt.ActorGuid == 0) return;
+            if (IsAutoSelectSelfTargetSkill(pkt.SkillId)) return;
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
+
+            var combat = CombatBhv.Instance;
+            if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return;
+            if (combat.GetCurrentActorGuid() != pkt.ActorGuid) return;
+
+            ActorInstance actor = null;
+            var party = SoftJsonResyncService.GetPartyActors();
+            for (int i = 0; i < party.Count; i++)
+            {
+                if (party[i] != null && party[i].ActorGuid == pkt.ActorGuid)
+                {
+                    actor = party[i];
+                    break;
+                }
+            }
+            if (actor == null) return;
+
+            bool prev = _applyingRemote;
+            _applyingRemote = true;
+            try
+            {
+                actor.SetSelectedSkill(pkt.SkillId ?? string.Empty);
+                if (!string.Equals(actor.GetSelectedSkillId() ?? string.Empty, pkt.SkillId ?? string.Empty, StringComparison.Ordinal))
+                {
+                    ActorSelectedSkillIdRef(actor) = pkt.SkillId ?? string.Empty;
+                }
+                EventSkillSelectionChanged.Trigger(true, pkt.ActorGuid, pkt.SkillId ?? string.Empty, false, false);
+                CoopDiagLog.Write("SKILL_PREVIEW_IN", $"actor={pkt.ActorGuid} skill={pkt.SkillId}");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[CombatSync] Ошибка отображения превью навыка: {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemote = prev;
+            }
+        }
+
         private static bool SetSelectedSkillPrefix(ActorInstance __instance, string skillId)
         {
             var inst = Instance;
@@ -1427,8 +1502,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 return true;
             }
-
-            if (!IsAutoSelectSelfTargetSkill(skillId)) return true;
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             var combat = CombatBhv.Instance;
@@ -1438,14 +1511,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (actorGuid == 0 || !IsHeroTeamActor(combat, actorGuid)) return true;
             if (combat.GetCurrentActorGuid() != actorGuid) return true;
 
-            // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
-            if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
-
             if (!inst.CanLocalPlayerActFor(actorGuid))
             {
                 inst.NotifyTurnOwnedByPartner();
                 return false;
             }
+
+            if (!IsAutoSelectSelfTargetSkill(skillId)) return true;
+
+            // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
+            if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
 
             // Auto-self-target skills (such as pass_heal / Recover) set SelectedTargetActorGuid directly
             // inside SetSelectedSkill and NEVER fire EventSkillTargetSelected.Trigger — broadcast here!

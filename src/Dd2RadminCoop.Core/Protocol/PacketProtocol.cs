@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 11;
+        public const int ProtocolVersion = 16;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -39,11 +39,10 @@ namespace Dd2RadminCoop.Core.Protocol
         SoftJsonStatePatch = 21,
         ForceSyncRequest = 22,
         SyncDelayLockState = 23,
+        DomainDigestReport = 24,
+        DomainResyncRequest = 25,
 
-        PingMarker = 30,
-        VoteOpened = 31,
         VoteClickSubmitted = 32,
-        VoteStateUpdated = 33,
         VoteResolved = 34,
         CursorTelemetry = 35,
 
@@ -60,17 +59,13 @@ namespace Dd2RadminCoop.Core.Protocol
         CombatTurnOrderSync = 62,
         CombatTurnRngSync = 63,
         CombatActionSync = 64,
+        CombatSkillPreview = 65,
         InnAndEconomyCommand = 70,
-        SpendApprovalRequested = 71,
-        SpendApprovalResolved = 72,
         HospitalServiceCommand = 73,
         StoryChoicesSync = 74,
 
-        TabSwitchRequest = 80,
-        TabSwitchCommit = 81,
-        TabSwitchAck = 82,
-        TabSwitchRelease = 83,
-        HostScreenStateSync = 84,
+        SceneTransitionIntent = 85,
+        SceneTransitionCommit = 86,
 
         DevCleanReloadNotice = 90,
         DevTriggerEvent = 91
@@ -132,64 +127,6 @@ namespace Dd2RadminCoop.Core.Protocol
                 ActiveContext = (UiContextIcon)r.GetByte(),
                 IsLocalOverlayOpen = r.GetBool(),
                 IsWindowFocused = r.GetBool()
-            };
-        }
-    }
-
-    public enum TabSwitchScope : byte
-    {
-        AltarSubScreen = 1,
-        InnSubScreen = 2,
-        TrainerHero = 3,
-        HospitalHero = 4,
-        HospitalSubTab = 5,
-        StandaloneScreenClose = 6,
-        CharacterSheetSubTab = 7,
-        CrossroadsSubPanel = 8
-    }
-
-    public enum TabSwitchAction : byte
-    {
-        ToggleOrOpen = 1,
-        Close = 2,
-        SelectActorOrSubTab = 3
-    }
-
-    public sealed class TabSwitchPacket
-    {
-        public uint TabSeq { get; set; }
-        public uint ClientSeenSeq { get; set; }
-        public byte InitiatorPeerId { get; set; }
-        public TabSwitchScope Scope { get; set; }
-        public TabSwitchAction Action { get; set; }
-        public string TargetKey { get; set; }
-        public int SubIndex { get; set; }
-        public uint ActorGuid { get; set; }
-
-        public void Write(NetDataWriter w)
-        {
-            w.Put(TabSeq);
-            w.Put(ClientSeenSeq);
-            w.Put(InitiatorPeerId);
-            w.Put((byte)Scope);
-            w.Put((byte)Action);
-            w.Put(TargetKey ?? string.Empty);
-            w.Put(SubIndex);
-            w.Put(ActorGuid);
-        }
-
-        public static TabSwitchPacket Read(NetDataReader r)
-        {
-            return new TabSwitchPacket
-            {
-                TabSeq = r.GetUInt(),
-                ClientSeenSeq = r.GetUInt(),
-                InitiatorPeerId = r.GetByte(),
-                Scope = (TabSwitchScope)r.GetByte(),
-                Action = (TabSwitchAction)r.GetByte(),
-                TargetKey = r.GetString(),
-                SubIndex = r.GetInt(),
-                ActorGuid = r.GetUInt()
             };
         }
     }
@@ -303,56 +240,6 @@ namespace Dd2RadminCoop.Core.Protocol
                 ActorGuids = guids,
                 ChoiceIds = ids,
                 RngBundleCompressed = r.GetBytesWithLength()
-            };
-        }
-    }
-
-    public enum PingTargetKind : byte
-    {
-        RoadForkOption = 1,
-        MapNode = 2,
-        StoryChoice = 3,
-        ShopItem = 4,
-        SkillUpgrade = 5,
-        CombatActor = 6,
-        CombatSkill = 7,
-        BiomeChoice = 8,
-        LairDialog = 9,
-        AltarTrackOrBoss = 10
-    }
-
-    public sealed class PingMarkerPacket
-    {
-        public byte SenderPeerId { get; set; }
-        public string SenderName { get; set; }
-        public PingTargetKind TargetKind { get; set; }
-        public string TargetKey { get; set; }
-        public int TargetIndex { get; set; }
-        public uint TargetActorGuid { get; set; }
-        public bool Clear { get; set; }
-
-        public void Write(NetDataWriter w)
-        {
-            w.Put(SenderPeerId);
-            w.Put(SenderName ?? string.Empty);
-            w.Put((byte)TargetKind);
-            w.Put(TargetKey ?? string.Empty);
-            w.Put(TargetIndex);
-            w.Put(TargetActorGuid);
-            w.Put(Clear);
-        }
-
-        public static PingMarkerPacket Read(NetDataReader r)
-        {
-            return new PingMarkerPacket
-            {
-                SenderPeerId = r.GetByte(),
-                SenderName = r.GetString(),
-                TargetKind = (PingTargetKind)r.GetByte(),
-                TargetKey = r.GetString(),
-                TargetIndex = r.GetInt(),
-                TargetActorGuid = r.GetUInt(),
-                Clear = r.GetBool()
             };
         }
     }
@@ -765,88 +652,6 @@ namespace Dd2RadminCoop.Core.Protocol
         }
     }
 
-    public enum HostRoadNodeScreenKind : byte
-    {
-        None = 0,
-        EnterNodePrompt = 1,
-        Hospital = 2,
-        DrivingStore = 3,
-        Story = 4,
-        Loot = 5,
-        BossSelect = 6
-    }
-
-    /// <summary>
-    /// Full authoritative snapshot of the Host's currently open screen, sub-screen, tab, overlay, and selected hero.
-    /// Sent to Guest after checkpoint load (SaveTransferLoadedAck), ForceSync, or HotReload reconnect so Guest
-    /// always lands on the exact same screen as Host.
-    /// </summary>
-    public sealed class HostScreenStatePacket
-    {
-        public string GameModeName { get; set; }
-        public string ActiveSubScreenKey { get; set; }
-        public int ActiveSubScreenIndex { get; set; } = -1;
-        public HostRoadNodeScreenKind RoadNodeScreen { get; set; }
-        public int HospitalTabIndex { get; set; } = -1;
-        public uint HospitalOrTrainerActorGuid { get; set; }
-        public bool TrainerPathPanelOpen { get; set; }
-        public bool CommonCharacterSheetOpen { get; set; }
-        public uint CharacterSheetActorGuid { get; set; }
-        public int CharacterSheetTab { get; set; } = -1;
-        public bool SkillLoadoutOpen { get; set; }
-        public bool CommonInventoryOpen { get; set; }
-        public bool CommonStagecoachOpen { get; set; }
-        public uint CrossroadsPreviewActorGuid { get; set; }
-        public bool CrossroadsPathPanelOpen { get; set; }
-        public bool CrossroadsLoadoutPanelOpen { get; set; }
-        public string SelectedBossId { get; set; }
-
-        public void Write(NetDataWriter w)
-        {
-            w.Put(GameModeName ?? string.Empty);
-            w.Put(ActiveSubScreenKey ?? string.Empty);
-            w.Put(ActiveSubScreenIndex);
-            w.Put((byte)RoadNodeScreen);
-            w.Put(HospitalTabIndex);
-            w.Put(HospitalOrTrainerActorGuid);
-            w.Put(TrainerPathPanelOpen);
-            w.Put(CommonCharacterSheetOpen);
-            w.Put(CharacterSheetActorGuid);
-            w.Put(CharacterSheetTab);
-            w.Put(SkillLoadoutOpen);
-            w.Put(CommonInventoryOpen);
-            w.Put(CommonStagecoachOpen);
-            w.Put(CrossroadsPreviewActorGuid);
-            w.Put(CrossroadsPathPanelOpen);
-            w.Put(CrossroadsLoadoutPanelOpen);
-            w.Put(SelectedBossId ?? string.Empty);
-        }
-
-        public static HostScreenStatePacket Read(NetDataReader r)
-        {
-            return new HostScreenStatePacket
-            {
-                GameModeName = r.GetString(),
-                ActiveSubScreenKey = r.GetString(),
-                ActiveSubScreenIndex = r.GetInt(),
-                RoadNodeScreen = (HostRoadNodeScreenKind)r.GetByte(),
-                HospitalTabIndex = r.GetInt(),
-                HospitalOrTrainerActorGuid = r.GetUInt(),
-                TrainerPathPanelOpen = r.GetBool(),
-                CommonCharacterSheetOpen = r.GetBool(),
-                CharacterSheetActorGuid = r.GetUInt(),
-                CharacterSheetTab = r.GetInt(),
-                SkillLoadoutOpen = r.GetBool(),
-                CommonInventoryOpen = r.GetBool(),
-                CommonStagecoachOpen = r.GetBool(),
-                CrossroadsPreviewActorGuid = r.GetUInt(),
-                CrossroadsPathPanelOpen = r.GetBool(),
-                CrossroadsLoadoutPanelOpen = r.GetBool(),
-                SelectedBossId = r.GetString()
-            };
-        }
-    }
-
     public sealed class SyncDelayLockPacket
     {
         public bool IsLocked { get; set; }
@@ -867,6 +672,72 @@ namespace Dd2RadminCoop.Core.Protocol
                 IsLocked = r.GetBool(),
                 CancelledByPeer = r.GetBool(),
                 Reason = r.GetString()
+            };
+        }
+    }
+
+    public enum SceneTransitionKind : byte
+    {
+        None = 0,
+        AltarContinue = 1,
+        CrossroadsEmbark = 2,
+        BossSelectConfirm = 3,
+        InnEmbark = 4,
+        RoadNodeEnter = 5,
+        RoadNodeExit = 6,
+        GenericScene = 7
+    }
+
+    public sealed class SceneTransitionPacket
+    {
+        public uint TransitionId { get; set; }
+        public byte SenderPeerId { get; set; }
+        public SceneTransitionKind Kind { get; set; }
+        public string TargetMode { get; set; } = string.Empty;
+        public string ContextKey { get; set; } = string.Empty;
+        public byte[] RngBundleCompressed { get; set; } = Array.Empty<byte>();
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(TransitionId);
+            w.Put(SenderPeerId);
+            w.Put((byte)Kind);
+            w.Put(TargetMode ?? string.Empty);
+            w.Put(ContextKey ?? string.Empty);
+            w.PutBytesWithLength(RngBundleCompressed ?? Array.Empty<byte>());
+        }
+
+        public static SceneTransitionPacket Read(NetDataReader r)
+        {
+            return new SceneTransitionPacket
+            {
+                TransitionId = r.GetUInt(),
+                SenderPeerId = r.GetByte(),
+                Kind = (SceneTransitionKind)r.GetByte(),
+                TargetMode = r.GetString(),
+                ContextKey = r.GetString(),
+                RngBundleCompressed = r.GetBytesWithLength()
+            };
+        }
+    }
+
+    public sealed class CombatSkillPreviewPacket
+    {
+        public uint ActorGuid { get; set; }
+        public string SkillId { get; set; } = string.Empty;
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(ActorGuid);
+            w.Put(SkillId ?? string.Empty);
+        }
+
+        public static CombatSkillPreviewPacket Read(NetDataReader r)
+        {
+            return new CombatSkillPreviewPacket
+            {
+                ActorGuid = r.GetUInt(),
+                SkillId = r.GetString()
             };
         }
     }

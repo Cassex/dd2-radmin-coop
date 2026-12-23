@@ -32,41 +32,6 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void VoteCoordinator_VotingMode_UnanimousAndCoinFlip5050Work()
-        {
-            var rules = new SessionRules { ForkVotingEnabled = true, VoteTimeoutSeconds = 15 };
-            var votes = new VoteCoordinator();
-
-            // 1) Unanimous agreement after revoting
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-1", 3, rules);
-            Assert.Equal(VoteSubmitStatus.RecordedWaitingPartner, votes.SubmitClick(SessionRules.HostPeerId, 0, rules, true, out _));
-            Assert.Equal(VoteSubmitStatus.RecordedWaitingPartner, votes.SubmitClick(SessionRules.GuestPeerId, 2, rules, true, out _));
-            // Host changes vote to match Guest
-            var revoteStatus = votes.SubmitClick(SessionRules.HostPeerId, 2, rules, true, out var unanimous);
-            Assert.Equal(VoteSubmitStatus.ResolvedImmediately, revoteStatus);
-            Assert.Equal(2, unanimous.WinningOption);
-            Assert.Equal(VoteResolutionReason.UnanimousVote, unanimous.Reason);
-
-            // 2) Tie 1 vs 1 resolved by 50/50 coinflip at timeout
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-2", 3, rules);
-            votes.SubmitClick(SessionRules.HostPeerId, 0, rules, true, out _);
-            votes.SubmitClick(SessionRules.GuestPeerId, 2, rules, true, out _);
-
-            Assert.Null(votes.TickHostTimeout(10f));
-            var tieRes = votes.TickHostTimeout(6f, _ => 1); // coin=1 -> Guest choice wins
-            Assert.NotNull(tieRes);
-            Assert.True(tieRes.WasCoinFlip);
-            Assert.Equal(2, tieRes.WinningOption);
-
-            // 3) Single voter wins if partner stayed silent
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-3", 3, rules);
-            votes.SubmitClick(SessionRules.GuestPeerId, 1, rules, true, out _);
-            var singleRes = votes.TickHostTimeout(20f);
-            Assert.Equal(1, singleRes.WinningOption);
-            Assert.Equal(VoteResolutionReason.SingleVoterGuest, singleRes.Reason);
-        }
-
-        [Fact]
         public void HeroOwnershipRegistry_PreservesGuidOwnershipAndSupportsAfkDelegation()
         {
             var rules = new SessionRules { GuestHeroSlots = new[] { 0, 2 } }; // Slots 1 and 3 belong to Guest
@@ -99,13 +64,6 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(room.IsRadminSubnet);
             Assert.Equal(26952, room.GamePort);
             Assert.Equal("CassHost", room.HostName);
-
-            var queue = new SpendApprovalQueue();
-            var req = queue.Enqueue(SpendKind.SkillUpgrade, 230, 0, "plg_noxious_blast", "Чумной Доктор: Ядовитый взрыв", 1, "Мастерство");
-            Assert.Single(queue.PendingRequests);
-            Assert.True(queue.TryResolve(req.RequestId, approved: true, reason: "Одобрено Хостом", out var decision));
-            Assert.True(decision.Approved);
-            Assert.Empty(queue.PendingRequests);
         }
 
         [Fact]
@@ -135,19 +93,10 @@ namespace Dd2RadminCoop.Core.Tests
                     receivedBytes = bytes;
                 };
 
-                PingMarkerPacket receivedPing = null;
-                host.PacketReceived += (type, reader) =>
-                {
-                    if (type == PacketType.PingMarker)
-                    {
-                        receivedPing = PingMarkerPacket.Read(reader);
-                    }
-                };
-
                 Assert.True(guest.ConnectToHost("127.0.0.1", port));
 
                 var sw = DateTime.UtcNow;
-                while ((!host.IsPartnerConnected || !guest.IsPartnerConnected) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+                while ((!host.IsPartnerConnected || !guest.IsPartnerConnected || guest.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
                 {
                     host.Poll();
                     guest.Poll();
@@ -156,16 +105,6 @@ namespace Dd2RadminCoop.Core.Tests
 
                 Assert.True(host.IsPartnerConnected);
                 Assert.True(guest.IsPartnerConnected);
-
-                // Guest sends an RMB ping
-                guest.SendBulkOrPing(PacketType.PingMarker, new PingMarkerPacket
-                {
-                    SenderPeerId = SessionRules.GuestPeerId,
-                    SenderName = "Cass",
-                    TargetKind = PingTargetKind.RoadForkOption,
-                    TargetIndex = 2,
-                    TargetKey = "fork_right"
-                }.Write);
 
                 // Host packs and streams save archive
                 byte[] archive = SaveArchiveBundler.PackDirectory(tempSrc, out int fileCount);
@@ -181,16 +120,12 @@ namespace Dd2RadminCoop.Core.Tests
                 }, archive);
 
                 sw = DateTime.UtcNow;
-                while ((receivedBytes == null || receivedPing == null) && (DateTime.UtcNow - sw).TotalSeconds < 8)
+                while (receivedBytes == null && (DateTime.UtcNow - sw).TotalSeconds < 8)
                 {
                     host.Poll();
                     guest.Poll();
                     Thread.Sleep(10);
                 }
-
-                Assert.NotNull(receivedPing);
-                Assert.Equal(2, receivedPing.TargetIndex);
-                Assert.Equal("Cass", receivedPing.SenderName);
 
                 Assert.NotNull(receivedMeta);
                 Assert.NotNull(receivedBytes);
@@ -208,66 +143,31 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void SessionRules_FullSyncMode_RoundTripAndPermissions()
+        public void SessionRules_V2Invariants_AsyncTabsAndFreeActionsForBothPlayers()
         {
-            var fullSync = new SessionRules { FullSyncMode = true, GuestHeroSlots = new[] { 1, 3 } };
-            Assert.True(fullSync.ShouldSyncWindows());
-            Assert.True(fullSync.ShouldSyncAltarWindows());
-            Assert.True(fullSync.ShouldSyncInnAndCrossroadsWindows());
-            Assert.False(fullSync.ShouldShowReadyBarrier());
-            Assert.True(fullSync.CanTriggerKeyDecision(SessionRules.GuestPeerId));
-            Assert.True(fullSync.CanTriggerEmbark(SessionRules.GuestPeerId));
-            Assert.True(fullSync.CanSpendOrPickFork(SessionRules.GuestPeerId));
-
-            var freeMode = new SessionRules { FullSyncMode = false };
-            Assert.False(freeMode.ShouldSyncWindows());
-            Assert.False(freeMode.ShouldSyncAltarWindows());
-            Assert.False(freeMode.ShouldSyncInnAndCrossroadsWindows());
-            Assert.False(freeMode.ShouldShowReadyBarrier());
-            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
-            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
-            Assert.True(freeMode.CanTriggerEmbark(SessionRules.GuestPeerId));
-            Assert.True(freeMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
+            // Even if legacy config tries to set FullSyncMode = true, Normalize() enforces v2 rules.
+            var rules = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = true, RequireApprovalForGuestSpend = true, GuestHeroSlots = new[] { 1, 3 } };
+            rules.Normalize();
+            Assert.False(rules.FullSyncMode);
+            Assert.False(rules.SyncInnAndCrossroadsTabs);
+            Assert.False(rules.RequireApprovalForGuestSpend);
+            Assert.False(rules.ShouldSyncWindows());
+            Assert.False(rules.ShouldSyncAltarWindows());
+            Assert.False(rules.ShouldSyncInnAndCrossroadsWindows());
+            Assert.False(rules.ShouldShowReadyBarrier());
+            Assert.True(rules.CanTriggerKeyDecision(SessionRules.HostPeerId));
+            Assert.True(rules.CanTriggerKeyDecision(SessionRules.GuestPeerId));
+            Assert.True(rules.CanTriggerEmbark(SessionRules.HostPeerId));
+            Assert.True(rules.CanTriggerEmbark(SessionRules.GuestPeerId));
+            Assert.True(rules.CanSpendOrPickFork(SessionRules.HostPeerId));
+            Assert.True(rules.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
             var writer = new LiteNetLib.Utils.NetDataWriter();
-            freeMode.Write(writer);
-            var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
-            var decoded = SessionRules.Read(reader);
+            rules.Write(writer);
+            var decoded = SessionRules.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData()));
             Assert.False(decoded.FullSyncMode);
             Assert.False(decoded.SyncInnAndCrossroadsTabs);
-        }
-
-        [Fact]
-        public void TabSyncCoordinator_HostWinsRaceCondition_AndTimeoutReleasesBarrier()
-        {
-            var host = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
-            var guest = new TabSyncCoordinator { TimeoutSeconds = 3.0 };
-
-            // 1) Normal Guest-initiated switch: Request -> Commit -> Ack -> Release
-            var req = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnUpgradeSkillsBhv", 2, 0, nowSeconds: 10.0);
-            Assert.True(guest.IsBarrierActive);
-
-            Assert.True(host.TryAcceptGuestRequestOnHost(req, nowSeconds: 10.05, out var commit));
-            Assert.Equal(1u, commit.TabSeq);
-            Assert.True(host.IsBarrierActive);
-
-            Assert.True(guest.ApplyCommitOnGuest(commit, nowSeconds: 10.10));
-            Assert.True(host.HandlePartnerAckOnHost(commit.TabSeq));
-            Assert.False(host.IsBarrierActive);
-            Assert.True(guest.ApplyReleaseOnGuest(commit.TabSeq));
-            Assert.False(guest.IsBarrierActive);
-
-            // 2) Simultaneous race: Host initiates tab #2 while Guest concurrently sends request seenSeq=1 -> Host wins!
-            var hostCommit = host.BeginHostLocalSwitch(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "InnStoreUiBhv", 0, 0, nowSeconds: 20.0);
-            var racingGuestReq = guest.BeginGuestLocalRequest(TabSwitchScope.InnSubScreen, TabSwitchAction.ToggleOrOpen, "HospitalScreenBhv", 1, 0, nowSeconds: 20.01);
-            Assert.False(host.TryAcceptGuestRequestOnHost(racingGuestReq, nowSeconds: 20.05, out _));
-            Assert.Equal("InnStoreUiBhv", host.LastCommittedPacket.TargetKey);
-
-            // 3) Safety timeout releases barrier after 3.0s
-            Assert.False(host.TickTimeout(22.5, out _));
-            Assert.True(host.TickTimeout(23.1, out uint timedOutSeq));
-            Assert.Equal(hostCommit.TabSeq, timedOutSeq);
-            Assert.False(host.IsBarrierActive);
+            Assert.Equal(new[] { 1, 3 }, decoded.GuestHeroSlots);
         }
 
         [Fact]
@@ -307,7 +207,7 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(guest.ConnectToHost("127.0.0.1", port));
 
             var sw = DateTime.UtcNow;
-            while ((!host.IsPartnerConnected || !guest.IsPartnerConnected) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            while ((!host.IsPartnerConnected || !guest.IsPartnerConnected || guest.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
             {
                 host.Poll();
                 guest.Poll();
@@ -354,50 +254,9 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
+        public void ProtocolV16_StoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(11, ProtocolConstants.ProtocolVersion);
-
-            var screenState = new HostScreenStatePacket
-            {
-                GameModeName = "DRIVING",
-                ActiveSubScreenKey = "InnUpgradeSkills",
-                ActiveSubScreenIndex = 2,
-                RoadNodeScreen = HostRoadNodeScreenKind.Hospital,
-                HospitalTabIndex = 1,
-                HospitalOrTrainerActorGuid = 12,
-                TrainerPathPanelOpen = true,
-                CommonCharacterSheetOpen = true,
-                CharacterSheetActorGuid = 14,
-                CharacterSheetTab = 3,
-                SkillLoadoutOpen = true,
-                CommonInventoryOpen = true,
-                CommonStagecoachOpen = false,
-                CrossroadsPreviewActorGuid = 15,
-                CrossroadsPathPanelOpen = true,
-                CrossroadsLoadoutPanelOpen = false,
-                SelectedBossId = "act_02"
-            };
-            var hsw = new LiteNetLib.Utils.NetDataWriter();
-            screenState.Write(hsw);
-            var decodedScreen = HostScreenStatePacket.Read(new LiteNetLib.Utils.NetDataReader(hsw.CopyData()));
-            Assert.Equal("DRIVING", decodedScreen.GameModeName);
-            Assert.Equal("InnUpgradeSkills", decodedScreen.ActiveSubScreenKey);
-            Assert.Equal(2, decodedScreen.ActiveSubScreenIndex);
-            Assert.Equal(HostRoadNodeScreenKind.Hospital, decodedScreen.RoadNodeScreen);
-            Assert.Equal(1, decodedScreen.HospitalTabIndex);
-            Assert.Equal(12u, decodedScreen.HospitalOrTrainerActorGuid);
-            Assert.True(decodedScreen.TrainerPathPanelOpen);
-            Assert.True(decodedScreen.CommonCharacterSheetOpen);
-            Assert.Equal(14u, decodedScreen.CharacterSheetActorGuid);
-            Assert.Equal(3, decodedScreen.CharacterSheetTab);
-            Assert.True(decodedScreen.SkillLoadoutOpen);
-            Assert.True(decodedScreen.CommonInventoryOpen);
-            Assert.False(decodedScreen.CommonStagecoachOpen);
-            Assert.Equal(15u, decodedScreen.CrossroadsPreviewActorGuid);
-            Assert.True(decodedScreen.CrossroadsPathPanelOpen);
-            Assert.False(decodedScreen.CrossroadsLoadoutPanelOpen);
-            Assert.Equal("act_02", decodedScreen.SelectedBossId);
+            Assert.Equal(16, ProtocolConstants.ProtocolVersion);
 
             var barkSync = new RoadBarkSyncPacket
             {
@@ -599,6 +458,193 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.False(decodedCancel.IsLocked);
             Assert.True(decodedCancel.CancelledByPeer);
             Assert.Equal(string.Empty, decodedCancel.Reason);
+        }
+
+        [Fact]
+        public void LoopbackTransport_SessionEpochIncrements_AndReplacesStalePeerOnFastReconnect()
+        {
+            using var host = new CoopNetworkTransport { LocalPlayerName = "Host", DisconnectTimeoutMs = 15000 };
+            using var guest1 = new CoopNetworkTransport { LocalPlayerName = "Cass", DisconnectTimeoutMs = 15000 };
+            using var guest2 = new CoopNetworkTransport { LocalPlayerName = "Cass", DisconnectTimeoutMs = 15000 };
+
+            Assert.True(host.StartHost(0));
+            int port = host.BoundPort;
+
+            int hostConnectedCount = 0;
+            int hostDisconnectedCount = 0;
+            string receivedNotice = null;
+
+            host.PartnerConnected += () => hostConnectedCount++;
+            host.PartnerDisconnected += _ => hostDisconnectedCount++;
+            host.PacketReceived += (type, reader) =>
+            {
+                if (type == PacketType.ToastNotice)
+                {
+                    receivedNotice = reader.GetString();
+                }
+            };
+
+            // 1) Initial connection: epoch = 1
+            Assert.True(guest1.ConnectToHost("127.0.0.1", port));
+            var sw = DateTime.UtcNow;
+            while ((!host.IsPartnerConnected || !guest1.IsPartnerConnected || guest1.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(host.IsPartnerConnected);
+            Assert.True(guest1.IsPartnerConnected);
+            Assert.Equal(1u, host.SessionEpoch);
+            Assert.Equal(1u, guest1.SessionEpoch);
+            Assert.True(host.IsEpochAccepted(1u));
+            Assert.False(host.IsEpochAccepted(99u));
+
+            // 2) Fast reconnect from same player/IP BEFORE old peer times out -> replaces stale peer, epoch = 2
+            Assert.True(guest2.ConnectToHost("127.0.0.1", port));
+            sw = DateTime.UtcNow;
+            while ((hostConnectedCount < 2 || !guest2.IsPartnerConnected || guest2.SessionEpoch != 2u) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                guest2.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(host.IsPartnerConnected);
+            Assert.True(guest2.IsPartnerConnected);
+            Assert.Equal(2u, host.SessionEpoch);
+            Assert.Equal(2u, guest2.SessionEpoch);
+            Assert.False(host.IsEpochAccepted(1u));
+            Assert.True(host.IsEpochAccepted(2u));
+            // Old replaced peer disconnect MUST NOT tear down the new active connection
+            Assert.Equal(0, hostDisconnectedCount);
+
+            // 3) New guest can immediately exchange packets on epoch 2
+            guest2.SendReliable(PacketType.ToastNotice, w => w.Put("after-reconnect-ok"));
+            sw = DateTime.UtcNow;
+            while (receivedNotice == null && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            {
+                host.Poll();
+                guest1.Poll();
+                guest2.Poll();
+                Thread.Sleep(10);
+            }
+
+            Assert.Equal("after-reconnect-ok", receivedNotice);
+        }
+
+        [Fact]
+        public void TransitionCoordinator_FirstWinsRace_DeduplicatesAndResets()
+        {
+            var host = new TransitionCoordinator(new FirstWinsArbiter(1.5), transitionLockTtlSeconds: 3.0);
+            var guest = new TransitionCoordinator(new FirstWinsArbiter(1.5), transitionLockTtlSeconds: 3.0);
+
+            var hostIntent = new SceneTransitionPacket
+            {
+                SenderPeerId = SessionRules.HostPeerId,
+                Kind = SceneTransitionKind.InnEmbark,
+                TargetMode = "DRIVING",
+                ContextKey = "inn-1"
+            };
+            var guestIntent = new SceneTransitionPacket
+            {
+                SenderPeerId = SessionRules.GuestPeerId,
+                Kind = SceneTransitionKind.InnEmbark,
+                TargetMode = "DRIVING",
+                ContextKey = "inn-1"
+            };
+
+            // Simultaneous global transition click -> only FIRST wins!
+            Assert.True(host.TryAcceptIntentOnHost(guestIntent, nowSeconds: 10.0, out var commit));
+            Assert.Equal(1u, commit.TransitionId);
+            Assert.Equal(SessionRules.GuestPeerId, commit.SenderPeerId);
+            Assert.False(host.TryAcceptIntentOnHost(hostIntent, nowSeconds: 10.05, out _));
+
+            // Guest accepts commit #1 once, ignores duplicate #1
+            Assert.True(guest.TryAcceptCommitOnGuest(commit, nowSeconds: 10.1));
+            Assert.False(guest.TryAcceptCommitOnGuest(commit, nowSeconds: 10.15));
+
+            // Grace period suppresses false mismatch warning during load, then clears on arrival
+            Assert.False(host.IsModeMismatchAfterTransition("DRIVING", "INN", nowSeconds: 12.0, graceSeconds: 5.0));
+            Assert.True(host.IsModeMismatchAfterTransition("DRIVING", "INN", nowSeconds: 16.0, graceSeconds: 5.0));
+            host.OnLocalModeChanged("DRIVING");
+            Assert.False(host.HasActiveTransition);
+
+            // ResetForNewSession zeroes transition ids cleanly
+            host.ResetForNewSession();
+            guest.ResetForNewSession();
+            Assert.Equal(0u, host.LastCommittedTransitionId);
+            Assert.Equal(0u, guest.LastCommittedTransitionId);
+
+            // Wire round-trip symmetry check
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            commit.RngBundleCompressed = new byte[] { 1, 2, 3, 4 };
+            commit.Write(w);
+            var decoded = SceneTransitionPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(commit.TransitionId, decoded.TransitionId);
+            Assert.Equal(commit.Kind, decoded.Kind);
+            Assert.Equal(commit.TargetMode, decoded.TargetMode);
+            Assert.Equal(commit.ContextKey, decoded.ContextKey);
+            Assert.Equal(commit.RngBundleCompressed, decoded.RngBundleCompressed);
+        }
+
+        [Fact]
+        public void DomainDigestPacket_DetectsExactMismatchedDomains_AndRoundTrips()
+        {
+            var hostDigest = new DomainDigestPacket
+            {
+                ContextTag = "inn-boundary",
+                RngHash = 111ul,
+                PartyHash = 222ul,
+                EconomyHash = 333ul,
+                MapHash = 444ul,
+                CombatHash = 0ul
+            };
+
+            var guestDigest = new DomainDigestPacket
+            {
+                ContextTag = "inn-boundary",
+                RngHash = 111ul,
+                PartyHash = 999ul, // diverged
+                EconomyHash = 888ul, // diverged
+                MapHash = 444ul,
+                CombatHash = 0ul
+            };
+
+            SyncDomainFlags diff = guestDigest.CompareTo(hostDigest);
+            Assert.Equal(SyncDomainFlags.PartyState | SyncDomainFlags.EconomyAndInventory, diff);
+            Assert.Equal("PartyState,EconomyAndInventory", DomainDigestPacket.FormatDomains(diff));
+            Assert.Equal(SyncDomainFlags.None, hostDigest.CompareTo(hostDigest));
+
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            hostDigest.Write(w);
+            var decoded = DomainDigestPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(hostDigest.ContextTag, decoded.ContextTag);
+            Assert.Equal(hostDigest.RngHash, decoded.RngHash);
+            Assert.Equal(hostDigest.PartyHash, decoded.PartyHash);
+            Assert.Equal(hostDigest.EconomyHash, decoded.EconomyHash);
+            Assert.Equal(hostDigest.MapHash, decoded.MapHash);
+            Assert.Equal(hostDigest.CombatHash, decoded.CombatHash);
+
+            var req = new DomainResyncRequestPacket { ContextTag = "inn-boundary", Domains = diff };
+            w.Reset();
+            req.Write(w);
+            var decodedReq = DomainResyncRequestPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal("inn-boundary", decodedReq.ContextTag);
+            Assert.Equal(diff, decodedReq.Domains);
+        }
+
+        [Fact]
+        public void CombatSkillPreviewPacket_RoundTrip()
+        {
+            var original = new CombatSkillPreviewPacket { ActorGuid = 25, SkillId = "pd_noxious_blast" };
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            original.Write(w);
+            var decoded = CombatSkillPreviewPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(25u, decoded.ActorGuid);
+            Assert.Equal("pd_noxious_blast", decoded.SkillId);
         }
     }
 }
