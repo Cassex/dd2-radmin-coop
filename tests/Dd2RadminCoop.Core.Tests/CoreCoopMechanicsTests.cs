@@ -300,7 +300,7 @@ namespace Dd2RadminCoop.Core.Tests
         [Fact]
         public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(14, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(15, ProtocolConstants.ProtocolVersion);
 
             var screenState = new HostScreenStatePacket
             {
@@ -719,6 +719,17 @@ namespace Dd2RadminCoop.Core.Tests
             var decodedReq = DomainResyncRequestPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
             Assert.Equal("inn-boundary", decodedReq.ContextTag);
             Assert.Equal(diff, decodedReq.Domains);
+        }
+
+        [Fact]
+        public void CombatSkillPreviewPacket_RoundTrip()
+        {
+            var original = new CombatSkillPreviewPacket { ActorGuid = 25, SkillId = "pd_noxious_blast" };
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            original.Write(w);
+            var decoded = CombatSkillPreviewPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal(25u, decoded.ActorGuid);
+            Assert.Equal("pd_noxious_blast", decoded.SkillId);
         }
     }
 }

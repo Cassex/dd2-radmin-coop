@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 14;
+        public const int ProtocolVersion = 15;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -62,6 +62,7 @@ namespace Dd2RadminCoop.Core.Protocol
         CombatTurnOrderSync = 62,
         CombatTurnRngSync = 63,
         CombatActionSync = 64,
+        CombatSkillPreview = 65,
         InnAndEconomyCommand = 70,
         SpendApprovalRequested = 71,
         SpendApprovalResolved = 72,
@@ -916,6 +917,27 @@ namespace Dd2RadminCoop.Core.Protocol
                 TargetMode = r.GetString(),
                 ContextKey = r.GetString(),
                 RngBundleCompressed = r.GetBytesWithLength()
+            };
+        }
+    }
+
+    public sealed class CombatSkillPreviewPacket
+    {
+        public uint ActorGuid { get; set; }
+        public string SkillId { get; set; } = string.Empty;
+
+        public void Write(NetDataWriter w)
+        {
+            w.Put(ActorGuid);
+            w.Put(SkillId ?? string.Empty);
+        }
+
+        public static CombatSkillPreviewPacket Read(NetDataReader r)
+        {
+            return new CombatSkillPreviewPacket
+            {
+                ActorGuid = r.GetUInt(),
+                SkillId = r.GetString()
             };
         }
     }

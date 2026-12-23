@@ -75,6 +75,7 @@ namespace Dd2RadminCoop.Plugin
         private float _modeMismatchSince = -1f;
         private float _guestInMenuSince = -1f;
         private float _lastAutoCatchupAt = -999f;
+        private float _hostWaitingGuestCombatLoadUntil = -1f;
         private float _highLatencySince = -1f;
         private float _delayLockSuppressedUntil = -1f;
         private bool _remoteDelayLockActive;
@@ -225,6 +226,7 @@ namespace Dd2RadminCoop.Plugin
             _modeMismatchSince = -1f;
             _guestInMenuSince = -1f;
             _lastAutoCatchupAt = -999f;
+            _hostWaitingGuestCombatLoadUntil = -1f;
             ResetDelaySyncLock();
             CoopDiagLog.Write("SESSION_RESET", $"reason={reason} epoch={Net.SessionEpoch}");
         }
@@ -659,6 +661,10 @@ namespace Dd2RadminCoop.Plugin
                 Votes.Cancel();
                 SpendQueue.Clear();
                 CombatSync.ClearStuckWaitBarriers();
+                if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.COMBAT)
+                {
+                    _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
+                }
                 Checkpoints.RequestHostCheckpointTransfer("force-sync-hud", force: true);
                 Ui.PushToast("Перезагрузка Гостя: отправляю свежий сейв Хоста...");
                 return;
@@ -980,6 +986,10 @@ namespace Dd2RadminCoop.Plugin
                     || mode == GameModeType.LOADING
                     || mode == GameModeType.UNDETERMINED)
                 {
+                    if (mode == GameModeType.COMBAT)
+                    {
+                        _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
+                    }
                     Checkpoints.RequestHostCheckpointTransfer("partner-joined");
                 }
             }
@@ -988,6 +998,7 @@ namespace Dd2RadminCoop.Plugin
         public void CancelDelaySyncLock()
         {
             _delayLockSuppressedUntil = Time.unscaledTime + 12.0f;
+            _hostWaitingGuestCombatLoadUntil = -1f;
             ResetDelaySyncLock();
 
             if (Net.IsPartnerConnected)
@@ -1078,6 +1089,21 @@ namespace Dd2RadminCoop.Plugin
             else
             {
                 _highLatencySince = -1f;
+            }
+
+            if (string.IsNullOrEmpty(localReason)
+                && Net.IsHost
+                && mode == GameModeType.COMBAT
+                && _hostWaitingGuestCombatLoadUntil > 0f)
+            {
+                if (now < _hostWaitingGuestCombatLoadUntil)
+                {
+                    localReason = "Ожидание загрузки напарника в бой...";
+                }
+                else
+                {
+                    _hostWaitingGuestCombatLoadUntil = -1f;
+                }
             }
 
             if (string.IsNullOrEmpty(localReason)
@@ -1243,6 +1269,7 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.SaveTransferLoadedAck:
                 {
                     int cp = reader.GetInt();
+                    _hostWaitingGuestCombatLoadUntil = -1f;
                     Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
                     if (Net.IsHost)
                     {
@@ -1415,6 +1442,10 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.CombatActionSync:
                     CombatSync.OnCombatActionSyncReceived(CombatActionSyncPacket.Read(reader));
+                    break;
+
+                case PacketType.CombatSkillPreview:
+                    CombatSync.OnCombatSkillPreviewReceived(CombatSkillPreviewPacket.Read(reader));
                     break;
 
                 case PacketType.InnAndEconomyCommand:
