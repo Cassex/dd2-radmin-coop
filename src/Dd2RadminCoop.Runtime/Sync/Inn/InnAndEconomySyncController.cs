@@ -489,6 +489,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (!_net.IsGuest || pkt == null) return;
             _pendingStoryChoices = pkt;
             _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
+            // If Guest is still sitting on the big node title button (e.g. after checkpoint catch-up), enter the story node automatically.
+            if (pkt.ActorGuids != null && pkt.ActorGuids.Length > 0)
+            {
+                TryTriggerEnterNodeInteractNow();
+            }
         }
 
         public bool IsStoryCurrentlyRunning()
