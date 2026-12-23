@@ -95,11 +95,11 @@ namespace Dd2RadminCoop.Plugin.Config
             int[] slots = ParseGuestSlots(DefaultGuestSlots.Value);
             var rules = new SessionRules
             {
-                FullSyncMode = DefaultFullSyncMode.Value,
-                SyncInnAndCrossroadsTabs = DefaultSyncInnAndCrossroadsTabs.Value,
-                ForkVotingEnabled = DefaultForkVoting.Value,
-                EncounterVotingEnabled = DefaultEncounterVoting.Value,
-                RequireApprovalForGuestSpend = DefaultRequireSpendApproval.Value,
+                FullSyncMode = false,
+                SyncInnAndCrossroadsTabs = false,
+                ForkVotingEnabled = false,
+                EncounterVotingEnabled = false,
+                RequireApprovalForGuestSpend = false,
                 VoteTimeoutSeconds = DefaultVoteTimeoutSeconds.Value,
                 GuestHeroSlots = slots,
                 DriverPeerId = SessionRules.HostPeerId

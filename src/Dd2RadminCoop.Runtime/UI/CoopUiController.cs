@@ -465,9 +465,7 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (!net.IsPartnerConnected) return;
 
-            string modeBadge = rules.FullSyncMode
-                ? "<color=#6ef78d>Полная синхр.</color>"
-                : "<color=#ffd166>Свободный режим</color>";
+            string modeBadge = "<color=#6ef78d>Co-op v2</color>";
             _hudLineMode = $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>";
 
             if (mode == GameModeType.HERO_SELECT)
@@ -1135,30 +1133,11 @@ namespace Dd2RadminCoop.Plugin.UI
             DrawHeroAssignmentSection(canEditRules);
 
             GUILayout.Space(10f);
-            GUILayout.Label(canEditRules
-                ? "Правила сессии (управляет Хост, синхронизируются мгновенно)"
-                : "Текущие правила сессии (установлены Хостом)", _headerStyle);
-
-            GUI.enabled = canEditRules;
-
-            bool newFullSync = GUILayout.Toggle(rules.FullSyncMode,
-                " Режим полной синхронизации (FullSyncMode)");
-            GUILayout.Label(rules.FullSyncMode
-                ? "  • Вкл (дублирование): Полное дублировние всех действий напарнику, кроме езды в дилижансе и боя."
-                : "  • Выкл (по умолчанию): оба свободно ходят по любым меню/вкладкам, тратят свечи и ресурсы, покупают и готовят своих героев параллельно.");
-
-            GUILayout.Label("  • Всегда: Любые изменения в снаряжении персонажа доступны только тому, кто управляет персонажем (вещицы, расходуемые предметы, переключение навыков и выбор пути). Еда/предметы трактира, дилижанс, перестановка и выезд доступны обоим.");
-
-            GUI.enabled = true;
-
-            if (canEditRules && newFullSync != rules.FullSyncMode)
-            {
-                rules.FullSyncMode = newFullSync;
-                rules.SyncInnAndCrossroadsTabs = newFullSync;
-                rules.Normalize();
-                CorePlugin.Settings.SaveRulesToConfig(rules);
-                CorePlugin.BroadcastSessionRules();
-            }
+            GUILayout.Label("Правила сессии (архитектура v2 — закреплены)", _headerStyle);
+            GUILayout.Label("  • Вкладки и окна всегда асинхронны (каждый смотрит своё).");
+            GUILayout.Label("  • Валюты, очки мастерства, покупки, развилки и глобальные переходы доступны обоим («первый успел»).");
+            GUILayout.Label("  • В бою строго 2+2 (+AFK-делегация), выбранный навык виден обоим. В Святилище играет владелец героя.");
+            GUILayout.Label("  • Снаряжение персонажа меняет только его владелец; перестановка отряда и дилижанс — общие.");
 
             GUILayout.Space(8f);
             GUILayout.Label("Локальные настройки интерфейса (только для вашего экрана)", _headerStyle);

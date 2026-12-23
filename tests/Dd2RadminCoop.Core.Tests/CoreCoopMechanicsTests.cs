@@ -32,41 +32,6 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void VoteCoordinator_VotingMode_UnanimousAndCoinFlip5050Work()
-        {
-            var rules = new SessionRules { ForkVotingEnabled = true, VoteTimeoutSeconds = 15 };
-            var votes = new VoteCoordinator();
-
-            // 1) Unanimous agreement after revoting
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-1", 3, rules);
-            Assert.Equal(VoteSubmitStatus.RecordedWaitingPartner, votes.SubmitClick(SessionRules.HostPeerId, 0, rules, true, out _));
-            Assert.Equal(VoteSubmitStatus.RecordedWaitingPartner, votes.SubmitClick(SessionRules.GuestPeerId, 2, rules, true, out _));
-            // Host changes vote to match Guest
-            var revoteStatus = votes.SubmitClick(SessionRules.HostPeerId, 2, rules, true, out var unanimous);
-            Assert.Equal(VoteSubmitStatus.ResolvedImmediately, revoteStatus);
-            Assert.Equal(2, unanimous.WinningOption);
-            Assert.Equal(VoteResolutionReason.UnanimousVote, unanimous.Reason);
-
-            // 2) Tie 1 vs 1 resolved by 50/50 coinflip at timeout
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-2", 3, rules);
-            votes.SubmitClick(SessionRules.HostPeerId, 0, rules, true, out _);
-            votes.SubmitClick(SessionRules.GuestPeerId, 2, rules, true, out _);
-
-            Assert.Null(votes.TickHostTimeout(10f));
-            var tieRes = votes.TickHostTimeout(6f, _ => 1); // coin=1 -> Guest choice wins
-            Assert.NotNull(tieRes);
-            Assert.True(tieRes.WasCoinFlip);
-            Assert.Equal(2, tieRes.WinningOption);
-
-            // 3) Single voter wins if partner stayed silent
-            votes.OpenDecision(VoteCategory.RoadFork, "fork-3", 3, rules);
-            votes.SubmitClick(SessionRules.GuestPeerId, 1, rules, true, out _);
-            var singleRes = votes.TickHostTimeout(20f);
-            Assert.Equal(1, singleRes.WinningOption);
-            Assert.Equal(VoteResolutionReason.SingleVoterGuest, singleRes.Reason);
-        }
-
-        [Fact]
         public void HeroOwnershipRegistry_PreservesGuidOwnershipAndSupportsAfkDelegation()
         {
             var rules = new SessionRules { GuestHeroSlots = new[] { 0, 2 } }; // Slots 1 and 3 belong to Guest
@@ -99,13 +64,6 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.True(room.IsRadminSubnet);
             Assert.Equal(26952, room.GamePort);
             Assert.Equal("CassHost", room.HostName);
-
-            var queue = new SpendApprovalQueue();
-            var req = queue.Enqueue(SpendKind.SkillUpgrade, 230, 0, "plg_noxious_blast", "Чумной Доктор: Ядовитый взрыв", 1, "Мастерство");
-            Assert.Single(queue.PendingRequests);
-            Assert.True(queue.TryResolve(req.RequestId, approved: true, reason: "Одобрено Хостом", out var decision));
-            Assert.True(decision.Approved);
-            Assert.Empty(queue.PendingRequests);
         }
 
         [Fact]
@@ -185,33 +143,31 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void SessionRules_FullSyncMode_RoundTripAndPermissions()
+        public void SessionRules_V2Invariants_AsyncTabsAndFreeActionsForBothPlayers()
         {
-            var fullSync = new SessionRules { FullSyncMode = true, GuestHeroSlots = new[] { 1, 3 } };
-            Assert.True(fullSync.ShouldSyncWindows());
-            Assert.True(fullSync.ShouldSyncAltarWindows());
-            Assert.True(fullSync.ShouldSyncInnAndCrossroadsWindows());
-            Assert.False(fullSync.ShouldShowReadyBarrier());
-            Assert.True(fullSync.CanTriggerKeyDecision(SessionRules.GuestPeerId));
-            Assert.True(fullSync.CanTriggerEmbark(SessionRules.GuestPeerId));
-            Assert.True(fullSync.CanSpendOrPickFork(SessionRules.GuestPeerId));
-
-            var freeMode = new SessionRules { FullSyncMode = false };
-            Assert.False(freeMode.ShouldSyncWindows());
-            Assert.False(freeMode.ShouldSyncAltarWindows());
-            Assert.False(freeMode.ShouldSyncInnAndCrossroadsWindows());
-            Assert.False(freeMode.ShouldShowReadyBarrier());
-            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.HostPeerId));
-            Assert.True(freeMode.CanTriggerKeyDecision(SessionRules.GuestPeerId));
-            Assert.True(freeMode.CanTriggerEmbark(SessionRules.GuestPeerId));
-            Assert.True(freeMode.CanSpendOrPickFork(SessionRules.GuestPeerId));
+            // Even if legacy config tries to set FullSyncMode = true, Normalize() enforces v2 rules.
+            var rules = new SessionRules { FullSyncMode = true, SyncInnAndCrossroadsTabs = true, RequireApprovalForGuestSpend = true, GuestHeroSlots = new[] { 1, 3 } };
+            rules.Normalize();
+            Assert.False(rules.FullSyncMode);
+            Assert.False(rules.SyncInnAndCrossroadsTabs);
+            Assert.False(rules.RequireApprovalForGuestSpend);
+            Assert.False(rules.ShouldSyncWindows());
+            Assert.False(rules.ShouldSyncAltarWindows());
+            Assert.False(rules.ShouldSyncInnAndCrossroadsWindows());
+            Assert.False(rules.ShouldShowReadyBarrier());
+            Assert.True(rules.CanTriggerKeyDecision(SessionRules.HostPeerId));
+            Assert.True(rules.CanTriggerKeyDecision(SessionRules.GuestPeerId));
+            Assert.True(rules.CanTriggerEmbark(SessionRules.HostPeerId));
+            Assert.True(rules.CanTriggerEmbark(SessionRules.GuestPeerId));
+            Assert.True(rules.CanSpendOrPickFork(SessionRules.HostPeerId));
+            Assert.True(rules.CanSpendOrPickFork(SessionRules.GuestPeerId));
 
             var writer = new LiteNetLib.Utils.NetDataWriter();
-            freeMode.Write(writer);
-            var reader = new LiteNetLib.Utils.NetDataReader(writer.CopyData());
-            var decoded = SessionRules.Read(reader);
+            rules.Write(writer);
+            var decoded = SessionRules.Read(new LiteNetLib.Utils.NetDataReader(writer.CopyData()));
             Assert.False(decoded.FullSyncMode);
             Assert.False(decoded.SyncInnAndCrossroadsTabs);
+            Assert.Equal(new[] { 1, 3 }, decoded.GuestHeroSlots);
         }
 
         [Fact]
@@ -298,50 +254,9 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip()
+        public void ProtocolV16_StoryCombatRngActionAndDevPackets_RoundTrip()
         {
-            Assert.Equal(15, ProtocolConstants.ProtocolVersion);
-
-            var screenState = new HostScreenStatePacket
-            {
-                GameModeName = "DRIVING",
-                ActiveSubScreenKey = "InnUpgradeSkills",
-                ActiveSubScreenIndex = 2,
-                RoadNodeScreen = HostRoadNodeScreenKind.Hospital,
-                HospitalTabIndex = 1,
-                HospitalOrTrainerActorGuid = 12,
-                TrainerPathPanelOpen = true,
-                CommonCharacterSheetOpen = true,
-                CharacterSheetActorGuid = 14,
-                CharacterSheetTab = 3,
-                SkillLoadoutOpen = true,
-                CommonInventoryOpen = true,
-                CommonStagecoachOpen = false,
-                CrossroadsPreviewActorGuid = 15,
-                CrossroadsPathPanelOpen = true,
-                CrossroadsLoadoutPanelOpen = false,
-                SelectedBossId = "act_02"
-            };
-            var hsw = new LiteNetLib.Utils.NetDataWriter();
-            screenState.Write(hsw);
-            var decodedScreen = HostScreenStatePacket.Read(new LiteNetLib.Utils.NetDataReader(hsw.CopyData()));
-            Assert.Equal("DRIVING", decodedScreen.GameModeName);
-            Assert.Equal("InnUpgradeSkills", decodedScreen.ActiveSubScreenKey);
-            Assert.Equal(2, decodedScreen.ActiveSubScreenIndex);
-            Assert.Equal(HostRoadNodeScreenKind.Hospital, decodedScreen.RoadNodeScreen);
-            Assert.Equal(1, decodedScreen.HospitalTabIndex);
-            Assert.Equal(12u, decodedScreen.HospitalOrTrainerActorGuid);
-            Assert.True(decodedScreen.TrainerPathPanelOpen);
-            Assert.True(decodedScreen.CommonCharacterSheetOpen);
-            Assert.Equal(14u, decodedScreen.CharacterSheetActorGuid);
-            Assert.Equal(3, decodedScreen.CharacterSheetTab);
-            Assert.True(decodedScreen.SkillLoadoutOpen);
-            Assert.True(decodedScreen.CommonInventoryOpen);
-            Assert.False(decodedScreen.CommonStagecoachOpen);
-            Assert.Equal(15u, decodedScreen.CrossroadsPreviewActorGuid);
-            Assert.True(decodedScreen.CrossroadsPathPanelOpen);
-            Assert.False(decodedScreen.CrossroadsLoadoutPanelOpen);
-            Assert.Equal("act_02", decodedScreen.SelectedBossId);
+            Assert.Equal(16, ProtocolConstants.ProtocolVersion);
 
             var barkSync = new RoadBarkSyncPacket
             {
