@@ -13,10 +13,10 @@ dd2-radmin-coop/
 ├── patches.md                                 # История версий (v1.0.0..v1.2.0+) и блок «Запланированное»
 ├── src/
 │   ├── Dd2RadminCoop.Core/                    # .NET Standard 2.1 — чистое ядро БЕЗ ссылок на Unity/BepInEx/игру
-│   │   ├── Domain/                            # SessionRules (FullSyncMode), FirstWinsArbiter, TabSyncCoordinator,
-│   │   │                                      # HeroOwnershipRegistry, ReadyBarrier, SpendApprovalQueue
-│   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v6, PacketType, DTO)
+│   │   ├── Domain/                            # SessionRules (v2 инварианты), FirstWinsArbiter, TransitionCoordinator,
+│   │   │                                      # DomainStateDigest, HeroOwnershipRegistry, ReadyBarrier
+│   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала, SessionEpoch), RadminLanDiscovery
+│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v16, PacketType, DTO)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   │   └── Voting/                            # VoteCoordinator (исторический/DTO VoteResolution для развилок)
 │   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — тонкий статический Bootstrapper BepInEx 5
@@ -28,15 +28,14 @@ dd2-radmin-coop/
 │       ├── Config/PluginSettings.cs           # Конфиг BepInEx (com.dd2radmincoop.mod.cfg, вкл. РежимРазработчика)
 │       ├── Sync/Core/                         # SaveSandboxPatch, DeterministicRngPatch, PauseSuppressionPatch,
 │       │                                      # LoadingSafetyPatch, CleanSaveReloadController, DevQuickScenarioController,
-│       │                                      # ProfileCheckpointCoordinator, SoftJsonResyncService
-│       ├── Sync/UI/                           # WindowTabSyncController (двусторонние вкладки + барьер загрузки tabSeq)
-│       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Алтарь, Перекрёсток 4-слотовый синк)
+│       │                                      # ProfileCheckpointCoordinator, SoftJsonResyncService, DomainSyncService, SceneTransitionController
+│       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Алтарь + RefreshAltarUnlockedItemsUi, Перекрёсток)
 │       ├── Sync/Road/                         # StagecoachAndRoadSyncController (дилижанс m_body+m_coachRigidbody, F7, PartyOrderSync)
-│       ├── Sync/Combat/                       # CombatAndShrineSyncController (бой 2+2, pre-skill/turn RNG, TurnOrder gate, Святилище)
-│       ├── Sync/Inn/                          # InnAndEconomySyncController (Трактир, Лавка, Тренер, Госпиталь, StoryChoicesSync, Embark)
-│       └── UI/                                # CoopUiController (F8/HUD/вкладка Разработчик), PartnerCursorOverlay, PingOverlayManager, CoopInput
+│       ├── Sync/Combat/                       # CombatAndShrineSyncController (бой 2+2, RNG, TurnOrder, CombatSkillPreview, Святилище)
+│       ├── Sync/Inn/                          # InnAndEconomySyncController (Трактир, Лавка, Тренер, Госпиталь, StoryChoicesSync, Embark fallback)
+│       └── UI/                                # CoopUiController (F8/HUD/вкладка Разработчик для Хоста и Гостя), PartnerCursorOverlay, CoopInput
 ├── tests/
-│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — юнит- и UDP loopback-тесты ядра (10 тестов)
+│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — юнит- и UDP loopback-тесты ядра (14 тестов)
 ├── third_party/
 │   └── LiteNetLib/                            # Встроенные исходники LiteNetLib (MIT)
 └── tools/
@@ -107,29 +106,29 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
   - Гость отправляет `SaveTransferLoadedAck` только **после** фактической загрузки в игровую сцену (`IsInPlayableCampaignMode(mode)`), а не в момент вызова `OnContinueGameType`.
   - В `ProfileCheckpointCoordinator` вызов `ReturnToMainMenuCleanly()` обязан быть затроттлен (`>= 3 с`) и должен закрывать активный `StoryBhv.EndStory()` (класс `Assets.Code.Story.StoryBhv` — `internal`, обращайтесь через `AccessTools.TypeByName` + `Traverse`).
 
-### Целевая архитектура v2 (см. [plan.md](plan.md)) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
-- **Вкладки и UI-окна асинхронны:** `WindowTabSyncController` / `TabSyncCoordinator` / `tabSeq`-барьер **выбрасываются** в v2. Синхронизируются только **значения** (валюты, очки мастерства, инвентарь, статы, квирки, экипировка, раскладки) через схему `Intent → Host validates (FirstWinsArbiter) → StateSlice`.
-- **Пинги (`PingMarker` / `PingOverlayManager`) удалены из целевой архитектуры:** роль живого указателя выполняет **постоянно отображаемый курсор напарника** (`PartnerCursorOverlay`).
-- **Визуально в реальном времени синхронизируются только:**
+### Архитектура v2 (действует в `main`, протокол `v16`) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
+- **Вкладки и UI-окна всегда асинхронны:** `WindowTabSyncController`, `TabSyncCoordinator`, `SpendApprovalQueue`, `PingOverlayManager` и чекбокс `FullSyncMode` **удалены**. `SessionRules.Normalize()` принудительно закрепляет асинхронный режим. Синхронизируются только **значения** через `Intent → Host validates (FirstWinsArbiter) → StateSlice / RunValues`.
+- **Пинги удалены:** роль живого указателя выполняет **постоянно отображаемый курсор напарника** (`PartnerCursorOverlay`).
+- **Визуально в реальном времени синхронизируются:**
   1. Поездка на дилижансе (поток `20 Гц`, кинематический `m_body`) и сбитый дорожный мусор.
-  2. Переходы сцен (свечи → дорога → алтарь → дорога → перекрёсток → выбор главы → дорога → остановки / события → трактир). Глобальные переходы (`Embark`, выбор главы, выход из Алтаря/Перекрёстка) может запускать **любой игрок** (арбитраж «первый успел» на Хосте).
-  3. Бой (`2+2` по `ActorGuid` + `AFK`-делегация): все анимации, статусы, токены, порядок ходов; **выбранный навык** персонажа отображается у обоих (выбирать может только владелец), подсветка цели — опциональна (только если легко и без риска).
+  2. Переходы сцен и дорожные остановки (`SceneTransitionController` / `TransitionCoordinator`); глобальные переходы (`Embark`, выбор главы, выход из Алтаря/Перекрёстка) может запускать **любой игрок** («первый успел»). Если Хост уже внутри остановки (лут/диалог), Гость после реконнекта автоматически входит в узел (`TryTriggerEnterNodeInteractNow()`).
+  3. Бой (`2+2` по `ActorGuid` + `AFK`-делегация): все анимации, статусы, токены, порядок ходов; **выбранный навык** персонажа владельца отображается у обоих (`CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`). Не-владелец не может выбирать навыки чужого героя; при включённом `AFK` превью работает для обоих игроков.
 - **Свободные траты и выборы:**
-  - Валюты и очки мастерства в Трактире/Алтаре тратят **оба свободно** (правило «первый успел»).
+  - Валюты и очки мастерства (`HERO_UPGRADE_POINTS` с дебаунсом `0.15 с` на Хосте) тратят **оба свободно** («первый успел»).
   - Развилки и дорожные события: **первый клик решает**; при одновременном клике побеждает Хост.
   - Святилище Размышлений: играет **только владелец героя** (или AFK-напарник), второй наблюдает.
-- **Самовосстановление и реконнект (v2):** на каждое подключение — новый `SessionEpoch`, полный сброс всех счётчиков/очередей/барьеров (`ResetForNewSession()`), замещение подвисшего пира вместо «Комната занята», и сверка FNV-1a хешей доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) на границах.
+- **Самовосстановление и реконнект:**
+  - На каждое подключение Хост выдаёт новый `SessionEpoch` в `HelloHandshake` (Гость не отправляет пакеты и не триггерит `PartnerConnected` до получения `epoch != 0`).
+  - Замещение подвисшего пира при быстром реконнекте (совпадает имя/IP либо старый пир молчит `>= 2 с`) вместо «Комната уже занята».
+  - Единый `ResetForNewSession()` сбрасывает все координаторы, арбитр, очереди и `DelayLock`.
+  - При входе/реконнекте Гостя в `COMBAT` (в т.ч. `MAIN_MENU -> COMBAT`) на Хосте включается замок *«Ожидание загрузки напарника в бой...»* (таймаут `18 с`, кнопка отмены).
+  - Сверка FNV-1a хешей 5 доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) в `DomainSyncService` (используйте `ReadCurrentRunSeed()`, а не `ActiveRunSeed`, для `MapAndRoadState`).
 - **Проверенные паттерны кооп-моддинга Unity (Nitrox / RimWorld MP / HKMP):**
   1. **Тонкие Harmony-адаптеры:** патчи переводят «метод игры → сетевое намерение/событие», не смешивая логику сети с UI.
   2. **Никаких оптимистичных локальных списаний валют/очков мастерства на Госте:** мутирует только Хост, затем рассылается авторитетное значение (`RunValues` / `StateSlice`).
-  3. **Синхронизировать *итог*, а не клик по модалке:** если подтверждающее окно «Вы уверены?» не открыто у получателя, закрывать само базовое окно (`CommonUiBhv.HideLoot()`), а не тихо пропускать команду.
-
-### Текущее состояние v1 (Legacy, до перехода на ветку v2)
-- В `main` сейчас ещё присутствует старая логика `SessionRules.FullSyncMode` и `TabSyncCoordinator` (см. [plan.md](plan.md) раздел 8, Шаг 0).
-- **Действуют всегда (и в v1, и в v2):**
-  - В пути (`DRIVING`) локальные окна (`M`, `C`, `I`, `Q`) не зеркалируются; мутации данных синхронизируются (перестановка героев, экипировка).
-  - Бой — строго `2 + 2` по `ActorGuid` (+ `AFK`-делегат).
-  - Святилище Размышлений — мини-игра эксклюзивно у владельца выбранного героя (+ `AFK`-делегат).
+  3. **Синхронизировать *итог*, а не клик по модалке:** если подтверждающее окно «Вы уверены?» не открыто у получателя, закрывать/выполнять базовое действие напрямую (`CommonUiBhv.HideLoot()`, `EmbarkUiBhv.OnEmbark()`), а не тихо пропускать команду.
+- **Вкладка «3. Разработчик» (`F8`):** доступна и Хосту, и Гостю (для ручного `HotReload`); хостовые dev-сценарии/сейвы внутри вкладки скрыты для Гостя.
+- **Непроверенные и рискованные места:** см. [plan.md](plan.md).
 
 ### Критические тонкости `IronCrown.dll` (`v2.04.85095`) — проверенные грабли
 1. **`RandomContainer` (`s_Saved` и `s_Unsaved`):**
@@ -152,12 +151,13 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX-патчи и рекурсия:**
    - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 11` в `main`)
+### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 16`)
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
-  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `TabSwitch*`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `DevCleanReloadNotice`, `DevTriggerEvent`.
+  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `SceneTransition*`, `DomainDigestReport` / `DomainResyncRequest`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `SyncDelayLockState`, `DevCleanReloadNotice`, `DevTriggerEvent`.
   - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
-  - `2` (`ChannelBulkAndPings`) — чанки архивов чекпоинтов профиля и служебные пакеты.
+  - `2` (`ChannelBulkAndPings`) — чанки архивов чекпоинтов профиля и `CombatSkillPreview` (визуал выбранного навыка в бою).
   - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).
+- Все пакеты (кроме `HelloHandshake`) автоматически несут `SessionEpoch` в `CoopNetworkTransport.SendInternal`.
 - При изменении формата пакетов соблюдайте строгую симметрию `Write`/`Read`, поднимайте `ProtocolConstants.ProtocolVersion`, обрабатывайте новый `PacketType` в `Dd2RadminCoopRuntime.OnPacketReceived` и добавляйте тест в `CoreCoopMechanicsTests.cs`.
 
 ---
@@ -167,7 +167,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 - **Свойства C#:** `LangVersion: latest`, `Nullable: disable`, `ImplicitUsings: disable`, `Deterministic: true`.
 - **Язык:**
   - Имена типов, методов, переменных, пространств имён и технические комментарии в коде — на **английском**.
-  - Пользовательский интерфейс (`CoopUiController`, `PartnerCursorOverlay`, `PingOverlayManager`), тосты, описания настроек `PluginSettings`, ключевые логи, `README.md` и `patches.md` — на **русском**.
+  - Пользовательский интерфейс (`CoopUiController`, `PartnerCursorOverlay`), тосты, описания настроек `PluginSettings`, ключевые логи, `README.md` и `patches.md` — на **русском**.
 - **Синхронизация версий:** при релизе новой версии обновляйте номер версии синхронно в:
   1. `src/Dd2RadminCoop.Core/Dd2RadminCoop.Core.csproj` (`<Version>`)
   2. `src/Dd2RadminCoop.Plugin/Dd2RadminCoop.Plugin.csproj` (`<Version>`)
