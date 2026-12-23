@@ -828,6 +828,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                 applied = true;
                                 break;
                             }
+                            if (!applied && confirm
+                                && SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                                && SingletonMonoBehaviour<CommonUiBhv>.Instance != null
+                                && SingletonMonoBehaviour<CommonUiBhv>.Instance.IsLootActive)
+                            {
+                                // Sync outcome over modal click: if the "Leave?" popup wasn't open here, close loot directly.
+                                SingletonMonoBehaviour<CommonUiBhv>.Instance.HideLoot();
+                                applied = true;
+                                CoopDiagLog.Write("LOOT_HIDE_FALLBACK", "Closed loot window directly without modal popup.");
+                            }
                             CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=Loot confirm={confirm} applied={applied}");
                         }
                         else if (pkt.ItemOrSkillId == "InnEmbarkConfirm" || pkt.ItemOrSkillId == "InnEmbarkDecline")
@@ -1779,6 +1789,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 // Debounce long enough (0.55s) for Guest's RoadEventBhv.RunInteractionSequence coroutine to finish
                 // BEFORE Host's authoritative SetValue soft patch lands (prevents double wheel/armor loss!).
                 inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.55f;
+            }
+            else if (runValueType == RunValueType.HERO_UPGRADE_POINTS)
+            {
+                // Immediately flush authoritative mastery points from Host to prevent transient mismatch on Guest.
+                inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.15f;
             }
         }
 
