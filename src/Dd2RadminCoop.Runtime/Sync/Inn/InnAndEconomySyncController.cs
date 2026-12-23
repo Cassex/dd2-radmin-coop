@@ -854,6 +854,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                     break;
                                 }
                             }
+                            if (!applied && confirm)
+                            {
+                                // Sync outcome over modal click: if the Embark confirmation popup wasn't open here, trigger Embark directly.
+                                var embark = UnityEngine.Object.FindObjectOfType<EmbarkUiBhv>();
+                                if (embark != null)
+                                {
+                                    embark.OnEmbark();
+                                    applied = true;
+                                }
+                                else
+                                {
+                                    var innPres = UnityEngine.Object.FindObjectOfType<InnPresentationBhv>();
+                                    if (innPres != null)
+                                    {
+                                        Traverse.Create(innPres).Method("OnEmbark").GetValue();
+                                        applied = true;
+                                    }
+                                }
+                                CoopDiagLog.Write("CONFIRM_DIALOG_FALLBACK", $"type=InnEmbark applied={applied}");
+                            }
                             CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=InnEmbark confirm={confirm} applied={applied}");
                         }
                         else if (pkt.ItemOrSkillId == "GameResultsContinue")

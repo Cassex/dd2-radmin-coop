@@ -1460,7 +1460,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             var combat = CombatBhv.Instance;
             if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return;
             if (combat.GetCurrentActorGuid() != pkt.ActorGuid) return;
-            if (CanLocalPlayerActFor(pkt.ActorGuid)) return;
 
             ActorInstance actor = null;
             var party = SoftJsonResyncService.GetPartyActors();
@@ -1504,8 +1503,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
-            if (!IsAutoSelectSelfTargetSkill(skillId)) return true;
-
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             var combat = CombatBhv.Instance;
             if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return true;
@@ -1514,14 +1511,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (actorGuid == 0 || !IsHeroTeamActor(combat, actorGuid)) return true;
             if (combat.GetCurrentActorGuid() != actorGuid) return true;
 
-            // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
-            if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
-
             if (!inst.CanLocalPlayerActFor(actorGuid))
             {
                 inst.NotifyTurnOwnedByPartner();
                 return false;
             }
+
+            if (!IsAutoSelectSelfTargetSkill(skillId)) return true;
+
+            // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
+            if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
 
             // Auto-self-target skills (such as pass_heal / Recover) set SelectedTargetActorGuid directly
             // inside SetSelectedSkill and NEVER fire EventSkillTargetSelected.Trigger — broadcast here!

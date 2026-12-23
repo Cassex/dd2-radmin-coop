@@ -1831,6 +1831,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         {
                         }
                         try { SaveUtils.SaveCurrentProfile(); } catch { }
+                        RefreshAltarUnlockedItemsUi();
                         CoopDiagLog.Write("ALTAR_ITEM_HEADLESS", $"table={tableId} unlocked={unlockedIds.Count}");
                         _pushToast($"Алтарь Надежды: открыт предмет ({tableId})");
                         return;
@@ -1848,6 +1849,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                             if (!string.IsNullOrEmpty(bought))
                             {
                                 try { SaveUtils.SaveCurrentProfile(); } catch { }
+                                RefreshAltarUnlockedItemsUi();
                                 CoopDiagLog.Write("ALTAR_ITEM_HEADLESS_REPEAT", $"table={tableId} item={bought}");
                                 _pushToast($"Алтарь Надежды: получен предмет ({bought})");
                                 return;
@@ -1861,6 +1863,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             catch (Exception ex)
             {
                 _log.LogWarning($"[CampaignSync] Ошибка фоновой покупки Поля трудов ({tableId}): {ex.Message}");
+            }
+        }
+
+        private static void RefreshAltarUnlockedItemsUi()
+        {
+            try
+            {
+                foreach (var itemScreen in UnityEngine.Object.FindObjectsOfType<AltarItemSubScreenBhv>())
+                {
+                    if (itemScreen == null || !itemScreen.isActiveAndEnabled) continue;
+                    AccessTools.Method(typeof(AltarItemSubScreenBhv), "RefreshProgress", Type.EmptyTypes)?.Invoke(itemScreen, null);
+                }
+                foreach (var collection in UnityEngine.Object.FindObjectsOfType<AltarCollectionSubscreenBhv>())
+                {
+                    if (collection == null || !collection.isActiveAndEnabled) continue;
+                    var filter = Traverse.Create(collection).Field("m_currentFilterBhv").GetValue()
+                        ?? Traverse.Create(collection).Field("m_defaultFilter").GetValue();
+                    if (filter != null)
+                    {
+                        AccessTools.Method(typeof(AltarCollectionSubscreenBhv), "PopulateItems")?.Invoke(collection, new[] { filter });
+                    }
+                }
+                CoopDiagLog.Write("ALTAR_COLLECTION_REFRESH", "Refreshed active Altar item/collection views.");
+            }
+            catch (Exception ex)
+            {
+                Instance?._log.LogWarning($"[CampaignSync] Ошибка обновления списка открытых предметов Алтаря: {ex.Message}");
             }
         }
 
