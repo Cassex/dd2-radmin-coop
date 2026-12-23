@@ -947,6 +947,10 @@ namespace Dd2RadminCoop.Plugin
             if (Net.IsHost && Net.IsPartnerConnected && !IsHostDevTransitionActive
                 && prev == GameModeType.MAIN_MENU && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(next))
             {
+                if (next == GameModeType.COMBAT)
+                {
+                    _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
+                }
                 Checkpoints.RequestHostCheckpointTransfer($"enter-{next}");
             }
         }
