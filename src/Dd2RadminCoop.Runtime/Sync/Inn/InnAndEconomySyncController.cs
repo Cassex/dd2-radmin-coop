@@ -809,6 +809,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                 _pendingEnterNodeInteractUntil = Time.unscaledTime + 8.0f;
                             }
                         }
+                        else if (pkt.ItemOrSkillId == "LootConfirmYes" || pkt.ItemOrSkillId == "LootConfirmNo")
+                        {
+                            bool confirm = pkt.ItemOrSkillId == "LootConfirmYes";
+                            bool applied = false;
+                            foreach (var dlg in UnityEngine.Object.FindObjectsOfType<ConfirmationDialogBhv>())
+                            {
+                                if (dlg == null || !dlg.isActiveAndEnabled) continue;
+                                if (dlg.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRun
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRunMainMenu
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.AbandonRunExitGame
+                                    || dlg.DialogType == CommonUiBhv.ConfirmationDialogType.MainMenuExitGame)
+                                {
+                                    continue;
+                                }
+                                AccessTools.Method(typeof(ConfirmationDialogBhv), confirm ? "OnConfirmPressed" : "OnDeclinePressed")?.Invoke(dlg, null);
+                                applied = true;
+                                break;
+                            }
+                            CoopDiagLog.Write("CONFIRM_DIALOG_APPLY", $"type=Loot confirm={confirm} applied={applied}");
+                        }
                         else if (pkt.ItemOrSkillId == "InnEmbarkConfirm" || pkt.ItemOrSkillId == "InnEmbarkDecline")
                         {
                             bool confirm = pkt.ItemOrSkillId == "InnEmbarkConfirm";
@@ -2181,7 +2202,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }, isEconomyAction: false, isEmbarkAction: true);
             }
 
+            if (IsLootConfirmationDialogOpen(type))
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=Loot({type}) confirm=True isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "LootConfirmYes",
+                    BoolArg = true
+                }, isEconomyAction: false, isEmbarkAction: false);
+            }
+
             return true;
+        }
+
+        private static bool IsLootConfirmationDialogOpen(CommonUiBhv.ConfirmationDialogType type)
+        {
+            if (type == CommonUiBhv.ConfirmationDialogType.InnEmbark
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRun
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRunMainMenu
+                || type == CommonUiBhv.ConfirmationDialogType.AbandonRunExitGame
+                || type == CommonUiBhv.ConfirmationDialogType.MainMenuExitGame)
+            {
+                return false;
+            }
+            return SingletonMonoBehaviour<CommonUiBhv>.HasInstance(false)
+                && SingletonMonoBehaviour<CommonUiBhv>.Instance != null
+                && SingletonMonoBehaviour<CommonUiBhv>.Instance.IsLootActive;
         }
 
         private static bool InnEndRunCollectHopePrefix()
@@ -2497,6 +2544,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 {
                     ActionType = InnEconomyActionType.CloseSubScreen,
                     ItemOrSkillId = "InnEmbarkDecline",
+                    BoolArg = false
+                }, isEconomyAction: false, isEmbarkAction: false);
+            }
+
+            if (IsLootConfirmationDialogOpen(__instance.DialogType))
+            {
+                CoopDiagLog.Write("CONFIRM_DIALOG_OUT", $"type=Loot({__instance.DialogType}) confirm=False isHost={inst._net.IsHost}");
+                return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
+                {
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "LootConfirmNo",
                     BoolArg = false
                 }, isEconomyAction: false, isEmbarkAction: false);
             }
