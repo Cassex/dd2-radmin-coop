@@ -6,6 +6,15 @@
 
 ## Вышедшие версии и изменения
 
+### `v1.3.1` (протокол `v16`, полный аудит безопасности, неткода и стабильности)
+- **Песочница сохранений и защита архивов:** отложенное отключение песочницы Гостя только в `MAIN_MENU` под `SuppressDiskSaves`, сохранение защиты при выходе из игры (`OnApplicationQuit`), атомарная `.staging`-распаковка с лимитами размеров/чанков/DOS-имён и проверкой `IsSandboxActive`.
+- **Граница доверия Хоста и неткод:** случайный ненулевой `SessionEpoch`, строгая проверка `peer == _partnerPeer` и `IsEpochAccepted`, запрет несанкционированных пакетов с `IsRequestToHost == false` и Хост-only пакетов, авторитетные проверки владения героями (Бой, Госпиталь, Школа закалки, Перекрёсток, Лоудауты), списание стоимости смены Пути на Хосте, единые ключи арбитра Алтаря, `SIO_UDP_CONNRESET` и лимиты в `RadminLanDiscovery`.
+- **Бой, Дорога, Трактир, Алтарь и UI:** исправлен софтлок ИИ врагов при `IsDelaySyncLockActive`, сохранение кеша хода Хоста при реконнекте в бою, защита от коллизии ключей волн и реконнект Святилища (`SyncShrineContext`), `Finalizer` для `SpawnActorBarkMethod` и мутаций ростера Перекрёстка, кнопка «Отмена» на оверлее подписи главы, запрет `Embark` во время ожидания загрузки Гостя, блокировка HUD под `DelaySyncLock`, автоповтор при сбое сборки сейва, исключён `UnityEngine.Random` из `ComputeRngHash`.
+- **Hot-Reload и качество кода:** `ConcurrentDictionary` и атомарный `hotreload.stamp`, реентрантные счётчики глубины, очистка текстур и ресурсов (`DisposeResources`), вынос IMGUI-мутаций в `TickUi()`, явный маппинг клавиш в `CoopInput`.
+- **Проверки:** `0` ошибок, `0` предупреждений кода, **20 / 20** тестов ядра пройдено.
+
+---
+
 ### `v1.3.0` (протокол `v16`, архитектура v2: асинхронные вкладки, `SessionEpoch`, `DomainSyncService`, `CombatSkillPreview`)
 - **Асинхронные вкладки и чистка legacy v1 (`−2 072` строки vs `v1.2.13`):**
   - Полностью удалены `WindowTabSyncController`, `TabSyncCoordinator`, `PingOverlayManager`, `SpendApprovalQueue`, мёртвые ветки `FullSyncMode` / кнопки «Готов» и устаревшие DTO (`PingMarker`, `TabSwitch*`, `HostScreenStateSync`, `SpendApproval*`, `VoteOpened`, `VoteStateUpdated`).
