@@ -368,10 +368,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (pkt == null) return;
             if (pkt.ActionType == CombatActionType.AttemptRetreat && _net.IsHost)
             {
-                var rules = _getRules();
-                if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
+                if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.COMBAT)
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("В этом режиме отступление запускает Хост"));
                     return;
                 }
                 if (!_arbiter.TryClaim("combat-retreat", Time.unscaledTime, 2.0)) return;
@@ -379,12 +377,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 _net.SendReliable(PacketType.CombatCommand, new CombatCommandPacket
                 {
                     SequenceId = ++_localSeq,
-                    SenderPeerId = pkt.SenderPeerId,
+                    SenderPeerId = SessionRules.GuestPeerId,
                     ActionType = CombatActionType.AttemptRetreat
                 }.Write);
                 ExecuteLocalRetreat();
                 return;
             }
+
+            if (_net.IsHost)
+            {
+                // Host authority: Guest may only act for heroes owned by Guest (or delegated via Host AFK)
+                if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
+                if (pkt.PerformerGuid == 0 || !IsHeroTeamActor(CombatBhv.Instance, pkt.PerformerGuid)) return;
+                if (!_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.PerformerGuid, _getRules(), partnerConnected: true))
+                {
+                    _log.LogWarning($"[CombatSync] Отклонена команда Гостя для чужого героя {pkt.PerformerGuid} ({pkt.ActionType}).");
+                    return;
+                }
+                // Never trust RNG payload sent from Guest
+                pkt.RngBundleCompressed = Array.Empty<byte>();
+            }
+
             _incomingQueue.Enqueue(pkt);
         }
 
@@ -900,7 +913,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _applyingRemote = true;
             try
             {
-                if (pkt.RngBundleCompressed != null && pkt.RngBundleCompressed.Length > 0)
+                if (_net.IsGuest && pkt.RngBundleCompressed != null && pkt.RngBundleCompressed.Length > 0)
                 {
                     try
                     {
@@ -1526,6 +1539,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return;
             if (combat.GetCurrentActorGuid() != pkt.ActorGuid) return;
 
+            byte remotePeerId = _net.IsHost ? SessionRules.GuestPeerId : SessionRules.HostPeerId;
+            if (!_ownership.CanControlHero(remotePeerId, pkt.ActorGuid, _getRules(), partnerConnected: true))
+            {
+                return;
+            }
+
             ActorInstance actor = null;
             var party = SoftJsonResyncService.GetPartyActors();
             for (int i = 0; i < party.Count; i++)
@@ -1798,6 +1817,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
             {
                 SenderPeerId = inst._net.LocalPeerId,
+                IsRequestToHost = inst._net.IsGuest,
                 ActionType = InnEconomyActionType.CloseSubScreen,
                 ItemOrSkillId = "HeroStoryContinue"
             }.Write);

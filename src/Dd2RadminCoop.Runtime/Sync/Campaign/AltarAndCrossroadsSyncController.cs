@@ -364,10 +364,43 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (pkt == null) return;
 
             // Host first-wins arbitration for Guest requests
-            if (_net.IsHost && pkt.IsRequestToHost)
+            if (_net.IsHost)
             {
-                HandleGuestRequestOnHost(pkt);
-                return;
+                if (pkt.IsRequestToHost)
+                {
+                    HandleGuestRequestOnHost(pkt);
+                    return;
+                }
+
+                // Host strictly rejects un-arbitrated Host-only commits from Guest (e.g., SyncLoadoutsSnapshot).
+                bool allowedPeerToHost = pkt.ActionType == CampaignActionType.BossConfessionSign
+                    || pkt.ActionType == CampaignActionType.AltarSelectBossConfession
+                    || pkt.ActionType == CampaignActionType.AltarToggleOption
+                    || pkt.ActionType == CampaignActionType.CrossroadsToggleSkillEquipped
+                    || pkt.ActionType == CampaignActionType.CrossroadsSyncHeroState
+                    || pkt.ActionType == CampaignActionType.CrossroadsResetHero;
+                if (!allowedPeerToHost)
+                {
+                    _log.LogWarning($"[CampaignSync] Отклонён пакет {pkt.ActionType} от Гостя с IsRequestToHost=false.");
+                    return;
+                }
+
+                if ((pkt.ActionType == CampaignActionType.CrossroadsToggleSkillEquipped
+                        || pkt.ActionType == CampaignActionType.CrossroadsSyncHeroState
+                        || pkt.ActionType == CampaignActionType.CrossroadsResetHero)
+                    && pkt.ActorGuid != 0)
+                {
+                    GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                    EnsureOwnershipLoadedForMode(mode);
+                    bool guestOwnsOrUnassigned = mode == GameModeType.HERO_SELECT
+                        ? !_ownership.Map.ContainsKey(pkt.ActorGuid) || _ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), partnerConnected: true)
+                        : _ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), partnerConnected: true);
+                    if (!guestOwnsOrUnassigned)
+                    {
+                        _log.LogWarning($"[CampaignSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ({pkt.ActionType}).");
+                        return;
+                    }
+                }
             }
 
             _applyingRemote = true;
@@ -504,13 +537,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 case CampaignActionType.AltarSpendCandle:
                 {
-                    if (!_arbiter.TryClaim($"altar-spend:{req.StringArg1}", now, 0.8))
+                    bool isItemTable = !string.IsNullOrEmpty(req.StringArg1)
+                        && req.StringArg1.StartsWith("ITEM_TABLE|", StringComparison.Ordinal);
+                    string normalizedKey;
+                    if (isItemTable)
+                    {
+                        string tId = req.StringArg1.Substring("ITEM_TABLE|".Length).Split('|')[0];
+                        normalizedKey = $"altar-item:{tId}";
+                    }
+                    else
+                    {
+                        string trackId = (req.StringArg1 ?? string.Empty).Split('|')[0];
+                        normalizedKey = $"altar-spend:{trackId}";
+                    }
+                    if (!_arbiter.TryClaim(normalizedKey, now, 0.8))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта веха Алтаря уже обработана"));
                         return;
                     }
 
-                    if (!string.IsNullOrEmpty(req.StringArg1) && req.StringArg1.StartsWith("ITEM_TABLE|", StringComparison.Ordinal))
+                    if (isItemTable)
                     {
                         string tableId = req.StringArg1.Substring("ITEM_TABLE|".Length);
                         string preRngB64 = CapturePreRngBase64();
@@ -676,6 +722,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 case CampaignActionType.CrossroadsSelectPath:
                 {
                     if (req.ActorGuid == 0 || string.IsNullOrEmpty(req.StringArg1)) return;
+                    EnsureOwnershipLoadedForMode(ProfileCheckpointCoordinator.GetCurrentGameMode());
+                    if (_ownership.Map.ContainsKey(req.ActorGuid)
+                        && !_ownership.CanControlHero(SessionRules.GuestPeerId, req.ActorGuid, _getRules(), _net.IsPartnerConnected))
+                    {
+                        _log.LogWarning($"[AltarCrossroads] Отклонена попытка Гостя сменить путь чужого героя (guid={req.ActorGuid}).");
+                        return;
+                    }
                     if (!_arbiter.TryClaim($"cr-path:{req.ActorGuid}", now, 0.25)) return;
 
                     _applyingRemote = true;
@@ -2631,6 +2684,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             uint guid = __instance.GetSpawnedActorGuid();
             if (guid != 0)
             {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+                if (!inst.CanCustomizeHeroInMode(mode, guid))
+                {
+                    return;
+                }
                 // HeroSelectBhv.RollNewActorName does not fire EventHeroNameChanged; trigger it so InnSync broadcasts the new name!
                 EventHeroNameChanged.Trigger(guid);
             }
@@ -2641,6 +2700,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || resetActorGuid == 0) return;
             if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
+            inst.EnsureOwnershipLoadedForMode(GameModeType.HERO_SELECT);
+            if (!inst.CanCustomizeHeroInMode(GameModeType.HERO_SELECT, resetActorGuid))
+            {
+                return;
+            }
 
             CoopDiagLog.Write("CROSSROADS_RESET_OUT", $"actor={resetActorGuid}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -2836,6 +2900,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private void ApplyRemoteLoadoutsSnapshot(string b64)
         {
+            if (_net.IsHost || !SaveSandboxPatch.IsSandboxActive) return;
             if (string.IsNullOrEmpty(b64)) return;
             if (!SingletonMonoBehaviour<PlayerLoadoutMgr>.HasInstance(false)) return;
             var mgr = SingletonMonoBehaviour<PlayerLoadoutMgr>.Instance;
@@ -2887,6 +2952,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        private static string SanitizeLoadoutName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            var sb = new System.Text.StringBuilder(Math.Min(raw.Length, 40));
+            foreach (char c in raw.Trim())
+            {
+                if (c < 32 || c == '<' || c == '>' || c == '|') continue;
+                sb.Append(c);
+                if (sb.Length >= 40) break;
+            }
+            return sb.ToString().Trim();
+        }
+
         private void HandleLoadoutMutationRequestOnHost(CampaignCommandPacket req)
         {
             if (req == null || string.IsNullOrEmpty(req.StringArg1)) return;
@@ -2934,9 +3012,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
                     {
                         PartyLoadout lo = mgr.GetPartyLoadout(loGuid);
-                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        string cleanName = SanitizeLoadoutName(parts[2]);
+                        if (lo != null && !string.IsNullOrWhiteSpace(cleanName))
                         {
-                            lo.SetName(parts[2].Trim());
+                            lo.SetName(cleanName);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
                         }
@@ -2964,6 +3043,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 {
                     if (uint.TryParse(cmd.Substring("ADD_ACTOR|".Length), out uint actorGuid))
                     {
+                        EnsureOwnershipLoadedForMode(ProfileCheckpointCoordinator.GetCurrentGameMode());
+                        if (_ownership.Map.ContainsKey(actorGuid)
+                            && !_ownership.CanControlHero(SessionRules.GuestPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
+                        {
+                            _log.LogWarning($"[LoadoutSync] Отклонена попытка Гостя сохранить лоудаут чужого героя (guid={actorGuid}).");
+                            return;
+                        }
                         ActorInstance actor = FindActorInstance(actorGuid);
                         if (actor == null) return;
                         int maxSkills = RulesManager.GetRules<HeroRules>()?.m_MaxNumSkillLoadouts ?? 20;
@@ -2995,9 +3081,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
                     {
                         ActorLoadout lo = mgr.GetActorLoadout(loGuid);
-                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        string cleanName = SanitizeLoadoutName(parts[2]);
+                        if (lo != null && !string.IsNullOrWhiteSpace(cleanName))
                         {
-                            lo.SetName(parts[2].Trim());
+                            lo.SetName(cleanName);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
                         }
@@ -3258,7 +3345,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (actorGuid != 0 && !inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                return true;
+                inst._pushToast($"Навыки этого героя меняет его владелец!");
+                return false;
             }
 
             CoopDiagLog.Write("SKILL_EQUIP_OUT", $"mode={mode} actor={actorGuid} skill={skillId} equipped={isEquipped}");

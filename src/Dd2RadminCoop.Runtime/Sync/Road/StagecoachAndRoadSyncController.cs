@@ -352,15 +352,36 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
         }
 
+        private float _lastGuestDriverTransferAt = -10f;
+
         public void OnDriverTransferRequestedByGuest()
         {
             if (!_net.IsHost) return;
+            if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.DRIVING) return;
+            if (Time.unscaledTime - _lastGuestDriverTransferAt < 1.0f) return;
+            _lastGuestDriverTransferAt = Time.unscaledTime;
             RequestToggleDriver();
         }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         public void OnCoachTransformReceived(CoachTransformPacket pkt)
         {
             if (IsLocalPlayerDriver) return;
+            if (!IsFinite(pkt.PosX) || !IsFinite(pkt.PosY) || !IsFinite(pkt.PosZ)
+                || !IsFinite(pkt.RotX) || !IsFinite(pkt.RotY) || !IsFinite(pkt.RotZ) || !IsFinite(pkt.RotW)
+                || !IsFinite(pkt.VelX) || !IsFinite(pkt.VelY))
+            {
+                return;
+            }
+            float qMagSq = pkt.RotX * pkt.RotX + pkt.RotY * pkt.RotY + pkt.RotZ * pkt.RotZ + pkt.RotW * pkt.RotW;
+            if (qMagSq < 1e-6f) return;
+            float invMag = 1f / Mathf.Sqrt(qMagSq);
+            pkt.RotX *= invMag;
+            pkt.RotY *= invMag;
+            pkt.RotZ *= invMag;
+            pkt.RotW *= invMag;
+
             if (pkt.Sequence <= _lastAppliedCoachSeq && _lastAppliedCoachSeq - pkt.Sequence < 100000) return;
             _lastAppliedCoachSeq = pkt.Sequence;
             _targetCoachState = pkt;
@@ -500,6 +521,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             bool isEmptyIdNamed = roadEventId.StartsWith(EmptyIdRoadEventPrefix, StringComparison.Ordinal);
             string emptyIdTargetName = isEmptyIdNamed ? roadEventId.Substring(EmptyIdRoadEventPrefix.Length) : null;
 
+            if (_net.IsHost && isIntersection) return;
             if (!isIntersection && IsLocalPlayerDriver) return;
 
             try
@@ -892,17 +914,32 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             if (pkt == null || pkt.OrderedActorGuids == null || pkt.OrderedActorGuids.Length == 0) return;
 
-            if (_net.IsHost && pkt.IsRequestToHost)
+            if (_net.IsHost)
             {
+                // Host strictly requires IsRequestToHost, non-combat mode, and an exact permutation of active party GUIDs!
+                if (!pkt.IsRequestToHost) return;
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                if (mode == GameModeType.COMBAT || mode == GameModeType.MAIN_MENU)
+                {
+                    BroadcastCurrentPartyOrder();
+                    return;
+                }
+                if (!IsExactActivePartyPermutation(pkt.OrderedActorGuids))
+                {
+                    _log.LogWarning("[RoadSync] Отклонён некорректный порядок героев от Гостя.");
+                    BroadcastCurrentPartyOrder();
+                    return;
+                }
                 if (!_arbiter.TryClaim("party-order", Time.unscaledTime, 0.35))
                 {
+                    BroadcastCurrentPartyOrder();
                     return;
                 }
 
                 ApplyPartyOrderLocally(pkt.OrderedActorGuids);
                 _net.SendReliable(PacketType.PartyOrderSync, new PartyOrderPacket
                 {
-                    SenderPeerId = pkt.SenderPeerId,
+                    SenderPeerId = SessionRules.GuestPeerId,
                     IsRequestToHost = false,
                     OrderedActorGuids = pkt.OrderedActorGuids
                 }.Write);
@@ -916,6 +953,30 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 _pushToast($"{_net.PartnerName} изменил порядок героев в отряде");
             }
+        }
+
+        private static bool IsExactActivePartyPermutation(uint[] candidate)
+        {
+            var party = SoftJsonResyncService.GetPartyActors();
+            if (party == null || candidate == null || party.Count == 0 || candidate.Length != party.Count)
+            {
+                return false;
+            }
+            var expected = new HashSet<uint>();
+            for (int i = 0; i < party.Count; i++)
+            {
+                if (party[i] != null && party[i].ActorGuid != 0) expected.Add(party[i].ActorGuid);
+            }
+            if (expected.Count != candidate.Length) return false;
+            var seen = new HashSet<uint>();
+            for (int i = 0; i < candidate.Length; i++)
+            {
+                if (candidate[i] == 0 || !expected.Contains(candidate[i]) || !seen.Add(candidate[i]))
+                {
+                    return false;
+                }
+            }
+            return seen.Count == expected.Count;
         }
 
         private void ApplyPartyOrderLocally(uint[] orderedGuids)

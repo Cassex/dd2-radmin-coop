@@ -1583,6 +1583,7 @@ namespace Dd2RadminCoop.Plugin
 
                 case PacketType.VoteResolved:
                 {
+                    if (Net.IsHost) break;
                     var res = VoteResolution.Read(reader);
                     if (res != null && res.Category == VoteCategory.RoadFork)
                     {

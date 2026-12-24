@@ -523,10 +523,50 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             if (pkt == null) return;
 
-            if (_net.IsHost && pkt.IsRequestToHost)
+            if (_net.IsHost)
             {
-                HandleGuestRequestOnHost(pkt);
-                return;
+                if (pkt.IsRequestToHost)
+                {
+                    HandleGuestRequestOnHost(pkt);
+                    return;
+                }
+
+                string sub = pkt.ItemOrSkillId ?? string.Empty;
+                bool isAllowedPeerSignal = pkt.ActionType == InnEconomyActionType.CloseSubScreen
+                    && (sub == "CollectHopePropose"
+                        || sub == "CollectHopeApprove"
+                        || sub == "CollectHopeDecline"
+                        || sub == "CollectHopeCancel"
+                        || sub == "HeroStoryContinue"
+                        || sub.StartsWith("RenameHero|", StringComparison.Ordinal)
+                        || sub.StartsWith("RenameCoach|", StringComparison.Ordinal)
+                        || sub.StartsWith("SyncCosmetics|", StringComparison.Ordinal));
+                if (!isAllowedPeerSignal)
+                {
+                    _log.LogWarning($"[InnSync] Отклонён пакет {pkt.ActionType} ('{sub}') от Гостя с IsRequestToHost=false.");
+                    return;
+                }
+
+                if ((sub.StartsWith("RenameHero|", StringComparison.Ordinal) || sub.StartsWith("SyncCosmetics|", StringComparison.Ordinal))
+                    && pkt.ActorGuid != 0)
+                {
+                    EnsureOwnershipLoaded();
+                    if (!_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), _net.IsPartnerConnected))
+                    {
+                        _log.LogWarning($"[InnSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ('{sub}').");
+                        return;
+                    }
+                }
+                if (sub == "HeroStoryContinue" && _combatAndShrine.ActiveShrineOwnerPeerId.HasValue)
+                {
+                    byte owner = _combatAndShrine.ActiveShrineOwnerPeerId.Value;
+                    var rules = _getRules();
+                    if (owner != SessionRules.GuestPeerId && !(owner == SessionRules.HostPeerId && rules.HostAfkDelegated))
+                    {
+                        _log.LogWarning("[InnSync] Отклонён HeroStoryContinue от не-владельца Святилища.");
+                        return;
+                    }
+                }
             }
 
             ExecuteCommandLocally(pkt);
@@ -536,8 +576,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             if (pkt == null) return;
 
-            if (_net.IsHost && pkt.IsRequestToHost)
+            if (_net.IsHost)
             {
+                if (!pkt.IsRequestToHost)
+                {
+                    _log.LogWarning("[InnSync] Отклонён пакет Госпиталя от Гостя с IsRequestToHost=false.");
+                    return;
+                }
+
+                EnsureOwnershipLoaded();
+                if (pkt.ActorGuid != 0 && !_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), _net.IsPartnerConnected))
+                {
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Лечить/менять черты этого героя может только его владелец!"));
+                    return;
+                }
+
                 string key = $"hospital:{pkt.Kind}:{pkt.ActorGuid}:{pkt.QuirkId}";
                 if (!_arbiter.TryClaim(key, Time.unscaledTime, 0.8))
                 {
@@ -548,7 +601,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 ExecuteHospitalServiceLocally(pkt);
                 _net.SendReliable(PacketType.HospitalServiceCommand, new HospitalServicePacket
                 {
-                    SenderPeerId = pkt.SenderPeerId,
+                    SenderPeerId = SessionRules.GuestPeerId,
                     IsRequestToHost = false,
                     Kind = pkt.Kind,
                     ActorGuid = pkt.ActorGuid,
@@ -594,6 +647,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
+            if (req.ActionType == InnEconomyActionType.UpgradeHeroSkill
+                || req.ActionType == InnEconomyActionType.UnlockHeroSkill
+                || (req.ActionType == InnEconomyActionType.CloseSubScreen && subKey.StartsWith("TrainerPurchasePath|", StringComparison.Ordinal))
+                || (req.ActionType == InnEconomyActionType.CloseSubScreen && subKey == "TrainerResetSkills"))
+            {
+                EnsureOwnershipLoaded();
+                if (req.ActorGuid != 0 && !_ownership.CanControlHero(SessionRules.GuestPeerId, req.ActorGuid, _getRules(), _net.IsPartnerConnected))
+                {
+                    _log.LogWarning($"[InnSync] Отклонён запрос Гостя на управление чужим героем ({req.ActionType}/{subKey}, actor={req.ActorGuid}).");
+                    return;
+                }
+            }
+
             string claimKey = BuildClaimKey(req);
             double ttl = isEmbarkAction ? 2.0 : 0.75;
             if (!_arbiter.TryClaim(claimKey, now, ttl))
@@ -631,9 +697,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     return;
                 }
             }
-            else
+            else if (!ExecuteCommandLocally(req))
             {
-                ExecuteCommandLocally(req);
+                _log.LogInfo($"[InnSync] Команда Гостя {req.ActionType} ({subKey}) не выполнилась на Хосте — commit не рассылается.");
+                return;
             }
 
             var commit = new InnEconomyCommandPacket
@@ -698,12 +765,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
         }
 
-        private void ExecuteCommandLocally(InnEconomyCommandPacket pkt)
+        private bool ExecuteCommandLocally(InnEconomyCommandPacket pkt)
         {
             _applyingRemote = true;
             try
             {
                 bool fromPartner = pkt.SenderPeerId != _net.LocalPeerId;
+                bool succeeded = true;
                 switch (pkt.ActionType)
                 {
                     case InnEconomyActionType.BuyStoreItem:
@@ -716,9 +784,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         }
                         else
                         {
-                            ApplyRemoteStoreBuyHeadless(pkt.SlotIndex, pkt.ItemOrSkillId);
+                            succeeded = ApplyRemoteStoreBuyHeadless(pkt.SlotIndex, pkt.ItemOrSkillId);
                         }
-                        if (fromPartner) _pushToast($"{_net.PartnerName} купил предмет в Лавке ({pkt.ItemOrSkillId})");
+                        if (fromPartner && succeeded) _pushToast($"{_net.PartnerName} купил предмет в Лавке ({pkt.ItemOrSkillId})");
                         break;
                     }
 
@@ -730,13 +798,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                     case InnEconomyActionType.UpgradeHeroSkill:
                     {
-                        ApplyRemoteTrainerSkillUpgrade(pkt.ActorGuid, pkt.ItemOrSkillId, fromPartner);
+                        succeeded = ApplyRemoteTrainerSkillUpgrade(pkt.ActorGuid, pkt.ItemOrSkillId, fromPartner);
                         break;
                     }
 
                     case InnEconomyActionType.UnlockHeroSkill:
                     {
-                        ApplyRemoteTrainerSkillUpgrade(pkt.ActorGuid, pkt.ItemOrSkillId, fromPartner);
+                        succeeded = ApplyRemoteTrainerSkillUpgrade(pkt.ActorGuid, pkt.ItemOrSkillId, fromPartner);
                         break;
                     }
 
@@ -941,7 +1009,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         }
                         else if (pkt.ItemOrSkillId == "RepairStageCoachWheel" || pkt.ItemOrSkillId == "RepairStageCoachArmor")
                         {
-                            ApplyRemoteStageCoachRepair(pkt.ItemOrSkillId == "RepairStageCoachWheel", fromPartner);
+                            succeeded = ApplyRemoteStageCoachRepair(pkt.ItemOrSkillId == "RepairStageCoachWheel", fromPartner);
                         }
                         else if (pkt.ItemOrSkillId == "TrainerResetSkills")
                         {
@@ -954,7 +1022,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         else if (!string.IsNullOrEmpty(pkt.ItemOrSkillId) && pkt.ItemOrSkillId.StartsWith("TrainerPurchasePath|", StringComparison.Ordinal))
                         {
                             string pathId = pkt.ItemOrSkillId.Substring("TrainerPurchasePath|".Length);
-                            ApplyRemoteTrainerPurchasePath(pkt.ActorGuid, pathId, fromPartner);
+                            succeeded = ApplyRemoteTrainerPurchasePath(pkt.ActorGuid, pathId, fromPartner);
                         }
                         else if (!string.IsNullOrEmpty(pkt.ItemOrSkillId) && pkt.ItemOrSkillId.StartsWith("RenameHero|", StringComparison.Ordinal))
                         {
@@ -973,10 +1041,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         break;
                     }
                 }
+                return succeeded;
             }
             catch (Exception ex)
             {
                 _log.LogWarning($"[InnSync] Ошибка применения команды {pkt.ActionType}: {ex}");
+                return false;
             }
             finally
             {
@@ -1057,6 +1127,28 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 var gt = Singleton<GameTypeMgr>.Instance;
                 var inv = gt?.PlayerInventory;
                 var goldDef = RulesManager.GetRules<InventoryRules>()?.GOLD;
+
+                // On Host, NEVER trust client-supplied goldCost/healAmount — resolve from open HospitalScreenBhv if present,
+                // otherwise fail closed if cost is zero/unknown when the service requires payment.
+                if (_net.IsHost)
+                {
+                    var liveHosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>()
+                        ?? Resources.FindObjectsOfTypeAll<HospitalScreenBhv>().FirstOrDefault(h => h != null && h.gameObject.scene.IsValid());
+                    if (liveHosp != null)
+                    {
+                        goldCost = ReadHospitalServiceGoldCost(liveHosp, pkt.Kind);
+                        if (pkt.Kind == HospitalServiceKind.MinorHeal)
+                        {
+                            try
+                            {
+                                float pct = Traverse.Create(liveHosp).Field("m_minorHealPercent").GetValue<float>();
+                                healAmount = Traverse.Create(liveHosp).Method("CalculateHealAmount", pct).GetValue<int>();
+                            }
+                            catch { }
+                        }
+                    }
+                    if (goldCost < 0) return;
+                }
 
                 if (goldCost > 0 && inv != null && goldDef != null)
                 {
@@ -1198,14 +1290,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
         }
 
-        private void ApplyRemoteStoreBuyHeadless(int slotIndex, string itemId)
+        private bool ApplyRemoteStoreBuyHeadless(int slotIndex, string itemId)
         {
             try
             {
                 var gt = Singleton<GameTypeMgr>.Instance;
                 var playerInv = gt?.PlayerInventory;
                 var storeInv = Singleton<InnBhv>.Instance?.GetInnInstance()?.StoreInventory;
-                if (playerInv == null || storeInv == null) return;
+                if (playerInv == null || storeInv == null) return false;
 
                 int resolvedSlot = slotIndex;
                 IReadOnlyItemInstance item = null;
@@ -1224,7 +1316,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     }
                 }
 
-                if (item == null || item.GetQty() <= 0) return;
+                if (item == null || item.GetQty() <= 0) return false;
                 var costDef = item.BuyCostDefinition;
                 float mult = 1f;
                 try
@@ -1241,26 +1333,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (costDef != null && !CostCalculation.AttemptSpendCost(costDef, mult, SourceType.STORE))
                 {
-                    return;
+                    return false;
                 }
 
                 ItemInstance taken = storeInv.TakeItemQty(resolvedSlot, 1);
-                if (taken != null)
+                if (taken == null) return false;
+                ItemDefinition def = taken.GetItemDefinition();
+                if (def != null)
                 {
-                    ItemDefinition def = taken.GetItemDefinition();
-                    if (def != null)
-                    {
-                        playerInv.AddItemsWithOverflow(def, 1, false);
-                        try { EventInventoryItemPurchased.Trigger(def, false); } catch { }
-                    }
+                    playerInv.AddItemsWithOverflow(def, 1, false);
+                    try { EventInventoryItemPurchased.Trigger(def, false); } catch { }
                 }
 
                 try { EventUpdatePlayerCurrency.Trigger(); } catch { }
                 CoopDiagLog.Write("STORE_BUY_HEADLESS", $"slot={resolvedSlot} item={itemId}");
+                return true;
             }
             catch (Exception ex)
             {
                 _log.LogWarning($"[InnSync] Ошибка фоновой покупки в Лавке ({itemId}): {ex.Message}");
+                return false;
             }
         }
 
@@ -1552,6 +1644,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 quirk = Traverse.Create(hosp).Field("m_ActiveDiseaseQuirk").GetValue();
             }
             uint actorGuid = actor != null ? actor.ActorGuid : 0u;
+            EnsureOwnershipLoaded();
+            if (actorGuid != 0 && !_ownership.CanControlHero(_net.LocalPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
+            {
+                _pushToast("Лечить/менять черты этого героя может только его владелец!");
+                return false;
+            }
             string quirkId = ExtractQuirkId(quirk);
 
             int goldCost = ReadHospitalServiceGoldCost(hosp, kind);
@@ -1868,6 +1966,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             ActorInstance actor = FindActorByGuid(actorGuid);
             if (actor == null) return;
+            inst.EnsureOwnershipLoaded();
+            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            {
+                return;
+            }
             string name = actor.ActorName;
             if (string.IsNullOrEmpty(name)) return;
 
@@ -1907,6 +2010,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             ActorInstance actor = FindActorByGuid(actorGuid);
             if (actor == null) return;
+            inst.EnsureOwnershipLoaded();
+            if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
+            {
+                return;
+            }
 
             string paletteId = actor.ActorPaletteId ?? string.Empty;
             string kitId = actor.ActorWeaponKitId ?? string.Empty;
@@ -3582,9 +3690,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             return SoftJsonResyncService.GetPartyActors().FirstOrDefault(a => a != null && a.ActorGuid == actorGuid);
         }
 
-        private void ApplyRemoteTrainerSkillUpgrade(uint actorGuid, string skillId, bool fromPartner)
+        private bool ApplyRemoteTrainerSkillUpgrade(uint actorGuid, string skillId, bool fromPartner)
         {
-            if (actorGuid == 0 || string.IsNullOrEmpty(skillId)) return;
+            if (actorGuid == 0 || string.IsNullOrEmpty(skillId)) return false;
 
             ActorInstance actor = FindActorByGuid(actorGuid);
             var screen = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
@@ -3648,6 +3756,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 _pushToast($"{_net.PartnerName} улучшил навык: {skillId}");
             }
+            return applied;
         }
 
         private void ApplyRemoteTrainerCommit()
@@ -3697,9 +3806,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
         }
 
-        private void ApplyRemoteTrainerPurchasePath(uint actorGuid, string pathId, bool fromPartner)
+        private bool ApplyRemoteTrainerPurchasePath(uint actorGuid, string pathId, bool fromPartner)
         {
-            if (string.IsNullOrEmpty(pathId)) return;
+            if (string.IsNullOrEmpty(pathId)) return false;
 
             var screen = UnityEngine.Object.FindObjectOfType<InnUpgradeSkillsBhv>();
             bool applied = false;
@@ -3730,6 +3839,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     && SingletonMonoBehaviour<Library<string, ActorDataPath>>.Instance.TryGetLibraryElement(pathId, out ActorDataPath pathDef)
                     && pathDef != null)
                 {
+                    if (_net.IsHost)
+                    {
+                        var innDef = Singleton<InnBhv>.Instance?.GetInnInstance()?.GetInnDefinition();
+                        var costDef = innDef?.ActorDataPathChangeCost;
+                        var rdm = Singleton<GameTypeMgr>.Instance?.RunDataManager;
+                        if (costDef != null && rdm != null)
+                        {
+                            float mult = rdm.GetStatValue(RunStatType.STORE_COST_BUY_MULTIPLIER, InnFeatureType.ACTOR_PATH_CHANGE.GetName());
+                            if (!CostCalculation.AttemptSpendCost(costDef, mult, SourceType.INN))
+                            {
+                                _log.LogInfo($"[InnSync] Недостаточно средств для смены пути '{pathId}' (actor={actorGuid}).");
+                                return false;
+                            }
+                        }
+                    }
                     actor.SetActorPath(pathDef, true);
                     actor.RefreshStats();
                     applied = true;
@@ -3758,9 +3882,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 _pushToast($"{_net.PartnerName} сменил Путь героя ({pathId})");
             }
+            return applied;
         }
 
-        private void ApplyRemoteStageCoachRepair(bool isWheel, bool fromPartner)
+        private bool ApplyRemoteStageCoachRepair(bool isWheel, bool fromPartner)
         {
             RunValueType targetType = isWheel ? RunValueType.STAGE_COACH_WHEELS : RunValueType.STAGE_COACH_ARMOR;
             bool clicked = false;
@@ -3797,6 +3922,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     ? $"{_net.PartnerName} починил колесо дилижанса"
                     : $"{_net.PartnerName} починил броню дилижанса");
             }
+            return clicked;
         }
 
         private void ApplyRemoteEmbarkRelationshipButton(int buttonIndex)

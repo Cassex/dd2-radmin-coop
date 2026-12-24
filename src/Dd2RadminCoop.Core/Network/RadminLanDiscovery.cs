@@ -25,11 +25,19 @@ namespace Dd2RadminCoop.Core.Network
     {
         private const string BeaconPrefix = "DD2RADMIN_ROOM|";
         private const string ProbeMessage = "DD2RADMIN_PROBE";
+        private const int MaxDatagramsPerPoll = 32;
+        private const int MaxDatagramBytes = 512;
+        private const int MaxRoomsTotal = 64;
+        private const int MaxRoomsPerIp = 2;
+        private const int MaxFieldLen = 48;
 
         private readonly int _discoveryPort;
         private UdpClient _udp;
         private readonly ConcurrentDictionary<string, DiscoveredLanRoom> _rooms =
             new ConcurrentDictionary<string, DiscoveredLanRoom>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, DateTime> _lastProbeReplyByIp =
+            new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        private DateTime _nextGlobalProbeReplyUtc = DateTime.MinValue;
 
         private List<IPEndPoint> _cachedBroadcastTargets;
         private DateTime _broadcastTargetsExpiresUtc = DateTime.MinValue;
@@ -119,6 +127,14 @@ namespace Dd2RadminCoop.Core.Network
                 var sock = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                 sock.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 sock.EnableBroadcast = true;
+                try
+                {
+                    // Prevent Windows ICMP Port Unreachable (WSAECONNRESET 10054) from aborting Poll()
+                    sock.IOControl((IOControlCode)(-1744830452), new byte[] { 0 }, null);
+                }
+                catch
+                {
+                }
                 sock.Bind(new IPEndPoint(IPAddress.Any, _discoveryPort));
                 _udp = new UdpClient { Client = sock, EnableBroadcast = true };
             }
@@ -188,17 +204,20 @@ namespace Dd2RadminCoop.Core.Network
         public void Poll(bool isHosting, string hostName, int hostGamePort, string gameVersion, string stageLabel)
         {
             if (_udp == null) return;
-            try
+            int processed = 0;
+            while (_udp.Available > 0 && processed < MaxDatagramsPerPoll)
             {
-                while (_udp.Available > 0)
+                processed++;
+                try
                 {
                     IPEndPoint remote = new IPEndPoint(IPAddress.Any, 0);
                     byte[] bytes = _udp.Receive(ref remote);
+                    if (bytes == null || bytes.Length == 0 || bytes.Length > MaxDatagramBytes) continue;
                     string msg = Encoding.UTF8.GetString(bytes);
 
                     if (msg == ProbeMessage)
                     {
-                        if (isHosting)
+                        if (isHosting && CanSendProbeReply(remote.Address))
                         {
                             string safeName = SanitizePipe(hostName, "Хост");
                             string safeVer = SanitizePipe(gameVersion, "2.04.85095");
@@ -215,9 +234,9 @@ namespace Dd2RadminCoop.Core.Network
                         }
                     }
                 }
-            }
-            catch
-            {
+                catch
+                {
+                }
             }
 
             // Expire rooms silent for > 8 seconds (throttled to 1 Hz, zero alloc when empty)
@@ -257,14 +276,33 @@ namespace Dd2RadminCoop.Core.Network
 
             room = new DiscoveredLanRoom
             {
-                HostName = parts[0],
+                HostName = SanitizePipe(parts[0], "Хост"),
                 HostAddress = senderIp.ToString(),
                 GamePort = port,
-                GameVersion = parts[2],
-                StageLabel = parts[3],
+                GameVersion = SanitizePipe(parts[2], string.Empty),
+                StageLabel = SanitizePipe(parts[3], string.Empty),
                 IsRadminSubnet = IsRadminIpv4(senderIp),
                 LastSeenUtc = DateTime.UtcNow
             };
+            return true;
+        }
+
+        private bool CanSendProbeReply(IPAddress remoteIp)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now < _nextGlobalProbeReplyUtc) return false;
+
+            string ipStr = remoteIp?.ToString() ?? string.Empty;
+            if (_lastProbeReplyByIp.TryGetValue(ipStr, out DateTime nextAllowed) && now < nextAllowed)
+            {
+                return false;
+            }
+            if (_lastProbeReplyByIp.Count > 128)
+            {
+                _lastProbeReplyByIp.Clear();
+            }
+            _lastProbeReplyByIp[ipStr] = now.AddSeconds(1);
+            _nextGlobalProbeReplyUtc = now.AddMilliseconds(100);
             return true;
         }
 
@@ -273,6 +311,19 @@ namespace Dd2RadminCoop.Core.Network
             if (TryParseBeaconPayload(body, senderAddress, out var room))
             {
                 string key = $"{room.HostAddress}:{room.GamePort}";
+                if (!_rooms.ContainsKey(key))
+                {
+                    if (_rooms.Count >= MaxRoomsTotal) return;
+                    int sameIpCount = 0;
+                    foreach (var existing in _rooms.Values)
+                    {
+                        if (string.Equals(existing.HostAddress, room.HostAddress, StringComparison.Ordinal))
+                        {
+                            sameIpCount++;
+                            if (sameIpCount >= MaxRoomsPerIp) return;
+                        }
+                    }
+                }
                 _rooms[key] = room;
             }
         }
@@ -280,7 +331,15 @@ namespace Dd2RadminCoop.Core.Network
         private static string SanitizePipe(string s, string fallback)
         {
             if (string.IsNullOrWhiteSpace(s)) return fallback;
-            return s.Replace('|', '/').Trim();
+            var sb = new StringBuilder(Math.Min(s.Length, MaxFieldLen));
+            for (int i = 0; i < s.Length && sb.Length < MaxFieldLen; i++)
+            {
+                char c = s[i];
+                if (c < 0x20 || c == '<' || c == '>') continue;
+                sb.Append(c == '|' ? '/' : c);
+            }
+            string clean = sb.ToString().Trim();
+            return string.IsNullOrEmpty(clean) ? fallback : clean;
         }
 
         public void Dispose()

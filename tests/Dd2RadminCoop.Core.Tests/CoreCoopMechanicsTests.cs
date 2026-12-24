@@ -484,7 +484,7 @@ namespace Dd2RadminCoop.Core.Tests
                 }
             };
 
-            // 1) Initial connection: epoch = 1
+            // 1) Initial connection: non-zero random epoch
             Assert.True(guest1.ConnectToHost("127.0.0.1", port));
             var sw = DateTime.UtcNow;
             while ((!host.IsPartnerConnected || !guest1.IsPartnerConnected || guest1.SessionEpoch == 0) && (DateTime.UtcNow - sw).TotalSeconds < 5)
@@ -496,15 +496,16 @@ namespace Dd2RadminCoop.Core.Tests
 
             Assert.True(host.IsPartnerConnected);
             Assert.True(guest1.IsPartnerConnected);
-            Assert.Equal(1u, host.SessionEpoch);
-            Assert.Equal(1u, guest1.SessionEpoch);
-            Assert.True(host.IsEpochAccepted(1u));
-            Assert.False(host.IsEpochAccepted(99u));
+            uint epoch1 = host.SessionEpoch;
+            Assert.NotEqual(0u, epoch1);
+            Assert.Equal(epoch1, guest1.SessionEpoch);
+            Assert.True(host.IsEpochAccepted(epoch1));
+            Assert.False(host.IsEpochAccepted(epoch1 ^ 0x5555u));
 
-            // 2) Fast reconnect from same player/IP BEFORE old peer times out -> replaces stale peer, epoch = 2
+            // 2) Fast reconnect from same player/IP BEFORE old peer times out -> replaces stale peer, new distinct epoch
             Assert.True(guest2.ConnectToHost("127.0.0.1", port));
             sw = DateTime.UtcNow;
-            while ((hostConnectedCount < 2 || !guest2.IsPartnerConnected || guest2.SessionEpoch != 2u) && (DateTime.UtcNow - sw).TotalSeconds < 5)
+            while ((hostConnectedCount < 2 || !guest2.IsPartnerConnected || guest2.SessionEpoch == 0 || guest2.SessionEpoch == epoch1) && (DateTime.UtcNow - sw).TotalSeconds < 5)
             {
                 host.Poll();
                 guest1.Poll();
@@ -514,10 +515,12 @@ namespace Dd2RadminCoop.Core.Tests
 
             Assert.True(host.IsPartnerConnected);
             Assert.True(guest2.IsPartnerConnected);
-            Assert.Equal(2u, host.SessionEpoch);
-            Assert.Equal(2u, guest2.SessionEpoch);
-            Assert.False(host.IsEpochAccepted(1u));
-            Assert.True(host.IsEpochAccepted(2u));
+            uint epoch2 = host.SessionEpoch;
+            Assert.NotEqual(0u, epoch2);
+            Assert.NotEqual(epoch1, epoch2);
+            Assert.Equal(epoch2, guest2.SessionEpoch);
+            Assert.False(host.IsEpochAccepted(epoch1));
+            Assert.True(host.IsEpochAccepted(epoch2));
             // Old replaced peer disconnect MUST NOT tear down the new active connection
             Assert.Equal(0, hostDisconnectedCount);
 
@@ -707,6 +710,76 @@ namespace Dd2RadminCoop.Core.Tests
             assembler.PushChunk(3, 0, 1, new byte[] { 1, 2, 3, 4 });
             Assert.NotNull(failedReason);
             Assert.Contains("hash mismatch", failedReason, StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public void Transport_RejectsEpochZero_AndSoftJsonPatchSupportsOver64KB()
+        {
+            var transport = new CoopNetworkTransport();
+            Assert.False(transport.IsEpochAccepted(0));
+            Assert.False(transport.IsEpochAccepted(1));
+
+            // SoftJsonStatePatchPacket must handle > 65535 bytes cleanly (4-byte length prefix)
+            byte[] largePayload = new byte[70 * 1024];
+            largePayload[0] = 0xAA;
+            largePayload[largePayload.Length - 1] = 0x55;
+            var pkt = new SoftJsonStatePatchPacket
+            {
+                ContextTag = "large-late-game",
+                StateHashHex = "0123456789abcdef",
+                CompressedJsonPayload = largePayload
+            };
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            pkt.Write(w);
+            var decoded = SoftJsonStatePatchPacket.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.Equal("large-late-game", decoded.ContextTag);
+            Assert.Equal(largePayload.Length, decoded.CompressedJsonPayload.Length);
+            Assert.Equal(0xAA, decoded.CompressedJsonPayload[0]);
+            Assert.Equal(0x55, decoded.CompressedJsonPayload[decoded.CompressedJsonPayload.Length - 1]);
+        }
+
+        [Fact]
+        public void TransitionCoordinator_RejectedGlobalIntent_DoesNotPoisonOwnClaimKey()
+        {
+            var coord = new TransitionCoordinator(new FirstWinsArbiter(1.5), transitionLockTtlSeconds: 3.0);
+            var t1 = new SceneTransitionPacket { Kind = SceneTransitionKind.InnEmbark, ContextKey = "inn-1", TargetMode = "EMBARK" };
+            var t2 = new SceneTransitionPacket { Kind = SceneTransitionKind.RoadNodeEnter, ContextKey = "node-2", TargetMode = "DRIVING" };
+
+            Assert.True(coord.TryAcceptIntentOnHost(t1, nowSeconds: 0.0, out _));
+            // At t=1.5 global lock is still active (expires at 2.0) -> rejected, MUST NOT poison node-2!
+            Assert.False(coord.TryAcceptIntentOnHost(t2, nowSeconds: 1.5, out _));
+            // At t=2.1 global lock expired -> t2 must succeed immediately!
+            Assert.True(coord.TryAcceptIntentOnHost(t2, nowSeconds: 2.1, out var commit2));
+            Assert.Equal(2u, commit2.TransitionId);
+        }
+
+        [Fact]
+        public void RadminLanDiscovery_SanitizesRichTextTagsAndControlChars()
+        {
+            string evil = "<size=9999>Host\r\nName</size>|26952|2.04|<color=red>Stage</color>";
+            bool ok = RadminLanDiscovery.TryParseBeaconPayload(evil, System.Net.IPAddress.Parse("26.1.2.3"), out var room);
+            Assert.True(ok);
+            Assert.DoesNotContain("<", room.HostName);
+            Assert.DoesNotContain(">", room.HostName);
+            Assert.DoesNotContain("\r", room.HostName);
+            Assert.DoesNotContain("\n", room.HostName);
+            Assert.DoesNotContain("<", room.StageLabel);
+            Assert.True(room.IsRadminSubnet);
+        }
+
+        [Fact]
+        public void HeroOwnershipRegistry_ReadCapsMaliciousEntryCount()
+        {
+            var w = new LiteNetLib.Utils.NetDataWriter();
+            w.Put((ushort)100);
+            for (uint i = 1; i <= 100; i++)
+            {
+                w.Put(i);
+                w.Put(SessionRules.GuestPeerId);
+            }
+            var reg = new HeroOwnershipRegistry();
+            reg.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
+            Assert.True(reg.Map.Count <= 32);
         }
     }
 }

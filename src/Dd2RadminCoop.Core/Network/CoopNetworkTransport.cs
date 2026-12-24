@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using Dd2RadminCoop.Core.Domain;
@@ -29,12 +30,14 @@ namespace Dd2RadminCoop.Core.Network
         private readonly struct IncomingEvent
         {
             public readonly IncomingEventKind Kind;
+            public readonly NetPeer Peer;
             public readonly byte[] Payload;
             public readonly Action Callback;
 
-            public IncomingEvent(byte[] payload)
+            public IncomingEvent(NetPeer peer, byte[] payload)
             {
                 Kind = IncomingEventKind.Packet;
+                Peer = peer;
                 Payload = payload;
                 Callback = null;
             }
@@ -42,6 +45,7 @@ namespace Dd2RadminCoop.Core.Network
             public IncomingEvent(Action callback)
             {
                 Kind = IncomingEventKind.Callback;
+                Peer = null;
                 Payload = null;
                 Callback = callback;
             }
@@ -53,16 +57,18 @@ namespace Dd2RadminCoop.Core.Network
         private readonly NetDataReader _recvReader = new NetDataReader();
         private NetManager _net;
         private NetPeer _partnerPeer;
+        private NetPeer _pendingAcceptedPeer;
         private readonly Action<string> _logInfo;
         private readonly Action<string> _logWarn;
         private volatile int _partnerPingMs;
         private long _lastInboundUtcTicks;
         private int _appliedSimLatency = -1;
         private int _appliedSimLoss = -1;
-        private uint _hostEpochCounter;
         private volatile uint _sessionEpoch;
+        private bool _hostHandshakeCompleted;
         private long _stalePacketsDropped;
         private string _partnerIpAddress = string.Empty;
+        private static readonly RNGCryptoServiceProvider EpochRng = new RNGCryptoServiceProvider();
 
         public TransportRole Role { get; private set; } = TransportRole.Offline;
         public byte LocalPeerId => Role == TransportRole.Hosting ? SessionRules.HostPeerId : SessionRules.GuestPeerId;
@@ -138,9 +144,18 @@ namespace Dd2RadminCoop.Core.Network
             reqWriter.Put(LocalPlayerName ?? "Гость");
             reqWriter.Put(LocalGameVersion ?? "2.04.85095");
 
-            _net.Connect(hostAddress.Trim(), port, reqWriter);
-            _logInfo($"[Net] Подключение к хосту {hostAddress}:{port}...");
-            return true;
+            try
+            {
+                _net.Connect(hostAddress.Trim(), port, reqWriter);
+                _logInfo($"[Net] Подключение к хосту {hostAddress}:{port}...");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                _logWarn($"[Net] Ошибка подключения к {hostAddress}:{port}: {ex.Message}");
+                Stop();
+                return false;
+            }
         }
 
         public void Stop(string gracefulReason = null)
@@ -152,6 +167,9 @@ namespace Dd2RadminCoop.Core.Network
                     try
                     {
                         SendReliable(PacketType.GracefulLeave, w => w.Put(gracefulReason));
+                        var leaveWriter = new NetDataWriter();
+                        leaveWriter.Put(gracefulReason);
+                        _partnerPeer?.Disconnect(leaveWriter);
                         _net.TriggerUpdate();
                     }
                     catch
@@ -170,6 +188,8 @@ namespace Dd2RadminCoop.Core.Network
 
             _net = null;
             _partnerPeer = null;
+            _pendingAcceptedPeer = null;
+            _hostHandshakeCompleted = false;
             _partnerIpAddress = string.Empty;
             _partnerPingMs = 0;
             _sessionEpoch = 0;
@@ -198,7 +218,7 @@ namespace Dd2RadminCoop.Core.Network
                 {
                     if (ev.Kind == IncomingEventKind.Packet)
                     {
-                        DispatchPacketOnMainThread(ev.Payload);
+                        DispatchPacketOnMainThread(ev.Peer, ev.Payload);
                     }
                     else
                     {
@@ -271,8 +291,30 @@ namespace Dd2RadminCoop.Core.Network
         public bool IsEpochAccepted(uint packetEpoch)
         {
             uint expected = _sessionEpoch;
-            if (expected == 0) return true;
-            return packetEpoch == expected;
+            return expected != 0 && packetEpoch == expected;
+        }
+
+        private static uint GenerateNonZeroRandomEpoch()
+        {
+            byte[] buf = new byte[4];
+            uint val = 0;
+            while (val == 0)
+            {
+                EpochRng.GetBytes(buf);
+                val = BitConverter.ToUInt32(buf, 0);
+            }
+            return val;
+        }
+
+        private static bool IsHostOnlyPacket(PacketType type)
+        {
+            return type == PacketType.SaveTransferBegin
+                || type == PacketType.SaveTransferChunk
+                || type == PacketType.HeroOwnershipSync
+                || type == PacketType.VoteResolved
+                || type == PacketType.DevCleanReloadNotice
+                || type == PacketType.DevTriggerEvent
+                || type == PacketType.SceneTransitionCommit;
         }
 
         private void SendInternal(PacketType type, byte channel, DeliveryMethod method, Action<NetDataWriter> writePayload)
@@ -348,22 +390,24 @@ namespace Dd2RadminCoop.Core.Network
                     return;
                 }
 
-                string normalizedName = string.IsNullOrWhiteSpace(guestName) ? "Гость" : guestName.Trim();
+                string normalizedName = SanitizeDisplayName(guestName, "Гость");
                 string reqIp = request.RemoteEndPoint?.Address?.ToString() ?? string.Empty;
 
-                if (IsPartnerConnected)
+                if (IsPartnerConnected || _pendingAcceptedPeer != null)
                 {
-                    bool samePlayer = string.Equals(PartnerName, normalizedName, StringComparison.OrdinalIgnoreCase);
                     bool sameIp = !string.IsNullOrEmpty(reqIp) && string.Equals(_partnerIpAddress, reqIp, StringComparison.Ordinal);
-                    bool oldPeerStale = SecondsSinceLastPartnerSignal >= 2.0;
+                    bool samePlayer = string.Equals(PartnerName, normalizedName, StringComparison.OrdinalIgnoreCase);
+                    bool oldPeerStale = SecondsSinceLastPartnerSignal >= 6.0;
 
-                    if (samePlayer || sameIp || oldPeerStale)
+                    if (sameIp && (samePlayer || oldPeerStale))
                     {
-                        var stalePeer = _partnerPeer;
+                        var stalePeer = _partnerPeer ?? _pendingAcceptedPeer;
                         _partnerPeer = null;
+                        _pendingAcceptedPeer = null;
+                        _hostHandshakeCompleted = false;
                         _partnerIpAddress = string.Empty;
                         IncomingSaveAssembler.Reset();
-                        _logWarn($"[Net] Замещение предыдущего подключения ({stalePeer?.Address}:{stalePeer?.Port}) новым подключением '{normalizedName}' ({reqIp}).");
+                        _logWarn($"[Net] Замещение подвисшего подключения ({stalePeer?.Address}:{stalePeer?.Port}) с того же IP новым подключением '{normalizedName}' ({reqIp}).");
                         if (stalePeer != null)
                         {
                             try
@@ -389,7 +433,7 @@ namespace Dd2RadminCoop.Core.Network
                 PartnerName = normalizedName;
                 PartnerGameVersion = guestVer ?? string.Empty;
                 _partnerIpAddress = reqIp;
-                request.Accept();
+                _pendingAcceptedPeer = request.Accept();
             }
             catch
             {
@@ -399,18 +443,35 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnPeerConnected(NetPeer peer)
         {
+            if (Role == TransportRole.Hosting && _pendingAcceptedPeer != null && !ReferenceEquals(peer, _pendingAcceptedPeer))
+            {
+                try { peer.Disconnect(); } catch { }
+                return;
+            }
             System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
             _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
+                if (Role == TransportRole.Hosting && _partnerPeer != null && !ReferenceEquals(_partnerPeer, peer))
+                {
+                    try { peer.Disconnect(); } catch { }
+                    return;
+                }
+                _pendingAcceptedPeer = null;
                 _partnerPeer = peer;
                 _partnerIpAddress = peer.Address != null ? peer.Address.ToString() : string.Empty;
+                _hostHandshakeCompleted = false;
                 IncomingSaveAssembler.Reset();
 
                 if (Role == TransportRole.Hosting)
                 {
-                    _hostEpochCounter++;
-                    if (_hostEpochCounter == 0) _hostEpochCounter = 1;
-                    _sessionEpoch = _hostEpochCounter;
+                    uint prevEpoch = _sessionEpoch;
+                    uint nextEpoch = GenerateNonZeroRandomEpoch();
+                    if (nextEpoch == prevEpoch)
+                    {
+                        nextEpoch = (nextEpoch ^ 0x9E3779B9u);
+                        if (nextEpoch == 0u) nextEpoch = 1u;
+                    }
+                    _sessionEpoch = nextEpoch;
 
                     SendReliable(PacketType.HelloHandshake, w =>
                     {
@@ -444,26 +505,35 @@ namespace Dd2RadminCoop.Core.Network
         public void OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
             string reason = disconnectInfo.Reason.ToString();
-            if (disconnectInfo.AdditionalData != null && disconnectInfo.AdditionalData.AvailableBytes > 0)
+            try
             {
-                try
+                if (disconnectInfo.AdditionalData != null && disconnectInfo.AdditionalData.AvailableBytes > 0)
                 {
                     string extra = disconnectInfo.AdditionalData.GetString();
                     if (!string.IsNullOrWhiteSpace(extra)) reason = $"{reason}: {extra}";
                 }
-                catch
-                {
-                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                disconnectInfo.AdditionalData?.Recycle();
             }
 
             _mainThreadQueue.Enqueue(new IncomingEvent(() =>
             {
-                if (_partnerPeer == peer || (Role == TransportRole.Connecting && _partnerPeer == null))
+                if (ReferenceEquals(_pendingAcceptedPeer, peer))
+                {
+                    _pendingAcceptedPeer = null;
+                }
+                if (ReferenceEquals(_partnerPeer, peer) || (Role == TransportRole.Connecting && _partnerPeer == null))
                 {
                     _partnerPeer = null;
                     _partnerIpAddress = string.Empty;
                     _partnerPingMs = 0;
                     _sessionEpoch = 0;
+                    _hostHandshakeCompleted = false;
                     IncomingSaveAssembler.Reset();
                     if (Role == TransportRole.Connecting || Role == TransportRole.ConnectedGuest)
                     {
@@ -481,6 +551,11 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
+            if (_partnerPeer != null && !ReferenceEquals(peer, _partnerPeer))
+            {
+                reader.Recycle();
+                return;
+            }
             System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
             int len = reader.AvailableBytes;
             if (len <= 0)
@@ -493,24 +568,55 @@ namespace Dd2RadminCoop.Core.Network
             reader.GetBytes(copy, len);
             reader.Recycle();
 
-            _mainThreadQueue.Enqueue(new IncomingEvent(copy));
+            _mainThreadQueue.Enqueue(new IncomingEvent(peer, copy));
         }
 
-        private void DispatchPacketOnMainThread(byte[] copy)
+        private void DispatchPacketOnMainThread(NetPeer peer, byte[] copy)
         {
             if (copy == null || copy.Length == 0) return;
+            if (!ReferenceEquals(peer, _partnerPeer))
+            {
+                System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                return;
+            }
 
             _recvReader.SetSource(copy);
             var pktType = (PacketType)_recvReader.GetByte();
 
             if (pktType == PacketType.HelloHandshake)
             {
-                PartnerName = _recvReader.GetString();
-                PartnerGameVersion = _recvReader.GetString();
+                if (IsHost && _hostHandshakeCompleted)
+                {
+                    System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                    return;
+                }
+                if (!IsHost && _sessionEpoch != 0)
+                {
+                    System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                    return;
+                }
+
+                string incomingName = _recvReader.GetString();
+                string incomingVer = _recvReader.GetString();
                 int proto = _recvReader.GetInt();
                 uint remoteEpoch = _recvReader.AvailableBytes >= 4 ? _recvReader.GetUInt() : 0;
+
+                if (proto != ProtocolConstants.ProtocolVersion)
+                {
+                    _logWarn($"[Net] Несовместимая версия протокола в рукопожатии: v{proto} != v{ProtocolConstants.ProtocolVersion}.");
+                    try { peer?.Disconnect(); } catch { }
+                    return;
+                }
+
+                PartnerName = SanitizeDisplayName(incomingName, "Напарник");
+                PartnerGameVersion = SanitizeDisplayName(incomingVer, string.Empty);
+
                 bool shouldFireGuestConnected = false;
-                if (!IsHost && remoteEpoch != 0)
+                if (IsHost)
+                {
+                    _hostHandshakeCompleted = true;
+                }
+                else if (remoteEpoch != 0)
                 {
                     shouldFireGuestConnected = _sessionEpoch == 0;
                     _sessionEpoch = remoteEpoch;
@@ -534,6 +640,13 @@ namespace Dd2RadminCoop.Core.Network
             {
                 System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
                 _logWarn($"[Net] Отброшен устаревший пакет {pktType}: pktEpoch={pktEpoch}, currentEpoch={_sessionEpoch}.");
+                return;
+            }
+
+            if (IsHost && IsHostOnlyPacket(pktType))
+            {
+                System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                _logWarn($"[Net] Отброшен Host-only пакет {pktType} от Гостя.");
                 return;
             }
 
@@ -580,8 +693,17 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnNetworkLatencyUpdate(NetPeer peer, int latency)
         {
+            if (_partnerPeer == null || !ReferenceEquals(peer, _partnerPeer)) return;
             _partnerPingMs = latency;
             System.Threading.Interlocked.Exchange(ref _lastInboundUtcTicks, DateTime.UtcNow.Ticks);
+        }
+
+        private static string SanitizeDisplayName(string raw, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            string s = raw.Replace("<", "").Replace(">", "").Replace("\r", "").Replace("\n", "").Trim();
+            if (s.Length > 32) s = s.Substring(0, 32).Trim();
+            return string.IsNullOrEmpty(s) ? fallback : s;
         }
 
         public void Dispose()
