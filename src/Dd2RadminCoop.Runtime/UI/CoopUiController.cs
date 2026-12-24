@@ -42,6 +42,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _devTabScroll;
         private string _devSaveNameInput = string.Empty;
         private List<DevSaveSnapshotInfo> _cachedDevSnapshots = new List<DevSaveSnapshotInfo>();
+        private string _pendingDeleteSnapshotPath;
         private float _nextDevSnapshotsRefresh;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
@@ -57,7 +58,6 @@ namespace Dd2RadminCoop.Plugin.UI
         private GUIStyle _heroSubStyle;
         private GUIStyle _heroMonogramStyle;
         private GUIStyle _syncLockTitleStyle;
-        private GUIStyle _syncLockReasonStyle;
         private Texture2D _darkBgTex;
         private Texture2D _hostRowTex;
         private Texture2D _guestRowTex;
@@ -275,6 +275,21 @@ namespace Dd2RadminCoop.Plugin.UI
                     RefreshPartyHeroesCache();
                 }
 
+                if (!string.IsNullOrEmpty(_pendingDeleteSnapshotPath))
+                {
+                    string delPath = _pendingDeleteSnapshotPath;
+                    _pendingDeleteSnapshotPath = null;
+                    DevSaveSnapshotService.DeleteSnapshot(delPath, CorePlugin.Logger);
+                    _nextDevSnapshotsRefresh = 0f;
+                    PushToast("Сохранённый снимок удалён.");
+                }
+
+                if (_menuOpen && _selectedTab == 2 && Time.unscaledTime >= _nextDevSnapshotsRefresh)
+                {
+                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
+                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
+                }
+
                 for (int i = _toasts.Count - 1; i >= 0; i--)
                 {
                     if (Time.unscaledTime >= _toasts[i].ExpiresAt)
@@ -305,7 +320,19 @@ namespace Dd2RadminCoop.Plugin.UI
             if (_avatarBgTex == null) _avatarBgTex = CreateSolidTexture(new Color(0.04f, 0.04f, 0.06f, 0.95f));
             if (_spinnerTex == null) _spinnerTex = CreateSpinnerTexture(32, new Color(0.95f, 0.82f, 0.45f, 1f));
 
-            if (_hudBoxStyle != null) return;
+            if (_hudBoxStyle != null)
+            {
+                _hudBoxStyle.normal.background = _darkBgTex;
+                if (_windowStyle != null)
+                {
+                    _windowStyle.normal.background = _darkBgTex;
+                    _windowStyle.onNormal.background = _darkBgTex;
+                }
+                if (_toastStyle != null) _toastStyle.normal.background = _darkBgTex;
+                if (_heroRowHostStyle != null) _heroRowHostStyle.normal.background = _hostRowTex;
+                if (_heroRowGuestStyle != null) _heroRowGuestStyle.normal.background = _guestRowTex;
+                return;
+            }
 
             _hudBoxStyle = new GUIStyle(GUI.skin.box)
             {
@@ -407,11 +434,6 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 alignment = TextAnchor.MiddleLeft,
                 fontSize = 15
-            };
-            _syncLockReasonStyle = new GUIStyle(_hudLabelStyle)
-            {
-                alignment = TextAnchor.MiddleLeft,
-                fontSize = 12
             };
         }
 
@@ -1318,19 +1340,12 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 GUILayout.EndHorizontal();
 
-                if (Time.unscaledTime >= _nextDevSnapshotsRefresh)
-                {
-                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
-                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
-                }
-
                 if (_cachedDevSnapshots.Count == 0)
                 {
                     GUILayout.Label("<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>", _hudLabelStyle);
                 }
                 else
                 {
-                    string deletePath = null;
                     foreach (var snap in _cachedDevSnapshots)
                     {
                         GUILayout.BeginHorizontal("box");
@@ -1342,15 +1357,9 @@ namespace Dd2RadminCoop.Plugin.UI
                         }
                         if (GUILayout.Button("✕", GUILayout.Width(28f)))
                         {
-                            deletePath = snap.FilePath;
+                            _pendingDeleteSnapshotPath = snap.FilePath;
                         }
                         GUILayout.EndHorizontal();
-                    }
-                    if (!string.IsNullOrEmpty(deletePath))
-                    {
-                        DevSaveSnapshotService.DeleteSnapshot(deletePath, CorePlugin.Logger);
-                        _nextDevSnapshotsRefresh = 0f;
-                        PushToast("Сохранённый снимок удалён.");
                     }
                 }
                 GUI.enabled = true;

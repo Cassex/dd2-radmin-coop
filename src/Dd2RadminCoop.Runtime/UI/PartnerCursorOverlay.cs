@@ -151,9 +151,14 @@ namespace Dd2RadminCoop.Plugin.UI
         {
             _hasRemote = false;
             _lastRecvSeq = 0;
+            _remotePeerId = 0;
             _remoteContext = UiContextIcon.None;
             _remoteLocalOverlayOpen = false;
             _remoteWindowFocused = true;
+            _cachedBadgePartnerName = null;
+            _cachedBadgeContext = (UiContextIcon)255;
+            _cachedDisplayText = string.Empty;
+            _cachedDisplayContent = null;
             ClearSceneCaches();
         }
 

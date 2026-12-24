@@ -65,7 +65,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private readonly ManualLogSource _log;
 
         private readonly Queue<CombatCommandPacket> _incomingQueue = new Queue<CombatCommandPacket>();
-        private bool _applyingRemote;
+        private int _applyingRemoteDepth;
+        private bool IsApplyingRemote => _applyingRemoteDepth > 0;
+        private float _lastBsmErrorLogAt = -999f;
+        private string _lastSentSkillPreviewKey = string.Empty;
         private int _localSeq;
         private int _lastVerifiedRound = -1;
         private int _lastVerifiedTurn = -1;
@@ -318,8 +321,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private void ApplyAuthoritativeActorSelection(ActorInstance actor, string skillId, uint targetGuid)
         {
             if (actor == null || string.IsNullOrEmpty(skillId)) return;
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 actor.SetSelectedSkill(skillId);
@@ -351,7 +353,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -557,14 +559,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             var story = UnityEngine.Object.FindObjectOfType<HeroStoryIntroPresentationBhv>();
             if (story == null) return;
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 story.OnContinuePressed();
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -919,7 +921,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
         private void ApplyRemoteCombatPacket(CombatCommandPacket pkt)
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (_net.IsGuest && pkt.RngBundleCompressed != null && pkt.RngBundleCompressed.Length > 0)
@@ -966,34 +968,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
         private void ExecuteLocalRetreat()
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 EventBattleRetreat.Trigger(false);
             }
             finally
             {
-                _applyingRemote = false;
-            }
-        }
-
-        private void OnRetreatVoteResolved(VoteResolution res)
-        {
-            if (res == null || res.Category != VoteCategory.Retreat) return;
-            if (res.WinningOption == 0)
-            {
-                _pushToast(res.WasCoinFlip ? "Монетка 50/50 решила: Отступаем из боя!" : "Принято решение отступить из боя!");
-                ExecuteLocalRetreat();
-            }
-            else
-            {
-                _pushToast(res.WasCoinFlip ? "Монетка 50/50 решила: Остаёмся в бою!" : "Отступление отменено — продолжаем бой!");
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1457,8 +1445,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                if (Time.unscaledTime - inst._lastBsmErrorLogAt >= 5.0f)
+                {
+                    inst._lastBsmErrorLogAt = Time.unscaledTime;
+                    inst._log.LogWarning($"[CombatSync] Ошибка в BsmUpdatePrefix: {ex.Message}");
+                }
             }
 
             return true;
@@ -1467,7 +1460,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool SelectActorPrefix(EventSelectActor selectActorEvent)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || selectActorEvent == null)
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected || selectActorEvent == null)
             {
                 return true;
             }
@@ -1509,12 +1502,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
         }
 
-        private static string _lastSentSkillPreviewKey = string.Empty;
-
         private static void SetSelectedSkillPostfix(ActorInstance __instance, string skillId)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected || __instance == null) return;
             if (IsAutoSelectSelfTargetSkill(skillId)) return;
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
 
@@ -1528,8 +1519,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             string safeSkillId = skillId ?? string.Empty;
             string dedupeKey = $"{combat.CurrentRound}:{combat.CurrentTurn}:{actorGuid}:{safeSkillId}";
-            if (string.Equals(_lastSentSkillPreviewKey, dedupeKey, StringComparison.Ordinal)) return;
-            _lastSentSkillPreviewKey = dedupeKey;
+            if (string.Equals(inst._lastSentSkillPreviewKey, dedupeKey, StringComparison.Ordinal)) return;
+            inst._lastSentSkillPreviewKey = dedupeKey;
 
             CoopDiagLog.Write("SKILL_PREVIEW_OUT", $"actor={actorGuid} skill={safeSkillId}");
             inst._net.SendReliable(PacketType.CombatSkillPreview, new CombatSkillPreviewPacket
@@ -1567,8 +1558,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             if (actor == null) return;
 
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 actor.SetSelectedSkill(pkt.SkillId ?? string.Empty);
@@ -1585,14 +1575,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
         }
 
         private static bool EventSkillSelectionChangedPrefix(bool __0, uint __1, string __2, bool __3, bool __4)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected)
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected)
             {
                 return true;
             }
@@ -1624,7 +1614,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool SetSelectedSkillPrefix(ActorInstance __instance, string skillId)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null)
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected || __instance == null)
             {
                 return true;
             }
@@ -1696,7 +1686,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool SkillTargetSelectedPrefix(uint actorGuid, uint targetGuid, string skillId)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected) return true;
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             if (!IsHeroTeamActor(CombatBhv.Instance, actorGuid)) return true;
@@ -1745,7 +1735,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool BattlePassPrefix(EventBattlePass battlePassEvent)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || battlePassEvent == null)
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected || battlePassEvent == null)
             {
                 return true;
             }
@@ -1781,7 +1771,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool BattleRetreatPrefix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected) return true;
 
             if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
             {
@@ -1823,7 +1813,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private static bool HeroStoryContinuePrefix()
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst.IsApplyingRemote || !inst._net.IsPartnerConnected) return true;
 
             if (inst.ActiveShrineOwnerPeerId.HasValue && !inst.CanLocalPlayerActFor(inst.ActiveShrineHeroGuid))
             {

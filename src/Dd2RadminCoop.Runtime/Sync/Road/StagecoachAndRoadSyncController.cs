@@ -138,9 +138,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private int? _pendingForkOptionIndex;
         private float _pendingForkOptionQueuedAt;
 
-        private bool _applyingForkDecision;
-        private bool _applyingPartyOrder;
-        private bool _forcingRoadEvent;
+        private int _applyingForkDecisionDepth;
+        private int _applyingPartyOrderDepth;
+        private int _forcingRoadEventDepth;
+        private bool IsApplyingForkDecision => _applyingForkDecisionDepth > 0;
+        private bool IsApplyingPartyOrder => _applyingPartyOrderDepth > 0;
+        private bool IsForcingRoadEvent => _forcingRoadEventDepth > 0;
         private int _reachedNodeCounter;
         private bool _forceHardSnapNextCoachUpdate;
         private float _pendingMinimapScoutSyncAt = -1f;
@@ -586,7 +589,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
 
                     _forcedRoadEventIds.Add(best.GetInstanceID());
-                    _forcingRoadEvent = true;
+                    _forcingRoadEventDepth++;
                     try
                     {
                         Collider col = FirstColliderRef(best);
@@ -602,7 +605,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     }
                     finally
                     {
-                        _forcingRoadEvent = false;
+                        _forcingRoadEventDepth--;
                     }
                 }
                 else if (isIntersection)
@@ -994,7 +997,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             if (orderedGuids == null || orderedGuids.Length == 0) return;
 
-            _applyingPartyOrder = true;
+            _applyingPartyOrderDepth++;
             try
             {
                 var actorsByGuid = SoftJsonResyncService.GetPartyActors().ToDictionary(a => a.ActorGuid, a => a);
@@ -1035,14 +1038,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             finally
             {
-                _applyingPartyOrder = false;
+                _applyingPartyOrderDepth--;
             }
         }
 
         private static void OnHeroRibbonReleasePostfix(HeroRibbonContainerBhv __instance)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingPartyOrder || !inst._net.IsPartnerConnected) return;
+            if (inst == null || inst.IsApplyingPartyOrder || !inst._net.IsPartnerConnected) return;
 
             // Anyone can reorder heroes freely during DRIVING or INN!
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
@@ -1090,7 +1093,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
 
         private bool TryApplyForkSelectionNow(int winningOptionIndex)
         {
-            _applyingForkDecision = true;
+            _applyingForkDecisionDepth++;
             try
             {
                 foreach (var indicator in UnityEngine.Object.FindObjectsOfType<RoadIndicatorUIBhv>())
@@ -1111,7 +1114,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             finally
             {
-                _applyingForkDecision = false;
+                _applyingForkDecisionDepth--;
             }
         }
 
@@ -1153,7 +1156,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private static bool RoadIndicatorClickPrefix(RoadIndicatorUIBhv __instance)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingForkDecision || !inst._net.IsPartnerConnected) return true;
+            if (inst == null || inst.IsApplyingForkDecision || !inst._net.IsPartnerConnected) return true;
 
             if (CoopInput.IsRightMouseHeld()) return false;
 
@@ -1184,7 +1187,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (inst == null || !inst._net.IsPartnerConnected) return true;
             // Prevent Passenger's physics wagon from independently triggering road obstacles/potholes
             // or incrementing m_collisionCount while Driver steers around them.
-            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || inst.IsIntersectionRoadEvent(__instance);
+            return inst.IsLocalPlayerDriver || inst.IsForcingRoadEvent || inst.IsIntersectionRoadEvent(__instance);
         }
 
         private static bool RoadEventUpdatePrefix(RoadEventBhv __instance)
@@ -1194,13 +1197,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             // Always allow intersection RoadEventBhv (contains TriggerIntersectionBhv) and forced partner events to run on Passenger
             // so road fork choices (RoadIndicatorUIBhv) and forced event coroutines always complete!
             bool isForced = __instance != null && inst._forcedRoadEventIds.Contains(__instance.GetInstanceID());
-            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || isForced || inst.IsIntersectionRoadEvent(__instance);
+            return inst.IsLocalPlayerDriver || inst.IsForcingRoadEvent || isForced || inst.IsIntersectionRoadEvent(__instance);
         }
 
         private static void RoadEventSequencePrefix(RoadEventBhv __instance)
         {
             var inst = Instance;
-            if (inst == null || !inst._net.IsPartnerConnected || inst._forcingRoadEvent) return;
+            if (inst == null || !inst._net.IsPartnerConnected || inst.IsForcingRoadEvent) return;
             if (inst.IsLocalPlayerDriver && __instance != null)
             {
                 string eventKey;

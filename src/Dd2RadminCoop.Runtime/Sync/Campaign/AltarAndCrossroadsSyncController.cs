@@ -143,7 +143,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
 
-        private bool _applyingRemote;
+        private int _applyingRemoteDepth;
+        private bool _applyingRemote => _applyingRemoteDepth > 0;
         private int _localCrossroadsMutationDepth;
 
         // Dual-signature Confession confirmation state
@@ -201,19 +202,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             // Crossroads: roster slots, swaps, clear, random, loadouts, path, rename dice, reset, skills, embark
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
-                prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "AddToFirstPossibleSlot",
-                prefix: nameof(AddToFirstPossibleSlotPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(AddToFirstPossibleSlotPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SwapActorGuidsAtRosterIndexes",
-                prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterIndex",
-                prefix: nameof(ClearRosterIndexPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(ClearRosterIndexPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterSlotWithActorGuid",
-                prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "OnRandomCompositionButton",
-                prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SetPartyLoadout",
-                prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SetSelectedActorPath",
                 prefix: nameof(HeroSelectSetPathPrefix));
             TryPatch(harmony, typeof(HeroSelectBhv), "RollNewActorName",
@@ -222,8 +223,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 postfix: nameof(CrossroadsResetActorPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
-            TryPatch(harmony, typeof(HeroSelectBhv), "OnActorSelected",
-                prefix: nameof(HeroSelectOnActorSelectedPrefix), postfix: nameof(HeroSelectOnActorSelectedPostfix));
 
             // Character Sheet skills, cosmetics & saved hero/party loadouts (Host-authoritative save in loadout_<profile>.json)
             TryPatch(harmony, typeof(CharacterSheetSkillButtonBhv), "OnClick",
@@ -260,7 +259,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(BossConfirmPrefix));
         }
 
-        private void TryPatch(Harmony harmony, Type targetType, string methodName, string prefix = null, string postfix = null)
+        private void TryPatch(Harmony harmony, Type targetType, string methodName, string prefix = null, string postfix = null, string finalizer = null)
         {
             try
             {
@@ -272,7 +271,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 }
                 HarmonyMethod pre = prefix != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), prefix) : null;
                 HarmonyMethod post = postfix != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), postfix) : null;
-                harmony.Patch(method, prefix: pre, postfix: post);
+                HarmonyMethod fin = finalizer != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), finalizer) : null;
+                harmony.Patch(method, prefix: pre, postfix: post, finalizer: fin);
             }
             catch (Exception ex)
             {
@@ -283,6 +283,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         public void Reset()
         {
             _localCrossroadsMutationDepth = 0;
+            _cachedBossSelectWidget = null;
+            _nextBossWidgetFindAt = 0f;
             ClearBossSignatureState(restoreButtons: true);
         }
 
@@ -290,6 +292,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         {
             if (_sigDimTex != null) { UnityEngine.Object.Destroy(_sigDimTex); _sigDimTex = null; }
             if (_sigPlateTex != null) { UnityEngine.Object.Destroy(_sigPlateTex); _sigPlateTex = null; }
+            _cachedBossSelectWidget = null;
+            if (ReferenceEquals(Instance, this)) Instance = null;
+        }
+
+        private BossSelectWidgetBhv _cachedBossSelectWidget;
+        private float _nextBossWidgetFindAt;
+
+        private BossSelectWidgetBhv GetCachedBossSelectWidget()
+        {
+            if (_cachedBossSelectWidget != null && _cachedBossSelectWidget.isActiveAndEnabled)
+            {
+                return _cachedBossSelectWidget;
+            }
+            if (Time.unscaledTime < _nextBossWidgetFindAt) return null;
+            _nextBossWidgetFindAt = Time.unscaledTime + 0.25f;
+            _cachedBossSelectWidget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            return _cachedBossSelectWidget;
         }
 
         public void OnModeChanged(GameModeType newMode)
@@ -403,7 +422,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 }
             }
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 switch (pkt.ActionType)
@@ -524,7 +543,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -560,14 +579,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     {
                         string tableId = req.StringArg1.Substring("ITEM_TABLE|".Length);
                         string preRngB64 = CapturePreRngBase64();
-                        _applyingRemote = true;
+                        _applyingRemoteDepth++;
                         try
                         {
                             ApplyRemoteAltarItemPurchase(tableId, string.Empty);
                         }
                         finally
                         {
-                            _applyingRemote = false;
+                            _applyingRemoteDepth--;
                         }
 
                         _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -580,14 +599,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         break;
                     }
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteAltarCandleSpend(req.StringArg1);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -612,14 +631,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     if (!_arbiter.TryClaim($"altar-opt:{req.StringArg1}", now, 0.25)) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteAltarOption(req.StringArg1, req.BoolArg, fromPartner: true);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -635,14 +654,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.AltarSelectBossConfession:
                 {
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteBossOptionSelected(req.StringArg1, req.SenderPeerId);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -672,14 +691,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         ActionType = CampaignActionType.AltarConfirmEmbark
                     }.Write);
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         TriggerLocalAltarExit();
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
                     break;
                 }
@@ -689,7 +708,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
                     if (hs == null) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         if (req.SlotIndex == -1 && req.ActorGuid != 0)
@@ -711,7 +730,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _barrier.SetReady(req.SenderPeerId, false);
@@ -731,14 +750,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     if (!_arbiter.TryClaim($"cr-path:{req.ActorGuid}", now, 0.25)) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteCrossroadsPath(req.ActorGuid, req.StringArg1, fromPartner: true);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -770,7 +789,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (hs == null) return;
 
                     string cmd = req.StringArg1 ?? string.Empty;
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         if (cmd == "RANDOM")
@@ -815,7 +834,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _barrier.SetReady(req.SenderPeerId, false);
@@ -840,14 +859,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         ActionType = CampaignActionType.CrossroadsConfirmEmbark
                     }.Write);
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         UnityEngine.Object.FindObjectOfType<HeroSelectBhv>()?.ConfirmRosterSelection();
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
                     break;
                 }
@@ -1083,17 +1102,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 var rules = inst._getRules();
                 if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                 {
-                    inst._applyingRemote = true;
+                    inst._applyingRemoteDepth++;
                     try { toggle.SetIsOnWithoutNotify(!newVal); }
-                    finally { inst._applyingRemote = false; }
+                    finally { inst._applyingRemoteDepth--; }
                     inst._pushToast("В этом режиме модификаторы Подпруды меняет Хост");
                     return false;
                 }
 
                 // Revert visually until Host commits authoritative state
-                inst._applyingRemote = true;
+                inst._applyingRemoteDepth++;
                 try { toggle.SetIsOnWithoutNotify(!newVal); }
-                finally { inst._applyingRemote = false; }
+                finally { inst._applyingRemoteDepth--; }
 
                 CoopDiagLog.Write("ALTAR_OPT_REQ", $"opt={optName} val={newVal}");
                 inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -1241,15 +1260,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         public bool ApplyBossOptionSelectionForCatchup(string bossId)
         {
             if (string.IsNullOrEmpty(bossId)) return false;
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 return SelectBossOptionLocally(bossId, out _);
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1339,9 +1357,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
             if (widget == null || !widget.isActiveAndEnabled) return;
-
-            bool prevApplying = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (!string.IsNullOrEmpty(bossId))
@@ -1354,7 +1370,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = prevApplying;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1446,7 +1462,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (!_waitingPartnerBossSignature && string.IsNullOrEmpty(_remoteBossSignedId)) return;
 
-            var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            var widget = GetCachedBossSelectWidget();
             if (widget == null || !widget.isActiveAndEnabled)
             {
                 ClearBossSignatureState(restoreButtons: false);
@@ -1605,7 +1621,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         public void ExecuteApprovedAltarSpend(string trackId)
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 ApplyRemoteAltarCandleSpend(trackId);
@@ -1618,7 +1634,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -2563,12 +2579,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
 
-            if (inst._localCrossroadsMutationDepth > 0)
-            {
-                inst._localCrossroadsMutationDepth--;
-            }
-
-            if (inst._localCrossroadsMutationDepth > 0)
+            // Decrement happens in CrossroadsRosterChangedFinalizer; at outer-most exit depth is 1.
+            if (inst._localCrossroadsMutationDepth > 1)
             {
                 return;
             }
@@ -2584,6 +2596,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             bool isFullShuffle = __originalMethod != null
                 && (__originalMethod.Name == "OnRandomCompositionButton" || __originalMethod.Name == "SetPartyLoadout");
             inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isFullShuffle);
+        }
+
+        private static Exception CrossroadsRosterChangedFinalizer(Exception __exception)
+        {
+            var inst = Instance;
+            if (inst != null && inst._localCrossroadsMutationDepth > 0)
+            {
+                inst._localCrossroadsMutationDepth--;
+            }
+            return __exception;
         }
 
         private static bool SetHeroSelectionPrefix(HeroSelectBhv __instance, uint replaceActorGuid, int index)
@@ -2620,9 +2642,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             HeroSelectActorUIBhv heroObj = hs.GetHeroSelectObject(actorGuid);
             if (heroObj == null) return;
-
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 hs.OnActorSelected(heroObj, false);
@@ -2630,18 +2650,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
-        }
-
-        private static void HeroSelectOnActorSelectedPrefix(HeroSelectBhv __instance, out uint __state)
-        {
-            __state = __instance != null ? __instance.GetSpawnedActorGuid() : 0u;
-        }
-
-        private static void HeroSelectOnActorSelectedPostfix(HeroSelectBhv __instance, uint __state)
-        {
-            // Tabs/preview hero selection are always asynchronous in v2.
         }
 
         private static bool HeroSelectSetPathPrefix(HeroSelectBhv __instance)
@@ -2983,7 +2993,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (mgr == null) return;
 
             string cmd = req.StringArg1;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (cmd == "ADD_PARTY")
@@ -3107,7 +3117,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 

@@ -318,6 +318,7 @@ namespace Dd2RadminCoop.Plugin
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 CampaignSync?.DisposeResources();
+                InnSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
                 Instance = null;
             }
@@ -598,6 +599,7 @@ namespace Dd2RadminCoop.Plugin
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
                 CampaignSync?.DisposeResources();
+                InnSync?.DisposeResources();
                 CoopDiagLog.CloseForReload();
             }
             catch

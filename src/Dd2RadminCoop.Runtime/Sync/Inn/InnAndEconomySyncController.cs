@@ -158,7 +158,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
 
-        private bool _applyingRemote;
+        private int _applyingRemoteDepth;
+        private bool _applyingRemote => _applyingRemoteDepth > 0;
         private int _actionSeq;
         private float _pendingGearPatchAt = -1f;
         private float _pendingHostRunValuePatchAt = -1f;
@@ -201,6 +202,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private StoryChoicesSyncPacket _lastHostStoryChoicesPacket;
         private UnityEngine.Object _cachedStoryBhv;
         private float _nextStoryCheckTime;
+        private float _nextPendingRetryAt;
 
         public InnAndEconomySyncController(
             Harmony harmony,
@@ -419,7 +421,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 return;
             }
 
-            if (_pendingEnterNodeInteractUntil > 0f)
+            bool retryTickDue = Time.unscaledTime >= _nextPendingRetryAt;
+            if (retryTickDue)
+            {
+                _nextPendingRetryAt = Time.unscaledTime + 0.2f;
+            }
+
+            if (retryTickDue && _pendingEnterNodeInteractUntil > 0f)
             {
                 if (Time.unscaledTime > _pendingEnterNodeInteractUntil)
                 {
@@ -431,7 +439,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
-            if (_pendingGameResultsContinueUntil > 0f)
+            if (retryTickDue && _pendingGameResultsContinueUntil > 0f)
             {
                 if (Time.unscaledTime > _pendingGameResultsContinueUntil)
                 {
@@ -443,7 +451,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
-            if (_pendingDoomResetContinueUntil > 0f)
+            if (retryTickDue && _pendingDoomResetContinueUntil > 0f)
             {
                 if (Time.unscaledTime > _pendingDoomResetContinueUntil)
                 {
@@ -455,7 +463,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
-            if (_pendingTorchCompletionContinueUntil > 0f)
+            if (retryTickDue && _pendingTorchCompletionContinueUntil > 0f)
             {
                 if (Time.unscaledTime > _pendingTorchCompletionContinueUntil)
                 {
@@ -467,7 +475,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
             }
 
-            if (_pendingAutoConfirmInnEmbarkUntil > 0f)
+            if (retryTickDue && _pendingAutoConfirmInnEmbarkUntil > 0f)
             {
                 if (Time.unscaledTime > _pendingAutoConfirmInnEmbarkUntil)
                 {
@@ -511,7 +519,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
 
             // Retry deferred StoryChoiceSelect once Guest's StoryScreenBhv & StoryChoiceButtonBhv have spawned
-            if (_pendingStorySelection != null)
+            if (retryTickDue && _pendingStorySelection != null)
             {
                 if (Time.unscaledTime - _pendingStorySelectionQueuedAt > 6.0f)
                 {
@@ -809,7 +817,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         private bool ExecuteCommandLocally(InnEconomyCommandPacket pkt)
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 bool fromPartner = pkt.SenderPeerId != _net.LocalPeerId;
@@ -1096,7 +1104,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1111,7 +1119,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 return;
             }
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (pkt.ActorGuid != 0)
@@ -1158,13 +1166,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
         private void ExecuteHospitalServiceHeadless(HospitalServicePacket pkt, string quirkId, int goldCost, int healAmount)
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 ActorInstance actor = FindActorByGuid(pkt.ActorGuid);
@@ -1280,7 +1288,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1489,7 +1497,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (chosen == null) return false;
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 uint chosenGuid = Traverse.Create(chosen).Field("m_ActorGuid").GetValue<uint>();
@@ -1515,7 +1523,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1918,8 +1926,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }, isEconomyAction: true, isEmbarkAction: false);
         }
 
-        private static void PostTrainerCommitPostfix()
+        private static void PostTrainerCommitPostfix(bool __runOriginal)
         {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
 
@@ -1988,8 +1997,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }, isEconomyAction: true, isEmbarkAction: false);
         }
 
-        private static void RunValuesSetValuePostfix(RunValueType runValueType)
+        private static void RunValuesSetValuePostfix(RunValueType runValueType, bool __runOriginal)
         {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
 
@@ -2224,15 +2234,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             return true;
         }
 
-        private static void PostGearMutationPostfix()
+        private static void PostGearMutationPostfix(bool __runOriginal)
         {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
             inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
         }
 
-        private static void PostInventoryDataMutationPostfix()
+        private static void PostInventoryDataMutationPostfix(bool __runOriginal)
         {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
@@ -2240,8 +2252,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             inst._pendingGearPatchAt = Time.unscaledTime + 0.08f;
         }
 
-        private static void PostEconomyMutationPostfix()
+        private static void PostEconomyMutationPostfix(bool __runOriginal)
         {
+            if (!__runOriginal) return;
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
             if (inst._net.IsHost)
@@ -2257,15 +2270,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 if (dlg == null || !dlg.isActiveAndEnabled) continue;
                 if (dlg.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark)
                 {
-                    bool prev = _applyingRemote;
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         AccessTools.Method(typeof(ConfirmationDialogBhv), "OnConfirmPressed")?.Invoke(dlg, null);
                     }
                     finally
                     {
-                        _applyingRemote = prev;
+                        _applyingRemoteDepth--;
                     }
                     return true;
                 }
@@ -2630,16 +2642,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 ItemOrSkillId = "EndRunCashOut",
                 BoolArg = true
             }.Write);
-
-            bool prevApplying = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 ApplyRemoteRunEnd(isCashOut: true);
             }
             finally
             {
-                _applyingRemote = prevApplying;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -2790,9 +2800,30 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private static Texture2D MakeSolidTexture(Color c)
         {
             var tex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+            tex.hideFlags = HideFlags.HideAndDontSave;
             tex.SetPixel(0, 0, c);
             tex.Apply();
             return tex;
+        }
+
+        public void DisposeResources()
+        {
+            DestroyTex(ref _hopeDimTex);
+            DestroyTex(ref _hopePanelTex);
+            DestroyTex(ref _hopeBtnTex);
+            DestroyTex(ref _hopeBtnHoverTex);
+            DestroyTex(ref _hopeAcceptTex);
+            DestroyTex(ref _hopeAcceptHoverTex);
+            if (ReferenceEquals(Instance, this)) Instance = null;
+        }
+
+        private static void DestroyTex(ref Texture2D tex)
+        {
+            if (tex != null)
+            {
+                UnityEngine.Object.Destroy(tex);
+                tex = null;
+            }
         }
 
         private static bool SafeConfirmationDeclinePrefix(ConfirmationDialogBhv __instance)
@@ -2969,7 +3000,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
             if (widget != null && widget.isActiveAndEnabled && widget.gameObject.activeInHierarchy)
             {
-                _applyingRemote = true;
+                _applyingRemoteDepth++;
                 try
                 {
                     CoopDiagLog.Write("ENTER_NODE_APPLY", "Triggering EnterNodeScreenWidgetBhv.OnInteractButton()");
@@ -2983,7 +3014,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
                 finally
                 {
-                    _applyingRemote = false;
+                    _applyingRemoteDepth--;
                 }
             }
 
@@ -3011,7 +3042,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 IReadOnlyItemInstance[] items = _pendingHostLootItems;
                 _pendingHostLootItems = null;
                 _pendingHostLootAt = -1f;
-                _applyingRemote = true;
+                _applyingRemoteDepth++;
                 try
                 {
                     cui.ShowLoot(
@@ -3025,7 +3056,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
                 finally
                 {
-                    _applyingRemote = false;
+                    _applyingRemoteDepth--;
                 }
                 CoopDiagLog.Write("LOOT_CATCHUP_OPEN", $"count={items.Length}");
                 return true;
@@ -3185,9 +3216,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         CoopDiagLog.Write("LOOT_WINDOW_MATCH", $"count={hostList.Count}");
                         return;
                     }
-
-                    bool prevApplying = _applyingRemote;
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         localInv.Reset(hostList, condense: false);
@@ -3197,7 +3226,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     }
                     finally
                     {
-                        _applyingRemote = prevApplying;
+                        _applyingRemoteDepth--;
                     }
 
                     CoopDiagLog.Write("LOOT_WINDOW_PATCH", $"replacedWith={hostList.Count}");
@@ -3310,7 +3339,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (screen.ScreenState != UiScreenState.Open) return false;
             if (screen.IsBlockingCloseAction || !screen.IsAllowedToClose) return false;
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 screen.TryCloseScreen();
@@ -3328,7 +3357,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -3344,7 +3373,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (screen.ScreenState != UiScreenState.Open) return false;
             if (screen.IsBlockingCloseAction || !screen.IsAllowedToClose) return false;
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 screen.TryCloseScreen();
@@ -3357,7 +3386,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -3617,7 +3646,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (RestApplyEffects7Method != null)
                 {
-                    RestWidgetBhv targetObj = anyWidget ?? Resources.FindObjectsOfTypeAll<RestWidgetBhv>().FirstOrDefault();
+                    RestWidgetBhv targetObj = anyWidget ?? Resources.FindObjectsOfTypeAll<RestWidgetBhv>()
+                        .FirstOrDefault(w => w != null && w.gameObject.scene.IsValid());
                     if (targetObj != null)
                     {
                         foreach (var actor in targets)
