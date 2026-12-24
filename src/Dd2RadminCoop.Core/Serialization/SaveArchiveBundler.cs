@@ -70,6 +70,11 @@ namespace Dd2RadminCoop.Core.Serialization
 
         public static byte[] PackDirectory(string rootDir, out int fileCount)
         {
+            return PackDirectory(rootDir, null, out fileCount);
+        }
+
+        public static byte[] PackDirectory(string rootDir, Func<string, bool> relativePathFilter, out int fileCount)
+        {
             if (string.IsNullOrWhiteSpace(rootDir) || !Directory.Exists(rootDir))
             {
                 throw new DirectoryNotFoundException($"Save directory not found: {rootDir}");
@@ -77,6 +82,12 @@ namespace Dd2RadminCoop.Core.Serialization
 
             string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             var files = Directory.GetFiles(fullRoot, "*", SearchOption.AllDirectories)
+                .Where(f =>
+                {
+                    if (relativePathFilter == null) return true;
+                    string rel = f.Substring(fullRoot.Length + 1).Replace('\\', '/');
+                    return relativePathFilter(rel);
+                })
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
 

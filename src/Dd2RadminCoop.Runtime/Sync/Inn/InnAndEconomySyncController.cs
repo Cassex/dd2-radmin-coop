@@ -197,6 +197,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private float _pendingGameResultsContinueUntil = -1f;
         private float _pendingDoomResetContinueUntil = -1f;
         private float _pendingTorchCompletionContinueUntil = -1f;
+        private float _pendingAutoConfirmInnEmbarkUntil = -1f;
         private StoryChoicesSyncPacket _lastHostStoryChoicesPacket;
         private UnityEngine.Object _cachedStoryBhv;
         private float _nextStoryCheckTime;
@@ -337,6 +338,28 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 postfix: postfix != null ? new HarmonyMethod(typeof(InnAndEconomySyncController), postfix) : null);
         }
 
+        public void Reset()
+        {
+            _pendingStoryChoices = null;
+            _storyChoicesAppliedForCurrentStory = false;
+            _guestWaitingStoryChoicesSince = -1f;
+            _pendingStorySelection = null;
+            _pendingStorySelectionQueuedAt = 0f;
+            _pendingEnterNodeInteractUntil = -1f;
+            _pendingGameResultsContinueUntil = -1f;
+            _pendingDoomResetContinueUntil = -1f;
+            _pendingTorchCompletionContinueUntil = -1f;
+            _pendingAutoConfirmInnEmbarkUntil = -1f;
+            _pendingGearPatchAt = -1f;
+            _pendingHostRunValuePatchAt = -1f;
+            _pendingHostLootItems = null;
+            _pendingHostLootAt = -1f;
+            _collectHopeState = CollectHopePromptState.None;
+            _lastHostStoryChoicesPacket = null;
+            _cachedStoryBhv = null;
+            _nextStoryCheckTime = 0f;
+        }
+
         public void OnModeChanged(GameModeType newMode)
         {
             _pendingStoryChoices = null;
@@ -344,7 +367,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             _guestWaitingStoryChoicesSince = -1f;
             _pendingStorySelection = null;
             _pendingEnterNodeInteractUntil = -1f;
-            if (newMode != GameModeType.DRIVING && newMode != GameModeType.LOADING)
+            _pendingAutoConfirmInnEmbarkUntil = -1f;
+            if (newMode != GameModeType.DRIVING && newMode != GameModeType.LOADING && newMode != GameModeType.RESULTS)
             {
                 _pendingGameResultsContinueUntil = -1f;
                 _pendingDoomResetContinueUntil = -1f;
@@ -440,6 +464,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 else if (TryCloseWidgetScreenNow<TorchCompletionWidgetBhv>())
                 {
                     _pendingTorchCompletionContinueUntil = -1f;
+                }
+            }
+
+            if (_pendingAutoConfirmInnEmbarkUntil > 0f)
+            {
+                if (Time.unscaledTime > _pendingAutoConfirmInnEmbarkUntil)
+                {
+                    _pendingAutoConfirmInnEmbarkUntil = -1f;
+                }
+                else if (TryConfirmOpenInnEmbarkDialog())
+                {
+                    _pendingAutoConfirmInnEmbarkUntil = -1f;
                 }
             }
 
@@ -633,6 +669,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             bool isEmbarkAction = req.ActionType == InnEconomyActionType.TriggerEmbark
                 || (req.ActionType == InnEconomyActionType.CloseSubScreen && subKey == "InnEmbarkConfirm");
+
+            if (isEmbarkAction && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                return;
+            }
 
             if (!isEconomyAction)
             {
@@ -956,6 +998,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                                         Traverse.Create(innPres).Method("OnEmbark").GetValue();
                                         applied = true;
                                     }
+                                }
+                                if (applied && !TryConfirmOpenInnEmbarkDialog())
+                                {
+                                    _pendingAutoConfirmInnEmbarkUntil = Time.unscaledTime + 2.0f;
                                 }
                                 CoopDiagLog.Write("CONFIRM_DIALOG_FALLBACK", $"type=InnEmbark applied={applied}");
                             }
@@ -1600,6 +1646,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private bool DispatchFirstWinsAction(InnEconomyCommandPacket pkt, bool isEconomyAction, bool isEmbarkAction)
         {
             var rules = _getRules();
+            if (isEmbarkAction && _net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                _pushToast("Дождитесь загрузки напарника перед выездом");
+                return false;
+            }
+
             if (!isEconomyAction)
             {
                 bool allowed = isEmbarkAction
@@ -2198,6 +2250,29 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
         }
 
+        private bool TryConfirmOpenInnEmbarkDialog()
+        {
+            foreach (var dlg in UnityEngine.Object.FindObjectsOfType<ConfirmationDialogBhv>())
+            {
+                if (dlg == null || !dlg.isActiveAndEnabled) continue;
+                if (dlg.DialogType == CommonUiBhv.ConfirmationDialogType.InnEmbark)
+                {
+                    bool prev = _applyingRemote;
+                    _applyingRemote = true;
+                    try
+                    {
+                        AccessTools.Method(typeof(ConfirmationDialogBhv), "OnConfirmPressed")?.Invoke(dlg, null);
+                    }
+                    finally
+                    {
+                        _applyingRemote = prev;
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private static bool StoryChoicePrefix(StoryChoiceButtonBhv __instance)
         {
             var inst = Instance;
@@ -2205,6 +2280,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (Dd2RadminCoop.Plugin.UI.CoopInput.IsRightMouseHeld()) return false;
 
             var buttons = UnityEngine.Object.FindObjectsOfType<StoryChoiceButtonBhv>()
+                .Where(b => b != null && b.isActiveAndEnabled)
                 .OrderBy(b => b.transform.GetSiblingIndex())
                 .ToArray();
             int idx = Array.IndexOf(buttons, __instance);

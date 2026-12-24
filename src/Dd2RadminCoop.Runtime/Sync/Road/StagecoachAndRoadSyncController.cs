@@ -134,6 +134,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private readonly HashSet<int> _nonIntersectionEventIds = new HashSet<int>();
         private readonly HashSet<int> _narrationPanelEventIds = new HashSet<int>();
         private readonly HashSet<int> _nonNarrationPanelEventIds = new HashSet<int>();
+        private readonly HashSet<int> _forcedRoadEventIds = new HashSet<int>();
         private int? _pendingForkOptionIndex;
         private float _pendingForkOptionQueuedAt;
 
@@ -196,7 +197,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 harmony.Patch(
                     SpawnActorBarkMethod,
                     prefix: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkPrefix)),
-                    postfix: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkPostfix)));
+                    postfix: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkPostfix)),
+                    finalizer: new HarmonyMethod(typeof(StagecoachAndRoadSyncController), nameof(SpawnActorBarkFinalizer)));
             }
             PatchIfFound(harmony, typeof(Localization), "NextRandomStringsIndex",
                 prefix: nameof(NextRandomStringsIndexPrefix), postfix: nameof(NextRandomStringsIndexPostfix));
@@ -437,6 +439,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             _pendingMinimapScoutSyncAt = -1f;
             _targetCoachState = null;
             _lastAppliedCoachSeq = 0;
+            _reachedNodeCounter = 0;
+            _forcedRoadEventIds.Clear();
+            _pendingBanterVariants.Clear();
+            _recentGameplayBarks.Clear();
         }
 
         private bool IsIntersectionRoadEvent(RoadEventBhv ev)
@@ -579,6 +585,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                         CoopDiagLog.Write("ROAD_EVENT_APPLY", $"key={roadEventId} obj={best.gameObject.name} dist={bestDist:F1}");
                     }
 
+                    _forcedRoadEventIds.Add(best.GetInstanceID());
                     _forcingRoadEvent = true;
                     try
                     {
@@ -644,6 +651,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 _nonIntersectionEventIds.Clear();
                 _narrationPanelEventIds.Clear();
                 _nonNarrationPanelEventIds.Clear();
+                _forcedRoadEventIds.Clear();
+                _reachedNodeCounter = 0;
+                _pendingMinimapScoutSyncAt = -1f;
                 _pendingForkOptionIndex = null;
                 _pendingBanterVariants.Clear();
                 _recentGameplayBarks.Clear();
@@ -721,9 +731,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             Quaternion r = rootTr.rotation;
 
             // m_body is kinematic (velocity is always 0), so pack horse/motion telemetry into VelX/Y/Z
-            float speedRatio = vehicle.GetSpeedRatio();
-            float turnRatio = vehicle.GetTurnSpeedRatio();
-            float scalarSpeed = vehicle.GetSpeed();
+            bool syncLocked = Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive;
+            float speedRatio = syncLocked ? 0f : vehicle.GetSpeedRatio();
+            float turnRatio = syncLocked ? 0f : vehicle.GetTurnSpeedRatio();
+            float scalarSpeed = syncLocked ? 0f : vehicle.GetSpeed();
 
             Rigidbody coachBody = vehicle.VehicleRigidbody;
             GameObject wagonObj = vehicle.GetCoachGObj();
@@ -889,7 +900,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private void ResolveForkFirstWinsOnHost(int optionIndex, byte initiatorPeerId)
         {
             string key = $"fork-{_reachedNodeCounter}";
-            if (!_arbiter.TryClaim(key, Time.unscaledTime, 1.5))
+            if (!_arbiter.TryClaim(key, Time.unscaledTime, 8.0))
             {
                 if (initiatorPeerId == SessionRules.GuestPeerId)
                 {
@@ -1180,9 +1191,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             var inst = Instance;
             if (inst == null || !inst._net.IsPartnerConnected) return true;
-            // Always allow intersection RoadEventBhv (contains TriggerIntersectionBhv) to run on Passenger
-            // so road fork choices (RoadIndicatorUIBhv) always appear for both players!
-            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || inst.IsIntersectionRoadEvent(__instance);
+            // Always allow intersection RoadEventBhv (contains TriggerIntersectionBhv) and forced partner events to run on Passenger
+            // so road fork choices (RoadIndicatorUIBhv) and forced event coroutines always complete!
+            bool isForced = __instance != null && inst._forcedRoadEventIds.Contains(__instance.GetInstanceID());
+            return inst.IsLocalPlayerDriver || inst._forcingRoadEvent || isForced || inst.IsIntersectionRoadEvent(__instance);
         }
 
         private static void RoadEventSequencePrefix(RoadEventBhv __instance)
@@ -1479,8 +1491,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             if (inst._net.IsHost)
             {
                 int capturedIdx = inst._capturedBarkRandomIndex;
-                inst._capturingBarkRandomIndex = false;
-                inst._capturedBarkRandomIndex = -1;
 
                 if (actorGuid == 0 || string.IsNullOrEmpty(barkKey)) return;
 
@@ -1500,7 +1510,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             else if (inst._net.IsGuest && !inst._applyingRemoteBark)
             {
-                inst._forcedBarkRandomIndex = -1;
                 if (inst._inGameplayBanterDepth > 0 && !ReferenceEquals(__result, null) && __result != null && !string.IsNullOrEmpty(barkKey))
                 {
                     inst.PruneStaleBarkTrackers();
@@ -1513,6 +1522,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     });
                 }
             }
+        }
+
+        private static Exception SpawnActorBarkFinalizer(Exception __exception)
+        {
+            var inst = Instance;
+            if (inst != null)
+            {
+                inst._capturingBarkRandomIndex = false;
+                inst._capturedBarkRandomIndex = -1;
+                inst._forcedBarkRandomIndex = -1;
+            }
+            return __exception;
         }
 
         private static bool NextRandomStringsIndexPrefix(int stringCount, ref int __result)

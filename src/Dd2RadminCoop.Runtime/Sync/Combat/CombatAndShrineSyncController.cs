@@ -112,9 +112,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private int _lastHostStartTurnTurn = -1;
         private uint _lastHostStartTurnActorGuid;
         private byte[] _lastHostStartTurnRngCompressed;
+        private string _lastSentAutoSelfKey = string.Empty;
 
         public uint ActiveShrineHeroGuid { get; private set; }
         public byte? ActiveShrineOwnerPeerId { get; private set; }
+
+        public void RestoreShrineContext(uint heroActorGuid, byte? ownerPeerId)
+        {
+            ActiveShrineHeroGuid = heroActorGuid;
+            ActiveShrineOwnerPeerId = ownerPeerId;
+        }
 
         public CombatAndShrineSyncController(
             Harmony harmony,
@@ -220,14 +227,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastObservedRound = -1;
             _combatWaveIndex = 0;
             _lastSentSkillPreviewKey = string.Empty;
+            _lastSentAutoSelfKey = string.Empty;
             _softResync?.Reset();
         }
 
         private void ResetWaveSyncState(bool clearPendingIncoming = true)
         {
-            _incomingQueue.Clear();
             if (clearPendingIncoming)
             {
+                _incomingQueue.Clear();
                 _pendingTurnOrderByRound.Clear();
                 _pendingTurnOrderRngByRound.Clear();
                 _pendingTurnRngByKey.Clear();
@@ -256,6 +264,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastHostStartTurnRngCompressed = null;
             _lastVerifiedRound = -1;
             _lastVerifiedTurn = -1;
+            _lastSentAutoSelfKey = string.Empty;
             _softResync?.Reset();
         }
 
@@ -1235,14 +1244,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                         }
                         string pendingKeys = string.Join(",", inst._pendingTurnOrderByRound.Keys);
                         CoopDiagLog.Write("WAIT_TIMEOUT", $"Pre-BEFORE_TURN TurnOrder r={expectedRound} timed out after 3500ms pending=[{pendingKeys}]");
+                        inst._lastAppliedTurnOrderRound = expectedRound;
                         inst._guestWaitingTurnOrderSince = -1f;
                         inst._guestWaitingTurnOrderRound = -1;
                     }
                 }
 
-                // 2) BEFORE entering START_TURN (or fallback if already in BEFORE_TURN/START_TURN after checkpoint LOAD):
+                // 2) BEFORE entering START_TURN (or fallback if already in BEFORE_TURN after checkpoint LOAD):
                 //    ensure Host's BattleTurnOrder and pre-START_TURN RNG are applied BEFORE SetState(START_TURN) runs OnEnterState & EventBattleStateChanged!
-                if (nextQueued == BattleState.START_TURN || cur == BattleState.BEFORE_TURN || cur == BattleState.START_TURN)
+                if (nextQueued == BattleState.START_TURN || cur == BattleState.BEFORE_TURN)
                 {
                     if (round > 0 && inst._lastAppliedTurnOrderRound < round)
                     {
@@ -1522,7 +1532,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _lastSentSkillPreviewKey = dedupeKey;
 
             CoopDiagLog.Write("SKILL_PREVIEW_OUT", $"actor={actorGuid} skill={safeSkillId}");
-            inst._net.SendBulkOrPing(PacketType.CombatSkillPreview, new CombatSkillPreviewPacket
+            inst._net.SendReliable(PacketType.CombatSkillPreview, new CombatSkillPreviewPacket
             {
                 ActorGuid = actorGuid,
                 SkillId = safeSkillId
@@ -1642,6 +1652,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             // Validate skill usability first (matches ActorInstance.SetSelectedSkill guard)
             if (__instance.Controller == null || !__instance.Controller.GetIsValidSkill(skillId)) return true;
+
+            string autoSelfKey = $"{combat.CurrentRound}:{combat.CurrentTurn}:{actorGuid}:{skillId ?? string.Empty}";
+            if (string.Equals(inst._lastSentAutoSelfKey, autoSelfKey, StringComparison.Ordinal))
+            {
+                return true;
+            }
+            inst._lastSentAutoSelfKey = autoSelfKey;
 
             // Auto-self-target skills (such as pass_heal / Recover) set SelectedTargetActorGuid directly
             // inside SetSelectedSkill and NEVER fire EventSkillTargetSelected.Trigger — broadcast here!

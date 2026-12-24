@@ -36,6 +36,7 @@ namespace Dd2RadminCoop.Plugin
         private Func<Dictionary<string, object>> _runtimeShutdownForHotReload;
 
         private int _generation;
+        private int _loadAttemptCounter;
         private string _lastLoadedStamp = string.Empty;
         private string _loadedAtText = string.Empty;
         private string _lastReloadError = string.Empty;
@@ -213,9 +214,10 @@ namespace Dd2RadminCoop.Plugin
         private void LoadRuntimeGeneration(string reason, bool isHotReload)
         {
             int nextGen = _generation + 1;
+            int asmSuffixId = ++_loadAttemptCounter;
             try
             {
-                LoadedRuntimeBundle bundle = _loader.LoadGeneration(nextGen);
+                LoadedRuntimeBundle bundle = _loader.LoadGeneration(asmSuffixId);
 
                 Type entryType = bundle.RuntimeAssembly.GetType(RuntimeEntryTypeName, throwOnError: true);
                 MethodInfo createMethod = entryType.GetMethod(RuntimeEntryMethodName, BindingFlags.Public | BindingFlags.Static);
@@ -258,9 +260,13 @@ namespace Dd2RadminCoop.Plugin
                 Exception root = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
                 _lastReloadError = $"{root.GetType().Name}: {root.Message}";
                 _reloadStatus = $"Ошибка загрузки поколения #{nextGen}";
-                _lastLoadedStamp = _loader.ReadCurrentStampSignature();
-                _pendingAutoStamp = _lastLoadedStamp;
-                Logger.LogError($"[HotReload] Сбой загрузки поколения #{nextGen}: {root}");
+                bool isTransientFileError = root is IOException || root is BadImageFormatException;
+                if (!isTransientFileError)
+                {
+                    _lastLoadedStamp = _loader.ReadCurrentStampSignature();
+                    _pendingAutoStamp = _lastLoadedStamp;
+                }
+                Logger.LogError($"[HotReload] Сбой загрузки поколения #{nextGen} (transient={isTransientFileError}): {root}");
             }
         }
 

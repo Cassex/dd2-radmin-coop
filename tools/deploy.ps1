@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Configuration = "Release",
     [string]$GameDir = "D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II",
     [switch]$HotReload
@@ -61,7 +61,9 @@ Copy-Item -LiteralPath (Join-Path $runtimeOut "Dd2RadminCoop.Runtime.dll") -Dest
 # Atomically update hotreload.stamp AFTER both DLLs are written
 $stampValue = "$([DateTime]::UtcNow.ToString('O'))|$([Guid]::NewGuid().ToString('N'))"
 $stampPath = Join-Path $runtimeDir "hotreload.stamp"
-[System.IO.File]::WriteAllText($stampPath, $stampValue, (New-Object System.Text.UTF8Encoding($false)))
+$stampTmp = "$stampPath.tmp"
+[System.IO.File]::WriteAllText($stampTmp, $stampValue, (New-Object System.Text.UTF8Encoding($false)))
+Move-Item -LiteralPath $stampTmp -Destination $stampPath -Force
 
 if ($HotReload) {
     Write-Host "Hot-reload payload deployed to: $runtimeDir" -ForegroundColor Green

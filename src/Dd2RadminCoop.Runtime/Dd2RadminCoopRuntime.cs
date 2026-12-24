@@ -83,6 +83,7 @@ namespace Dd2RadminCoop.Plugin
         private float _modeMismatchSince = -1f;
         private float _guestInMenuSince = -1f;
         private float _lastAutoCatchupAt = -999f;
+        private float _lastHostForceSyncRequestAt = -999f;
         private float _hostWaitingGuestLoadUntil = -1f;
         private float _highLatencySince = -1f;
         private float _delayLockSuppressedUntil = -1f;
@@ -241,6 +242,9 @@ namespace Dd2RadminCoop.Plugin
             Arbiter.Reset();
             SceneTransitions.ResetForNewSession();
             CampaignSync.Reset();
+            RoadSync.ResetPendingRoadState();
+            InnSync.Reset();
+            DeterministicRngPatch.ActiveRunSeed = 0;
             CursorOverlay.Reset();
             Votes.Cancel();
             Barrier.Reset();
@@ -248,6 +252,7 @@ namespace Dd2RadminCoop.Plugin
             _modeMismatchSince = -1f;
             _guestInMenuSince = -1f;
             _lastAutoCatchupAt = -999f;
+            _lastHostForceSyncRequestAt = -999f;
             _hostWaitingGuestLoadUntil = -1f;
             ResetDelaySyncLock();
             CoopDiagLog.Write("SESSION_RESET", $"reason={reason} epoch={Net.SessionEpoch}");
@@ -273,6 +278,11 @@ namespace Dd2RadminCoop.Plugin
                 bag["PartnerModeName"] = !string.IsNullOrEmpty(_partnerModeName) ? _partnerModeName : (preserveSkip ? _hotReloadExpectedMode : string.Empty);
                 bag["DeterministicRngActive"] = DeterministicRngPatch.IsCoopDeterministicActive;
                 bag["ActiveRunSeed"] = DeterministicRngPatch.ActiveRunSeed;
+                bag["ActiveShrineHeroGuid"] = CombatSync.ActiveShrineHeroGuid;
+                if (CombatSync.ActiveShrineOwnerPeerId.HasValue)
+                {
+                    bag["ActiveShrineOwnerPeerId"] = CombatSync.ActiveShrineOwnerPeerId.Value;
+                }
 
                 // SessionRules primitives
                 bag["RulesDriverPeerId"] = Rules.DriverPeerId;
@@ -333,6 +343,11 @@ namespace Dd2RadminCoop.Plugin
                 if (bag.TryGetValue("DeterministicRngActive", out object detObj) && detObj is bool det)
                 {
                     DeterministicRngPatch.IsCoopDeterministicActive = det;
+                }
+                if (bag.TryGetValue("ActiveShrineHeroGuid", out object shrineGuidObj) && shrineGuidObj is uint shrineGuid && shrineGuid != 0)
+                {
+                    byte? shrineOwner = bag.TryGetValue("ActiveShrineOwnerPeerId", out object soObj) && soObj is byte so ? so : (byte?)null;
+                    CombatSync.RestoreShrineContext(shrineGuid, shrineOwner);
                 }
 
                 // 2) Restore SessionRules
@@ -935,13 +950,15 @@ namespace Dd2RadminCoop.Plugin
                 }
             }
 
-            if (Net.IsHost && Net.IsPartnerConnected && !IsAnyDevTransitionActive && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
+            if (Net.IsHost && Net.IsPartnerConnected && !IsAnyDevTransitionActive && !Checkpoints.IsAwaitingGuestAck && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
             {
+                float lastSendRef = Math.Max(_lastAutoCatchupAt, Checkpoints.LastHostCheckpointSentAt);
                 string hostModeStr = mode.ToString();
                 bool partnerMismatched = !string.IsNullOrEmpty(_partnerModeName)
                     && _partnerModeName != hostModeStr
                     && _partnerModeName != "LOADING"
                     && _partnerModeName != "MAIN_MENU"
+                    && _partnerModeName != "UNDETERMINED"
                     && mode != GameModeType.COMBAT;
 
                 if (partnerMismatched)
@@ -950,7 +967,7 @@ namespace Dd2RadminCoop.Plugin
                     {
                         _modeMismatchSince = Time.unscaledTime;
                     }
-                    else if (Time.unscaledTime - _modeMismatchSince > 5.0f && Time.unscaledTime - _lastAutoCatchupAt > 12.0f)
+                    else if (Time.unscaledTime - _modeMismatchSince > 5.0f && Time.unscaledTime - lastSendRef > 12.0f)
                     {
                         _lastAutoCatchupAt = Time.unscaledTime;
                         _modeMismatchSince = -1f;
@@ -970,7 +987,7 @@ namespace Dd2RadminCoop.Plugin
                     {
                         _guestInMenuSince = Time.unscaledTime;
                     }
-                    else if (Time.unscaledTime - _guestInMenuSince > 8.0f && Time.unscaledTime - _lastAutoCatchupAt > 12.0f)
+                    else if (Time.unscaledTime - _guestInMenuSince > 8.0f && Time.unscaledTime - lastSendRef > 12.0f)
                     {
                         _lastAutoCatchupAt = Time.unscaledTime;
                         _guestInMenuSince = -1f;
@@ -985,6 +1002,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             Checkpoints.Tick(Rules);
+            SoftResync.FlushDeferredCombatPatchIfSafe();
             TickDelaySyncLock(mode);
             if (!Net.IsGuest && Time.unscaledTime >= _nextOwnershipMonitorAt)
             {
@@ -1046,6 +1064,7 @@ namespace Dd2RadminCoop.Plugin
             if (next == GameModeType.MAIN_MENU)
             {
                 CombatSync.ResetCombatSyncState();
+                DeterministicRngPatch.ActiveRunSeed = 0;
             }
 
             CursorOverlay.OnModeChanged();
@@ -1479,6 +1498,7 @@ namespace Dd2RadminCoop.Plugin
                 {
                     int cp = reader.GetInt();
                     _hostWaitingGuestLoadUntil = -1f;
+                    Checkpoints.NotifyGuestCheckpointAck(cp);
                     Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
                     if (Net.IsHost)
                     {
@@ -1516,6 +1536,12 @@ namespace Dd2RadminCoop.Plugin
                     bool fullCp = reader.GetBool();
                     if (Net.IsHost)
                     {
+                        if (Time.unscaledTime - _lastHostForceSyncRequestAt < 5.0f)
+                        {
+                            Logger.LogInfo("[Net] Повторный ForceSyncRequest от Гостя проигнорирован (rate-limit 5 с).");
+                            break;
+                        }
+                        _lastHostForceSyncRequestAt = Time.unscaledTime;
                         Ui.PushToast($"{Net.PartnerName} запросил принудительную синхронизацию");
                         ExecuteForceSyncOnHost(fullCp);
                     }

@@ -1457,35 +1457,45 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (_waitingPartnerBossSignature)
             {
-                if (Event.current != null)
-                {
-                    EventType et = Event.current.type;
-                    if (et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag
-                        || et == EventType.ScrollWheel || et == EventType.KeyDown || et == EventType.KeyUp)
-                    {
-                        Event.current.Use();
-                    }
-                }
-
-                if (Event.current != null && Event.current.type != EventType.Repaint) return;
-
-                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _sigDimTex);
-
                 int dots = ((int)(Time.unscaledTime * 2.5f)) % 4;
                 string dotStr = new string('.', dots);
 
                 float w = 440f;
-                float h = string.IsNullOrEmpty(_signedBossDisplayName) ? 78f : 100f;
+                float h = string.IsNullOrEmpty(_signedBossDisplayName) ? 116f : 140f;
                 Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+                Rect cancelBtn = new Rect(box.x + (box.width - 140f) * 0.5f, box.yMax - 40f, 140f, 28f);
 
-                GUI.Box(box, GUIContent.none, _sigTitleStyle);
-                GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
-                    $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
-
-                if (!string.IsNullOrEmpty(_signedBossDisplayName))
+                if (Event.current != null && Event.current.type == EventType.Repaint)
                 {
-                    GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
-                        $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                    GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _sigDimTex);
+
+                    GUI.Box(box, GUIContent.none, _sigTitleStyle);
+                    GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
+                        $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
+
+                    if (!string.IsNullOrEmpty(_signedBossDisplayName))
+                    {
+                        GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
+                            $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                    }
+                }
+
+                if (GUI.Button(cancelBtn, "Отмена"))
+                {
+                    ClearBossSignatureState(restoreButtons: true);
+                    _pushToast("Ожидание подписи компаньона отменено");
+                    return;
+                }
+
+                if (Event.current != null)
+                {
+                    EventType et = Event.current.type;
+                    if ((et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag
+                        || et == EventType.ScrollWheel || et == EventType.KeyDown || et == EventType.KeyUp)
+                        && !cancelBtn.Contains(Event.current.mousePosition))
+                    {
+                        Event.current.Use();
+                    }
                 }
                 return;
             }
