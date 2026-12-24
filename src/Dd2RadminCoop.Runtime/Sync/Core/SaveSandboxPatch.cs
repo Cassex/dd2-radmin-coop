@@ -14,6 +14,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
     public static class SaveSandboxPatch
     {
         private static bool _installed;
+        private static bool _patchInstalled;
         private static bool _sandboxActive;
         private static string _originalDefaultPath;
         private static string _originalBackupPath;
@@ -21,7 +22,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private static ManualLogSource _log;
 
         public static string GuestSandboxRoot { get; private set; }
-        public static bool IsSandboxActive => _sandboxActive;
+        public static bool IsSandboxActive => _sandboxActive && _patchInstalled;
+
+        public static bool IsPathInsideSandbox(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || string.IsNullOrWhiteSpace(GuestSandboxRoot))
+            {
+                return false;
+            }
+            try
+            {
+                string root = Path.GetFullPath(GuestSandboxRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string candidate = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                return string.Equals(candidate, root, StringComparison.OrdinalIgnoreCase)
+                    || candidate.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
 
         public static void Install(Harmony harmony, ManualLogSource log)
         {
@@ -36,15 +56,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (getter != null)
             {
                 harmony.Patch(getter, postfix: new HarmonyMethod(typeof(SaveSandboxPatch), nameof(SaveParentDirPostfix)));
+                _patchInstalled = true;
+                _log?.LogInfo($"[Sandbox] Песочница гостя готова: {GuestSandboxRoot}");
+            }
+            else
+            {
+                _patchInstalled = false;
+                _log?.LogError("[Sandbox] КРИТИЧНО: не найден геттер SaveUtils.SAVE_PARENT_DIR — песочница гостя отключена для защиты личных сейвов!");
             }
 
             _installed = true;
-            _log?.LogInfo($"[Sandbox] Песочница гостя готова: {GuestSandboxRoot}");
         }
 
         public static void ActivateGuestSandbox()
         {
             if (_sandboxActive) return;
+            if (!_patchInstalled)
+            {
+                _log?.LogError("[Sandbox] КРИТИЧНО: отказ активации песочницы, т.к. Harmony-патч SaveUtils.SAVE_PARENT_DIR не установлен!");
+                return;
+            }
 
             try
             {
@@ -68,7 +99,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _log?.LogWarning($"[Sandbox] Ошибка активации песочницы: {ex}");
+                _sandboxActive = false;
+                _log?.LogError($"[Sandbox] Ошибка активации песочницы: {ex}");
             }
         }
 
@@ -118,6 +150,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             try
             {
+                if (!_patchInstalled)
+                {
+                    _log?.LogError("[Sandbox] КРИТИЧНО: после hot-reload патч SaveUtils.SAVE_PARENT_DIR не установлен!");
+                    return;
+                }
                 if (!string.IsNullOrEmpty(GuestSandboxRoot))
                 {
                     Directory.CreateDirectory(GuestSandboxRoot);

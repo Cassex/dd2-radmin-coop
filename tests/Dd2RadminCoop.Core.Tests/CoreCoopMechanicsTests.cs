@@ -646,5 +646,67 @@ namespace Dd2RadminCoop.Core.Tests
             Assert.Equal(25u, decoded.ActorGuid);
             Assert.Equal("pd_noxious_blast", decoded.SkillId);
         }
+
+        [Fact]
+        public void SaveArchiveBundler_BlocksDeflateBomb_DosNames_AndPreservesExistingDirOnCorruptBundle()
+        {
+            // 1) Deflate bomb cap in DecompressUtf8
+            string big = new string('A', 200 * 1024);
+            byte[] compressedBig = SaveArchiveBundler.CompressUtf8(big);
+            Assert.Throws<InvalidDataException>(() => SaveArchiveBundler.DecompressUtf8(compressedBig, maxBytes: 64 * 1024));
+            Assert.Equal(big, SaveArchiveBundler.DecompressUtf8(compressedBig, maxBytes: 512 * 1024));
+
+            // 2) Windows DOS reserved names and traversal blocked
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("CON"));
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("sub/NUL.json"));
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("COM1.txt"));
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("dir/file."));
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("dir/file "));
+            Assert.False(SaveArchiveBundler.IsSafeRelativePath("../escape.json"));
+            Assert.True(SaveArchiveBundler.IsSafeRelativePath("profile_1_runs/run_a/run.json"));
+
+            // 3) Corrupt bundle must NOT wipe existing target directory (staging unpack)
+            string tempDir = Path.Combine(Path.GetTempPath(), "dd2r_stage1_test_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                string sentinel = Path.Combine(tempDir, "keep_me.txt");
+                File.WriteAllText(sentinel, "safe");
+
+                byte[] garbage = SaveArchiveBundler.CompressUtf8("not-a-valid-bundle");
+                Assert.Throws<InvalidDataException>(() => SaveArchiveBundler.UnpackToDirectory(garbage, tempDir, cleanExisting: true));
+                Assert.True(File.Exists(sentinel));
+                Assert.Equal("safe", File.ReadAllText(sentinel));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+        }
+
+        [Fact]
+        public void SaveChunkAssembler_EnforcesLimits_AndRaisesBundleFailedOnHashMismatch()
+        {
+            var assembler = new SaveChunkAssembler();
+            string failedReason = null;
+            assembler.BundleFailed += (_, reason) => failedReason = reason;
+
+            // Oversized chunk count rejected without allocating huge array
+            assembler.BeginCheckpoint(new SaveBundleMetadata { CheckpointId = 1 }, SaveChunkAssembler.MaxChunks + 1);
+            Assert.NotNull(failedReason);
+
+            // Oversized single chunk rejected
+            failedReason = null;
+            assembler.BeginCheckpoint(new SaveBundleMetadata { CheckpointId = 2, ContentHashHex = "0000" }, 1);
+            assembler.PushChunk(2, 0, 1, new byte[SaveChunkAssembler.MaxChunkBytes + 1]);
+            Assert.NotNull(failedReason);
+
+            // Hash mismatch raises BundleFailed instead of throwing
+            failedReason = null;
+            assembler.BeginCheckpoint(new SaveBundleMetadata { CheckpointId = 3, ContentHashHex = "deadbeefdeadbeef" }, 1);
+            assembler.PushChunk(3, 0, 1, new byte[] { 1, 2, 3, 4 });
+            Assert.NotNull(failedReason);
+            Assert.Contains("hash mismatch", failedReason, StringComparison.OrdinalIgnoreCase);
+        }
     }
 }

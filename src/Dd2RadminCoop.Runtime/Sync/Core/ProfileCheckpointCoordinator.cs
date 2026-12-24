@@ -325,6 +325,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 try
                 {
                     string guestProfilesDir = SaveUtils.PROFILES_SAVE_ROOT_PATH;
+                    if (!SaveSandboxPatch.IsSandboxActive || !SaveSandboxPatch.IsPathInsideSandbox(guestProfilesDir))
+                    {
+                        _log.LogError($"[Checkpoint] КРИТИЧНО: распаковка заблокирована — путь вне песочницы гостя (active={SaveSandboxPatch.IsSandboxActive}, dir='{guestProfilesDir}').");
+                        _guestPendingMeta = null;
+                        return;
+                    }
                     SaveArchiveBundler.UnpackToDirectory(_guestPendingBundle, guestProfilesDir, cleanExisting: true);
                     if (string.Equals(_guestPendingMeta.HostGameMode, "DRIVING", StringComparison.OrdinalIgnoreCase))
                     {

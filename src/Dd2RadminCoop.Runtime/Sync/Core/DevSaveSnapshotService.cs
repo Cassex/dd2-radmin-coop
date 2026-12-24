@@ -203,9 +203,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             try
             {
                 if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return false;
-                string fullSnapDir = Path.GetFullPath(SnapshotsDirectory);
+                string fullSnapDir = Path.GetFullPath(SnapshotsDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 string fullTarget = Path.GetFullPath(filePath);
-                if (!fullTarget.StartsWith(fullSnapDir, StringComparison.OrdinalIgnoreCase)) return false;
+                if (!fullTarget.StartsWith(fullSnapDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return false;
 
                 File.Delete(fullTarget);
                 log?.LogInfo($"[DevSaves] Удалён снимок: {Path.GetFileName(fullTarget)}");
@@ -276,22 +276,40 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     effectiveName = "Darkest";
                 }
 
+                // 0) Validate archive contains profile.json and safe paths BEFORE touching existing profile/runs
+                bool hasProfileJson = false;
+                using (var valMs = new MemoryStream(zipBytes))
+                using (var valArchive = new ZipArchive(valMs, ZipArchiveMode.Read))
+                {
+                    foreach (ZipArchiveEntry entry in valArchive.Entries)
+                    {
+                        if (string.IsNullOrEmpty(entry.Name)) continue;
+                        string norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+                        if (string.Equals(norm, "profile.json", StringComparison.OrdinalIgnoreCase))
+                        {
+                            using (var sr = new StreamReader(entry.Open(), Encoding.UTF8))
+                            {
+                                JObject.Parse(sr.ReadToEnd());
+                            }
+                            hasProfileJson = true;
+                        }
+                    }
+                }
+                if (!hasProfileJson)
+                {
+                    error = "В архиве сейва отсутствует корректный profile.json.";
+                    return false;
+                }
+
                 // 1) Automatic safety backup of the active profile before overwriting
                 if (File.Exists(targetProfileJsonPath))
                 {
-                    try
-                    {
-                        string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
-                        string bkZip = Path.Combine(BackupsDirectory, $"profile_{guid}_{stamp}.zip");
-                        PackProfileToCanonicalZip(profilesRoot, guid, bkZip);
-                        backupPath = bkZip;
-                        PruneOldBackups(MaxBackupsToKeep);
-                        log?.LogInfo($"[DevSaves] Создан автобэкап активного профиля GUID={guid}: {bkZip}");
-                    }
-                    catch (Exception bkEx)
-                    {
-                        log?.LogWarning($"[DevSaves] Не удалось создать автобэкап профиля GUID={guid}: {bkEx.Message}");
-                    }
+                    string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                    string bkZip = Path.Combine(BackupsDirectory, $"profile_{guid}_{stamp}.zip");
+                    PackProfileToCanonicalZip(profilesRoot, guid, bkZip);
+                    backupPath = bkZip;
+                    PruneOldBackups(MaxBackupsToKeep);
+                    log?.LogInfo($"[DevSaves] Создан автобэкап активного профиля GUID={guid}: {bkZip}");
                 }
 
                 // 2) Clean previous runs directory and companion files for targetProfileGuid
@@ -302,7 +320,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
                 Directory.CreateDirectory(runsDir);
 
-                string fullRunsDir = Path.GetFullPath(runsDir);
+                string fullRunsDir = Path.GetFullPath(runsDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 bool wroteProfileJson = false;
 
                 using (var ms = new MemoryStream(zipBytes))
@@ -349,7 +367,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             if (string.IsNullOrWhiteSpace(relRunPath)) continue;
 
                             string dstPath = Path.GetFullPath(Path.Combine(runsDir, relRunPath.Replace('/', Path.DirectorySeparatorChar)));
-                            if (!dstPath.StartsWith(fullRunsDir, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (!dstPath.StartsWith(fullRunsDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
 
                             string parent = Path.GetDirectoryName(dstPath);
                             if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
@@ -405,7 +423,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (!File.Exists(filePath)) return;
             var entry = archive.CreateEntry(entryName, System.IO.Compression.CompressionLevel.Optimal);
             using (var dst = entry.Open())
-            using (var src = File.OpenRead(filePath))
+            using (var src = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             {
                 src.CopyTo(dst);
             }

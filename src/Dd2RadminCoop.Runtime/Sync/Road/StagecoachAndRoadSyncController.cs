@@ -277,16 +277,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             bool amDriver = IsLocalPlayerDriver;
             _wasDriverLastTick = amDriver;
             _lastAppliedCoachSeq = 0;
+            var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
             if (amDriver)
             {
                 _targetCoachState = null;
+                RestoreVehicleDrivingMode(vehicle);
             }
-            var vehicle = UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
-            if (vehicle != null && !amDriver)
+            else if (vehicle != null)
             {
                 StopPassengerInternalMotion(vehicle);
             }
             _log.LogInfo($"[RoadSync] Статус водителя обновлён: IsLocalPlayerDriver={amDriver}");
+        }
+
+        private static void RestoreVehicleDrivingMode(StageCoachVehicleControlBhv vehicle)
+        {
+            if (vehicle == null) return;
+            try
+            {
+                var state = StateRef(vehicle);
+                if (state != null && DrivingModeRef(state) == DrivingMode.NO_INPUT)
+                {
+                    DrivingModeRef(state) = DrivingMode.PLAYER_INPUT;
+                }
+            }
+            catch
+            {
+            }
         }
 
         private static void StopPassengerInternalMotion(StageCoachVehicleControlBhv vehicle)
@@ -813,6 +830,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 _wasDriverLastTick = true;
                 _targetCoachState = null;
+                var vehicle = _cachedVehicle ?? UnityEngine.Object.FindObjectOfType<StageCoachVehicleControlBhv>();
+                RestoreVehicleDrivingMode(vehicle);
             }
         }
 

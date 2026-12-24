@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Assets.Code.Game;
+using Assets.Code.Utils;
+using Assets.Code.Utils.Serialization;
 using BepInEx.Configuration;
 using BepInEx.Logging;
 using HarmonyLib;
@@ -90,10 +92,11 @@ namespace Dd2RadminCoop.Plugin
         private string _lastSentDelayLockReason = string.Empty;
         private bool _syncLockFrozenTime;
         private float _preSyncLockTimeScale = 1f;
-        private EventSystem _disabledEventSystem;
+        private readonly HashSet<EventSystem> _disabledEventSystems = new HashSet<EventSystem>();
         private float _lastGuestForcedMenuReturnAt = -10f;
         private float _pendingGuestDisconnectFinalizeAt = -1f;
         private string _pendingGuestDisconnectReason = string.Empty;
+        private bool _pendingGuestSandboxDeactivateOnMenu;
         private float _nextBeaconTime;
         private Dictionary<uint, byte> _savedOwnershipHints;
         private float _nextOwnershipMonitorAt;
@@ -113,84 +116,93 @@ namespace Dd2RadminCoop.Plugin
             Dictionary<string, object> hostServices,
             Dictionary<string, object> carryover)
         {
-            Instance = this;
-            Logger = logger;
-            Config = config;
-            Application.runInBackground = true;
-
-            if (hostServices != null)
+            try
             {
-                if (hostServices.TryGetValue("Generation", out object genObj) && genObj is int g) HotReloadGeneration = g;
-                if (hostServices.TryGetValue("LoadedAtText", out object loadedObj) && loadedObj is string lt) HotReloadLoadedAtText = lt;
-                if (hostServices.TryGetValue("RuntimeDirectory", out object dirObj) && dirObj is string rd) HotReloadRuntimeDirectory = rd;
-                if (hostServices.TryGetValue("RequestHotReload", out object reqObj)) _requestHotReload = reqObj as Action<string>;
-                if (hostServices.TryGetValue("GetReloadStatus", out object stObj)) _getReloadStatus = stObj as Func<string>;
-                if (hostServices.TryGetValue("GetLastReloadError", out object errObj)) _getLastReloadError = errObj as Func<string>;
+                Instance = this;
+                Logger = logger;
+                Config = config;
+                Application.runInBackground = true;
+
+                if (hostServices != null)
+                {
+                    if (hostServices.TryGetValue("Generation", out object genObj) && genObj is int g) HotReloadGeneration = g;
+                    if (hostServices.TryGetValue("LoadedAtText", out object loadedObj) && loadedObj is string lt) HotReloadLoadedAtText = lt;
+                    if (hostServices.TryGetValue("RuntimeDirectory", out object dirObj) && dirObj is string rd) HotReloadRuntimeDirectory = rd;
+                    if (hostServices.TryGetValue("RequestHotReload", out object reqObj)) _requestHotReload = reqObj as Action<string>;
+                    if (hostServices.TryGetValue("GetReloadStatus", out object stObj)) _getReloadStatus = stObj as Func<string>;
+                    if (hostServices.TryGetValue("GetLastReloadError", out object errObj)) _getLastReloadError = errObj as Func<string>;
+                }
+
+                Settings = new PluginSettings(Config);
+                CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE", Settings.DeveloperMode.Value);
+                Rules = Settings.CreateInitialRules();
+                Ownership = new HeroOwnershipRegistry();
+                _savedOwnershipHints = HeroOwnershipRegistry.ParseHints(Settings.SavedHeroOwnershipHints.Value);
+                PortraitCache = new HeroPortraitCache();
+                Arbiter = new FirstWinsArbiter();
+                Transitions = new TransitionCoordinator(Arbiter);
+                Votes = new VoteCoordinator();
+                Barrier = new ReadyBarrier();
+
+                Net = new CoopNetworkTransport(msg => Logger.LogInfo(msg), warn => Logger.LogWarning(warn))
+                {
+                    LocalPlayerName = Settings.PlayerName.Value,
+                    LocalGameVersion = Application.version,
+                    DisconnectTimeoutMs = Settings.DisconnectTimeoutMs.Value
+                };
+                Net.PartnerConnected += OnPartnerConnected;
+                Net.PartnerDisconnected += OnPartnerDisconnected;
+                Net.PacketReceived += OnPacketReceived;
+
+                Discovery = new RadminLanDiscovery(Settings.DiscoveryPort.Value);
+                Discovery.Start();
+
+                HarmonyInstance = new Harmony(PluginGuid);
+                SaveSandboxPatch.Install(HarmonyInstance, Logger);
+                DeterministicRngPatch.Install(HarmonyInstance, Logger);
+                PauseSuppressionPatch.Install(HarmonyInstance, Logger);
+                LoadingSafetyPatch.Install(HarmonyInstance, Logger);
+                CleanSaveReloadController.InstallPatches(HarmonyInstance, Logger);
+
+                SoftResync = new SoftJsonResyncService(Net, Logger);
+                DomainSync = new DomainSyncService(Net, SoftResync, Logger);
+                SceneTransitions = new SceneTransitionController(Net, Transitions, SoftResync, Logger);
+                Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
+                CleanReload = new CleanSaveReloadController(this, Logger);
+                DevScenarios = new DevQuickScenarioController(this, Logger);
+
+                Ui = new CoopUiController(this);
+                Ui.InitializeFromSettings(Settings);
+
+                CursorOverlay = new PartnerCursorOverlay(Net, () => Settings.ShowPartnerCursor.Value, () => Ui != null && Ui.IsMenuOpen);
+
+                CampaignSync = new AltarAndCrossroadsSyncController(
+                    HarmonyInstance, Net, Ownership, Barrier, Arbiter, () => Rules, Ui.PushToast, Logger);
+
+                RoadSync = new StagecoachAndRoadSyncController(
+                    HarmonyInstance, Net, Arbiter, SoftResync, () => Rules, BroadcastSessionRules, Ui.PushToast, Logger);
+
+                CombatSync = new CombatAndShrineSyncController(
+                    HarmonyInstance, Net, Ownership, Arbiter, SoftResync, () => Rules, Ui.PushToast, Logger);
+
+                InnSync = new InnAndEconomySyncController(
+                    HarmonyInstance, Net, Ownership, Arbiter, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
+
+                _lastMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+
+                if (carryover != null)
+                {
+                    RestoreFromCarryover(carryover);
+                }
+
+                Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion} (поколение #{HotReloadGeneration}). Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
             }
-
-            Settings = new PluginSettings(Config);
-            CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE", Settings.DeveloperMode.Value);
-            Rules = Settings.CreateInitialRules();
-            Ownership = new HeroOwnershipRegistry();
-            _savedOwnershipHints = HeroOwnershipRegistry.ParseHints(Settings.SavedHeroOwnershipHints.Value);
-            PortraitCache = new HeroPortraitCache();
-            Arbiter = new FirstWinsArbiter();
-            Transitions = new TransitionCoordinator(Arbiter);
-            Votes = new VoteCoordinator();
-            Barrier = new ReadyBarrier();
-
-            Net = new CoopNetworkTransport(msg => Logger.LogInfo(msg), warn => Logger.LogWarning(warn))
+            catch
             {
-                LocalPlayerName = Settings.PlayerName.Value,
-                LocalGameVersion = Application.version,
-                DisconnectTimeoutMs = Settings.DisconnectTimeoutMs.Value
-            };
-            Net.PartnerConnected += OnPartnerConnected;
-            Net.PartnerDisconnected += OnPartnerDisconnected;
-            Net.PacketReceived += OnPacketReceived;
-
-            Discovery = new RadminLanDiscovery(Settings.DiscoveryPort.Value);
-            Discovery.Start();
-
-            HarmonyInstance = new Harmony(PluginGuid);
-            SaveSandboxPatch.Install(HarmonyInstance, Logger);
-            DeterministicRngPatch.Install(HarmonyInstance, Logger);
-            PauseSuppressionPatch.Install(HarmonyInstance, Logger);
-            LoadingSafetyPatch.Install(HarmonyInstance, Logger);
-            CleanSaveReloadController.InstallPatches(HarmonyInstance, Logger);
-
-            SoftResync = new SoftJsonResyncService(Net, Logger);
-            DomainSync = new DomainSyncService(Net, SoftResync, Logger);
-            SceneTransitions = new SceneTransitionController(Net, Transitions, SoftResync, Logger);
-            Checkpoints = new ProfileCheckpointCoordinator(Net, Ownership, Logger);
-            CleanReload = new CleanSaveReloadController(this, Logger);
-            DevScenarios = new DevQuickScenarioController(this, Logger);
-
-            Ui = new CoopUiController(this);
-            Ui.InitializeFromSettings(Settings);
-
-            CursorOverlay = new PartnerCursorOverlay(Net, () => Settings.ShowPartnerCursor.Value, () => Ui != null && Ui.IsMenuOpen);
-
-            CampaignSync = new AltarAndCrossroadsSyncController(
-                HarmonyInstance, Net, Ownership, Barrier, Arbiter, () => Rules, Ui.PushToast, Logger);
-
-            RoadSync = new StagecoachAndRoadSyncController(
-                HarmonyInstance, Net, Arbiter, SoftResync, () => Rules, BroadcastSessionRules, Ui.PushToast, Logger);
-
-            CombatSync = new CombatAndShrineSyncController(
-                HarmonyInstance, Net, Ownership, Arbiter, SoftResync, () => Rules, Ui.PushToast, Logger);
-
-            InnSync = new InnAndEconomySyncController(
-                HarmonyInstance, Net, Ownership, Arbiter, Barrier, SoftResync, CombatSync, () => Rules, Ui.PushToast, Logger);
-
-            _lastMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-
-            if (carryover != null)
-            {
-                RestoreFromCarryover(carryover);
+                ShutdownGracefully("ctor-failed");
+                Instance = null;
+                throw;
             }
-
-            Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion} (поколение #{HotReloadGeneration}). Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
         }
 
         public void LogInfo(string msg) => Logger.LogInfo(msg);
@@ -225,7 +237,7 @@ namespace Dd2RadminCoop.Plugin
             Checkpoints.Reset();
             SoftResync.Reset();
             DomainSync.Reset();
-            CombatSync.ResetCombatSyncState();
+            CombatSync.ResetCombatSyncState(preserveHostLiveTurnCache: Net.IsHost && ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.COMBAT);
             Arbiter.Reset();
             SceneTransitions.ResetForNewSession();
             CampaignSync.Reset();
@@ -417,11 +429,16 @@ namespace Dd2RadminCoop.Plugin
             SaveSandboxPatch.ActivateGuestSandbox();
             if (Net.ConnectToHost(hostIp.Trim(), port))
             {
+                _pendingGuestSandboxDeactivateOnMenu = false;
                 DeterministicRngPatch.IsCoopDeterministicActive = true;
                 if (!silentToast)
                 {
                     Ui.PushToast($"Подключение к {hostIp}:{port} (песочница сохранений включена)...");
                 }
+            }
+            else if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.MAIN_MENU)
+            {
+                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
             }
         }
 
@@ -451,16 +468,72 @@ namespace Dd2RadminCoop.Plugin
 
             if (wasGuest)
             {
-                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
                 if (!silentToast)
                 {
-                    ReturnGuestToMainMenuIfNeeded(reason);
+                    DeactivateGuestSandboxSafely(reason);
+                }
+                else
+                {
+                    GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                    if (curMode == GameModeType.MAIN_MENU)
+                    {
+                        SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+                    }
+                    else
+                    {
+                        CleanSaveReloadController.SetDiskSaveSuppression(true);
+                        _pendingGuestSandboxDeactivateOnMenu = true;
+                    }
                 }
             }
             if (!silentToast)
             {
                 Ui.PushToast("Вы отключились от кооперативной сессии");
             }
+        }
+
+        private void DeactivateGuestSandboxSafely(string reason)
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.MAIN_MENU)
+            {
+                _pendingGuestSandboxDeactivateOnMenu = false;
+                CleanSaveReloadController.SetDiskSaveSuppression(false);
+                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+                return;
+            }
+
+            // Never deactivate Guest sandbox while Host's run is still live in memory!
+            // Suppress disk saves and defer restoration until MAIN_MENU is reached cleanly.
+            CleanSaveReloadController.SetDiskSaveSuppression(true);
+            _pendingGuestSandboxDeactivateOnMenu = true;
+            ReturnGuestToMainMenuIfNeeded(reason);
+        }
+
+        private void TickPendingGuestSandboxDeactivate()
+        {
+            if (!_pendingGuestSandboxDeactivateOnMenu) return;
+            if (Net.IsPartnerConnected || Net.Role == TransportRole.Connecting)
+            {
+                _pendingGuestSandboxDeactivateOnMenu = false;
+                CleanSaveReloadController.SetDiskSaveSuppression(false);
+                return;
+            }
+
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode != GameModeType.MAIN_MENU)
+            {
+                ReturnGuestToMainMenuIfNeeded("pending-sandbox-restore");
+                return;
+            }
+
+            var gm = Singleton<GameModeMgr>.Instance;
+            if (gm != null && gm.IsChangingState()) return;
+            if (SaveUtils.IsSaveInProgress) return;
+
+            _pendingGuestSandboxDeactivateOnMenu = false;
+            CleanSaveReloadController.SetDiskSaveSuppression(false);
+            SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
         }
 
         private void ReturnGuestToMainMenuIfNeeded(string reason)
@@ -488,10 +561,24 @@ namespace Dd2RadminCoop.Plugin
             {
                 ApplyDelaySyncInputLock(false);
                 DevScenarios?.Abort();
-                CleanSaveReloadController.ResetStaticGuard();
+                bool sandboxStillActive = SaveSandboxPatch.IsSandboxActive;
+                if (sandboxStillActive)
+                {
+                    // On application quit while Guest sandbox is active, KEEP disk save suppression
+                    // and DO NOT unpatch SaveSandboxPatch so DD2's own OnApplicationQuit handlers
+                    // cannot overwrite Guest's personal profile with Host's in-memory run!
+                    CleanSaveReloadController.SetDiskSaveSuppression(true);
+                }
+                else
+                {
+                    CleanSaveReloadController.ResetStaticGuard();
+                }
                 Net?.Stop(reason);
                 Discovery?.Dispose();
-                HarmonyInstance?.UnpatchSelf();
+                if (!sandboxStillActive)
+                {
+                    HarmonyInstance?.UnpatchSelf();
+                }
                 Ui?.DisposeResources();
                 PortraitCache?.Clear();
                 CursorOverlay?.DisposeResources();
@@ -813,6 +900,7 @@ namespace Dd2RadminCoop.Plugin
         {
             Net.Poll();
             TickPendingGuestDisconnectFinalize();
+            TickPendingGuestSandboxDeactivate();
             TickHotReloadGuestReconnect();
             CleanReload.Tick();
             DevScenarios.Tick();
@@ -1107,19 +1195,22 @@ namespace Dd2RadminCoop.Plugin
                     EventSystem current = EventSystem.current;
                     if (!ReferenceEquals(current, null) && current != null && current.enabled)
                     {
-                        _disabledEventSystem = current;
+                        _disabledEventSystems.Add(current);
                         current.enabled = false;
                     }
                 }
                 else
                 {
-                    if (!ReferenceEquals(_disabledEventSystem, null))
+                    if (_disabledEventSystems.Count > 0)
                     {
-                        if (_disabledEventSystem != null)
+                        foreach (var es in _disabledEventSystems)
                         {
-                            _disabledEventSystem.enabled = true;
+                            if (!ReferenceEquals(es, null) && es != null)
+                            {
+                                es.enabled = true;
+                            }
                         }
-                        _disabledEventSystem = null;
+                        _disabledEventSystems.Clear();
                     }
                 }
             }
@@ -1154,6 +1245,7 @@ namespace Dd2RadminCoop.Plugin
             }
 
             string localReason = string.Empty;
+            string wireReason = string.Empty;
             bool mirrorToPartner = false;
             double silenceSec = Net.SecondsSinceLastPartnerSignal;
             int pingMs = Net.PartnerPingMs;
@@ -1161,6 +1253,7 @@ namespace Dd2RadminCoop.Plugin
             if (silenceSec >= 3.5)
             {
                 localReason = $"Нет ответа от напарника ({silenceSec:0.0} с)";
+                wireReason = "Нет ответа от напарника";
                 mirrorToPartner = true;
             }
             else if (pingMs >= 600)
@@ -1169,6 +1262,7 @@ namespace Dd2RadminCoop.Plugin
                 if (now - _highLatencySince >= 2.0f)
                 {
                     localReason = $"Высокая задержка сети ({pingMs} мс)";
+                    wireReason = "Высокая задержка сети";
                     mirrorToPartner = true;
                 }
             }
@@ -1217,7 +1311,7 @@ namespace Dd2RadminCoop.Plugin
 
             bool localActive = !string.IsNullOrEmpty(localReason);
             bool sendMirrorActive = localActive && mirrorToPartner;
-            string sendMirrorReason = sendMirrorActive ? localReason : string.Empty;
+            string sendMirrorReason = sendMirrorActive ? wireReason : string.Empty;
             if (sendMirrorActive != _lastSentDelayLockActive || !string.Equals(sendMirrorReason, _lastSentDelayLockReason, StringComparison.Ordinal))
             {
                 _lastSentDelayLockActive = sendMirrorActive;
@@ -1258,11 +1352,12 @@ namespace Dd2RadminCoop.Plugin
                     return;
                 }
 
-                // In DeveloperMode, defer sandbox teardown & forced return to MAIN_MENU by 0.6s on RemoteConnectionClose
-                // so a simultaneous hot-reload on Host doesn't kick Guest to MAIN_MENU right before Guest reloads its DLL!
+                // In DeveloperMode, defer sandbox teardown & forced return to MAIN_MENU by 2.0s on RemoteConnectionClose
+                // (longer than hotreload.stamp poll 0.50s + 0.18s debounce) so a simultaneous hot-reload on Host
+                // doesn't kick Guest to MAIN_MENU right before Guest reloads its DLL!
                 if (Settings.DeveloperMode.Value && string.Equals(reason, "RemoteConnectionClose", StringComparison.Ordinal))
                 {
-                    _pendingGuestDisconnectFinalizeAt = Time.unscaledTime + 0.6f;
+                    _pendingGuestDisconnectFinalizeAt = Time.unscaledTime + 2.0f;
                     _pendingGuestDisconnectReason = reason ?? string.Empty;
                     return;
                 }
@@ -1291,9 +1386,8 @@ namespace Dd2RadminCoop.Plugin
         private void FinalizeGuestDisconnect(string reason)
         {
             DeterministicRngPatch.IsCoopDeterministicActive = false;
-            SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
-            Ui.PushToast($"Связь с Хостом потеряна ({reason}). Ваши личные сохранения восстановлены.");
-            ReturnGuestToMainMenuIfNeeded(reason);
+            Ui.PushToast($"Связь с Хостом потеряна ({reason}). Возвращаемся в меню...");
+            DeactivateGuestSandboxSafely(reason);
         }
 
         private void OnPacketReceived(PacketType type, NetDataReader reader)

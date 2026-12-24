@@ -57,6 +57,16 @@ namespace Dd2RadminCoop.Core.Serialization
     {
         private const uint Magic = 0x44443252; // "DD2R"
         public const int DefaultChunkSize = 28 * 1024; // 28 KB safe UDP reliable chunk
+        public const int MaxTotalUnpackedBytes = 64 * 1024 * 1024; // 64 MB save bundle cap
+        public const int MaxRelativePathLength = 260;
+        public const int DefaultMaxDecompressedUtf8Bytes = 4 * 1024 * 1024; // 4 MB JSON cap
+
+        private static readonly HashSet<string> WindowsReservedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "CON", "PRN", "AUX", "NUL",
+            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+        };
 
         public static byte[] PackDirectory(string rootDir, out int fileCount)
         {
@@ -104,59 +114,161 @@ namespace Dd2RadminCoop.Core.Serialization
             }
 
             string fullTargetRoot = Path.GetFullPath(targetRootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (cleanExisting && Directory.Exists(fullTargetRoot))
+            string stagingDir = fullTargetRoot + ".staging";
+            string backupDir = fullTargetRoot + ".prev";
+
+            if (Directory.Exists(stagingDir))
             {
-                Directory.Delete(fullTargetRoot, recursive: true);
+                Directory.Delete(stagingDir, recursive: true);
             }
-            Directory.CreateDirectory(fullTargetRoot);
+            Directory.CreateDirectory(stagingDir);
 
-            using (var input = new MemoryStream(compressedBundle))
-            using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
-            using (var br = new BinaryReader(deflate, Encoding.UTF8))
+            int unpackedCount;
+            try
             {
-                uint magic = br.ReadUInt32();
-                if (magic != Magic)
+                using (var input = new MemoryStream(compressedBundle))
+                using (var deflate = new DeflateStream(input, CompressionMode.Decompress))
+                using (var br = new BinaryReader(deflate, Encoding.UTF8))
                 {
-                    throw new InvalidDataException("Invalid DD2R save bundle header.");
+                    uint magic = br.ReadUInt32();
+                    if (magic != Magic)
+                    {
+                        throw new InvalidDataException("Invalid DD2R save bundle header.");
+                    }
+
+                    int count = br.ReadInt32();
+                    if (count < 0 || count > 10000)
+                    {
+                        throw new InvalidDataException($"Suspicious file count in save bundle: {count}");
+                    }
+
+                    long totalUnpackedBytes = 0;
+                    for (int i = 0; i < count; i++)
+                    {
+                        string rel = ReadBoundedString(br, MaxRelativePathLength * 4);
+                        int len = br.ReadInt32();
+                        if (len < 0 || len > MaxTotalUnpackedBytes)
+                        {
+                            throw new InvalidDataException($"Invalid file size in save bundle: {len}");
+                        }
+
+                        totalUnpackedBytes += len;
+                        if (totalUnpackedBytes > MaxTotalUnpackedBytes)
+                        {
+                            throw new InvalidDataException($"Save bundle exceeded maximum unpacked size ({MaxTotalUnpackedBytes} bytes).");
+                        }
+
+                        if (!IsSafeRelativePath(rel))
+                        {
+                            throw new InvalidDataException($"Unsafe relative path in save bundle: {rel}");
+                        }
+
+                        byte[] content = br.ReadBytes(len);
+                        if (content.Length != len)
+                        {
+                            throw new EndOfStreamException($"Truncated file entry in save bundle: {rel} (expected {len}, got {content.Length}).");
+                        }
+
+                        string outPath = Path.GetFullPath(Path.Combine(stagingDir, rel.Replace('/', Path.DirectorySeparatorChar)));
+                        if (!outPath.StartsWith(stagingDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException($"Path traversal blocked: {rel}");
+                        }
+
+                        string dir = Path.GetDirectoryName(outPath);
+                        if (!string.IsNullOrEmpty(dir))
+                        {
+                            Directory.CreateDirectory(dir);
+                        }
+                        File.WriteAllBytes(outPath, content);
+                    }
+
+                    unpackedCount = count;
                 }
 
-                int count = br.ReadInt32();
-                if (count < 0 || count > 10000)
+                // Atomically commit staging directory after full validation succeeds
+                if (cleanExisting)
                 {
-                    throw new InvalidDataException($"Suspicious file count in save bundle: {count}");
+                    if (Directory.Exists(backupDir))
+                    {
+                        Directory.Delete(backupDir, recursive: true);
+                    }
+
+                    bool hadExisting = Directory.Exists(fullTargetRoot);
+                    if (hadExisting)
+                    {
+                        Directory.Move(fullTargetRoot, backupDir);
+                    }
+
+                    try
+                    {
+                        Directory.Move(stagingDir, fullTargetRoot);
+                    }
+                    catch
+                    {
+                        if (hadExisting && Directory.Exists(backupDir) && !Directory.Exists(fullTargetRoot))
+                        {
+                            Directory.Move(backupDir, fullTargetRoot);
+                        }
+                        throw;
+                    }
+
+                    if (hadExisting && Directory.Exists(backupDir))
+                    {
+                        try { Directory.Delete(backupDir, recursive: true); } catch { }
+                    }
+                }
+                else
+                {
+                    Directory.CreateDirectory(fullTargetRoot);
+                    foreach (string srcFile in Directory.GetFiles(stagingDir, "*", SearchOption.AllDirectories))
+                    {
+                        string rel = srcFile.Substring(stagingDir.Length + 1);
+                        string dstFile = Path.Combine(fullTargetRoot, rel);
+                        string dstParent = Path.GetDirectoryName(dstFile);
+                        if (!string.IsNullOrEmpty(dstParent)) Directory.CreateDirectory(dstParent);
+                        File.Copy(srcFile, dstFile, overwrite: true);
+                    }
+                    try { Directory.Delete(stagingDir, recursive: true); } catch { }
                 }
 
-                for (int i = 0; i < count; i++)
-                {
-                    string rel = br.ReadString();
-                    int len = br.ReadInt32();
-                    if (len < 0 || len > 64 * 1024 * 1024)
-                    {
-                        throw new InvalidDataException($"Invalid file size in save bundle: {len}");
-                    }
-
-                    if (!IsSafeRelativePath(rel))
-                    {
-                        throw new InvalidDataException($"Unsafe relative path in save bundle: {rel}");
-                    }
-
-                    byte[] content = br.ReadBytes(len);
-                    string outPath = Path.GetFullPath(Path.Combine(fullTargetRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!outPath.StartsWith(fullTargetRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new InvalidDataException($"Path traversal blocked: {rel}");
-                    }
-
-                    string dir = Path.GetDirectoryName(outPath);
-                    if (!string.IsNullOrEmpty(dir))
-                    {
-                        Directory.CreateDirectory(dir);
-                    }
-                    File.WriteAllBytes(outPath, content);
-                }
-
-                return count;
+                return unpackedCount;
             }
+            catch
+            {
+                if (Directory.Exists(stagingDir))
+                {
+                    try { Directory.Delete(stagingDir, recursive: true); } catch { }
+                }
+                throw;
+            }
+        }
+
+        private static string ReadBoundedString(BinaryReader br, int maxByteLength)
+        {
+            int byteLen = 0;
+            int shift = 0;
+            while (true)
+            {
+                if (shift >= 35) throw new InvalidDataException("Invalid 7-bit encoded string length.");
+                byte b = br.ReadByte();
+                byteLen |= (b & 0x7F) << shift;
+                if ((b & 0x80) == 0) break;
+                shift += 7;
+            }
+
+            if (byteLen < 0 || byteLen > maxByteLength)
+            {
+                throw new InvalidDataException($"String length in save bundle out of bounds: {byteLen}");
+            }
+            if (byteLen == 0) return string.Empty;
+
+            byte[] bytes = br.ReadBytes(byteLen);
+            if (bytes.Length != byteLen)
+            {
+                throw new EndOfStreamException($"Truncated string entry in save bundle (expected {byteLen}, got {bytes.Length}).");
+            }
+            return Encoding.UTF8.GetString(bytes);
         }
 
         public static List<byte[]> SplitIntoChunks(byte[] payload, int chunkSize = DefaultChunkSize)
@@ -183,13 +295,23 @@ namespace Dd2RadminCoop.Core.Serialization
 
         public static bool IsSafeRelativePath(string relativePath)
         {
-            if (string.IsNullOrWhiteSpace(relativePath)) return false;
+            if (string.IsNullOrWhiteSpace(relativePath) || relativePath.Length > MaxRelativePathLength) return false;
             if (Path.IsPathRooted(relativePath)) return false;
             string norm = relativePath.Replace('\\', '/');
             if (norm.StartsWith("/") || norm.Contains(":")) return false;
+            foreach (char c in norm)
+            {
+                if (c < 0x20) return false;
+            }
+            char[] invalidNameChars = Path.GetInvalidFileNameChars();
             foreach (string part in norm.Split('/'))
             {
-                if (part == "..") return false;
+                if (string.IsNullOrEmpty(part) || part == "." || part == "..") return false;
+                if (part.EndsWith(" ") || part.EndsWith(".")) return false;
+                if (part.IndexOfAny(invalidNameChars) >= 0) return false;
+                int dotIdx = part.IndexOf('.');
+                string baseName = dotIdx >= 0 ? part.Substring(0, dotIdx) : part;
+                if (WindowsReservedNames.Contains(baseName)) return false;
             }
             return true;
         }
@@ -207,14 +329,28 @@ namespace Dd2RadminCoop.Core.Serialization
             }
         }
 
-        public static string DecompressUtf8(byte[] compressed)
+        public static string DecompressUtf8(byte[] compressed, int maxBytes = DefaultMaxDecompressedUtf8Bytes)
         {
             if (compressed == null || compressed.Length == 0) return string.Empty;
+            if (maxBytes <= 0) maxBytes = DefaultMaxDecompressedUtf8Bytes;
+
             using (var input = new MemoryStream(compressed))
             using (var ds = new DeflateStream(input, CompressionMode.Decompress))
-            using (var sr = new StreamReader(ds, Encoding.UTF8))
+            using (var output = new MemoryStream())
             {
-                return sr.ReadToEnd();
+                byte[] buffer = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = ds.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    total += read;
+                    if (total > maxBytes)
+                    {
+                        throw new InvalidDataException($"Decompressed payload exceeded limit ({maxBytes} bytes).");
+                    }
+                    output.Write(buffer, 0, read);
+                }
+                return Encoding.UTF8.GetString(output.ToArray());
             }
         }
 
@@ -231,25 +367,50 @@ namespace Dd2RadminCoop.Core.Serialization
 
     public sealed class SaveChunkAssembler
     {
+        public const int MaxChunks = 4096;
+        public const int MaxChunkBytes = 32 * 1024;
+        public const int MaxTotalArchiveBytes = 32 * 1024 * 1024;
+        private static readonly TimeSpan StallTimeout = TimeSpan.FromSeconds(30);
+
         private int _activeCheckpointId = -1;
         private SaveBundleMetadata _meta;
         private byte[][] _chunks;
         private int _receivedCount;
+        private long _totalBytes;
+        private DateTime _lastChunkUtc = DateTime.MinValue;
 
         public event Action<int, int, int> ChunkProgress;
         public event Action<SaveBundleMetadata, byte[]> BundleCompleted;
+        public event Action<SaveBundleMetadata, string> BundleFailed;
 
         public void BeginCheckpoint(SaveBundleMetadata meta, int totalChunks)
         {
-            if (meta == null || totalChunks <= 0) return;
+            if (meta == null || totalChunks <= 0 || totalChunks > MaxChunks)
+            {
+                if (meta != null)
+                {
+                    BundleFailed?.Invoke(meta, $"Invalid chunk count: {totalChunks}");
+                }
+                return;
+            }
             _activeCheckpointId = meta.CheckpointId;
             _meta = meta;
             _chunks = new byte[totalChunks][];
             _receivedCount = 0;
+            _totalBytes = 0;
+            _lastChunkUtc = DateTime.UtcNow;
         }
 
         public void PushChunk(int checkpointId, int chunkIndex, int totalChunks, byte[] data)
         {
+            if (_chunks != null && _lastChunkUtc != DateTime.MinValue && DateTime.UtcNow - _lastChunkUtc > StallTimeout)
+            {
+                var stalledMeta = _meta;
+                Reset();
+                BundleFailed?.Invoke(stalledMeta, "Save transfer stalled (timeout).");
+                return;
+            }
+
             if (checkpointId != _activeCheckpointId || _chunks == null || totalChunks != _chunks.Length)
             {
                 return;
@@ -258,9 +419,27 @@ namespace Dd2RadminCoop.Core.Serialization
             {
                 return;
             }
+            if (data.Length > MaxChunkBytes)
+            {
+                var failedMeta = _meta;
+                Reset();
+                BundleFailed?.Invoke(failedMeta, $"Chunk exceeded max size ({data.Length} > {MaxChunkBytes}).");
+                return;
+            }
+
+            _lastChunkUtc = DateTime.UtcNow;
 
             if (_chunks[chunkIndex] == null)
             {
+                _totalBytes += data.Length;
+                if (_totalBytes > MaxTotalArchiveBytes)
+                {
+                    var failedMeta = _meta;
+                    Reset();
+                    BundleFailed?.Invoke(failedMeta, $"Save transfer exceeded max archive size ({MaxTotalArchiveBytes} bytes).");
+                    return;
+                }
+
                 _chunks[chunkIndex] = data;
                 _receivedCount++;
                 ChunkProgress?.Invoke(checkpointId, _receivedCount, _chunks.Length);
@@ -268,7 +447,7 @@ namespace Dd2RadminCoop.Core.Serialization
 
             if (_receivedCount == _chunks.Length)
             {
-                int totalLen = _chunks.Sum(c => c.Length);
+                int totalLen = checked((int)_totalBytes);
                 byte[] full = new byte[totalLen];
                 int offset = 0;
                 for (int i = 0; i < _chunks.Length; i++)
@@ -283,7 +462,8 @@ namespace Dd2RadminCoop.Core.Serialization
 
                 if (!string.Equals(actualHash, meta.ContentHashHex, StringComparison.OrdinalIgnoreCase))
                 {
-                    throw new InvalidDataException($"Save bundle hash mismatch: expected {meta.ContentHashHex}, got {actualHash}");
+                    BundleFailed?.Invoke(meta, $"Save bundle hash mismatch: expected {meta.ContentHashHex}, got {actualHash}");
+                    return;
                 }
 
                 BundleCompleted?.Invoke(meta, full);
@@ -296,6 +476,8 @@ namespace Dd2RadminCoop.Core.Serialization
             _meta = null;
             _chunks = null;
             _receivedCount = 0;
+            _totalBytes = 0;
+            _lastChunkUtc = DateTime.MinValue;
         }
     }
 }

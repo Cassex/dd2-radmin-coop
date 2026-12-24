@@ -180,7 +180,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 postfix: postfix != null ? new HarmonyMethod(typeof(CombatAndShrineSyncController), postfix) : null);
         }
 
-        public void ResetCombatSyncState()
+        public void ResetCombatSyncState(bool preserveHostLiveTurnCache = false)
         {
             _incomingQueue.Clear();
             _pendingHostScenarioBundle = null;
@@ -199,18 +199,21 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _guestWaitingEnemyRngKey = string.Empty;
             _pendingActionSyncByKey.Clear();
             _pendingActionReceivedAt.Clear();
-            _hostActionSeqByTurnKey.Clear();
+            if (!preserveHostLiveTurnCache)
+            {
+                _hostActionSeqByTurnKey.Clear();
+                _currentHostActionIndex = -1;
+                _lastHostStartTurnRound = -1;
+                _lastHostStartTurnTurn = -1;
+                _lastHostStartTurnActorGuid = 0;
+                _lastHostStartTurnRngCompressed = null;
+            }
             _guestActionSeqByTurnKey.Clear();
-            _currentHostActionIndex = -1;
             _currentGuestActionIndex = -1;
             _lastAppliedPreCalcKey = string.Empty;
             _lastAppliedPrePerfKey = string.Empty;
             _guestWaitingActionSince = -1f;
             _guestWaitingActionKey = string.Empty;
-            _lastHostStartTurnRound = -1;
-            _lastHostStartTurnTurn = -1;
-            _lastHostStartTurnActorGuid = 0;
-            _lastHostStartTurnRngCompressed = null;
             _lastVerifiedRound = -1;
             _lastVerifiedTurn = -1;
             _lastEnemyGuids.Clear();
@@ -306,6 +309,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private void ApplyAuthoritativeActorSelection(ActorInstance actor, string skillId, uint targetGuid)
         {
             if (actor == null || string.IsNullOrEmpty(skillId)) return;
+            bool prev = _applyingRemote;
+            _applyingRemote = true;
             try
             {
                 actor.SetSelectedSkill(skillId);
@@ -334,6 +339,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             catch (Exception ex)
             {
                 _log.LogWarning($"[CombatSync] Ошибка принудительного выбора скилла '{skillId}' -> {targetGuid}: {ex.Message}");
+            }
+            finally
+            {
+                _applyingRemote = prev;
             }
         }
 
@@ -488,12 +497,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 }
 
                 // Re-send Host's EXACT pre-START_TURN RNG for the current turn (NOT post-START_TURN IN_TURN_SELECT RNG!)
-                if (_lastHostStartTurnRngCompressed != null && _lastHostStartTurnRngCompressed.Length > 0)
+                byte[] rngBytes = _lastHostStartTurnRngCompressed;
+                int r = _lastHostStartTurnRound;
+                int t = _lastHostStartTurnTurn;
+                uint g = _lastHostStartTurnActorGuid;
+                if ((rngBytes == null || rngBytes.Length == 0) && bto != null)
                 {
-                    int r = _lastHostStartTurnRound;
-                    int t = _lastHostStartTurnTurn;
-                    uint g = _lastHostStartTurnActorGuid;
-                    byte[] rngBytes = _lastHostStartTurnRngCompressed;
+                    r = bto.GetRound();
+                    t = bto.GetTurn();
+                    g = bto.GetCurrentActorActorGuid();
+                    JObject fallbackRng = SoftJsonResyncService.CaptureRandomContainersJson();
+                    if (fallbackRng != null)
+                    {
+                        rngBytes = SaveArchiveBundler.CompressUtf8(fallbackRng.ToString(Newtonsoft.Json.Formatting.None));
+                    }
+                }
+                if (rngBytes != null && rngBytes.Length > 0 && g != 0)
+                {
                     _net.SendReliable(PacketType.CombatTurnRngSync, w =>
                     {
                         w.Put(r);
@@ -630,24 +650,50 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             if (_incomingQueue.Count == 0) return;
 
-            var next = _incomingQueue.Peek();
-            if (next.ActionType == CombatActionType.AttemptRetreat)
-            {
-                _incomingQueue.Dequeue();
-                ExecuteLocalRetreat();
-                return;
-            }
-
-            if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return;
-
+            // Process AttemptRetreat out-of-band and drop invalid/stale commands so head-of-line can never deadlock!
+            int scanned = _incomingQueue.Count;
+            CombatCommandPacket readyCmd = null;
             uint currentActor = combat.GetCurrentActorGuid();
-            if (next.PerformerGuid != 0 && currentActor != 0 && currentActor != next.PerformerGuid)
+            for (int i = 0; i < scanned; i++)
             {
-                return;
+                var pkt = _incomingQueue.Dequeue();
+                if (pkt == null) continue;
+                if (pkt.ActionType == CombatActionType.AttemptRetreat)
+                {
+                    ExecuteLocalRetreat();
+                    return;
+                }
+
+                if (pkt.PerformerGuid == 0 || !IsHeroTeamActor(combat, pkt.PerformerGuid))
+                {
+                    CoopDiagLog.Write("CMD_DROP", $"reason=invalid-performer r={pkt.Round} t={pkt.Turn} actor={pkt.PerformerGuid}");
+                    continue;
+                }
+
+                if (pkt.Round > 0 && round > 0 && (pkt.Round < round || (pkt.Round == round && pkt.Turn < turn)))
+                {
+                    CoopDiagLog.Write("CMD_DROP", $"reason=stale-turn pkt=r{pkt.Round}t{pkt.Turn} cur=r{round}t{turn} actor={pkt.PerformerGuid}");
+                    continue;
+                }
+
+                if (readyCmd == null
+                    && combat.CurrentBattleState == BattleState.IN_TURN_SELECT
+                    && currentActor != 0
+                    && pkt.PerformerGuid == currentActor
+                    && (pkt.Round == 0 || round == 0 || (pkt.Round == round && pkt.Turn == turn)))
+                {
+                    readyCmd = pkt;
+                }
+                else
+                {
+                    _incomingQueue.Enqueue(pkt);
+                }
             }
 
-            _incomingQueue.Dequeue();
-            ApplyRemoteCombatPacket(next);
+            if (readyCmd != null)
+            {
+                ApplyRemoteCombatPacket(readyCmd);
+            }
         }
 
         private void ExecuteDeferredGuestScenario(JObject hostBundle)
@@ -1403,17 +1449,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
-            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
-            {
-                return false;
-            }
-
             if (!selectActorEvent.m_IsUserInput) return true;
             if (CoopInput.IsRightMouseHeld()) return false;
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             uint currentGuid = CombatBhv.Instance.GetCurrentActorGuid();
             if (currentGuid == 0 || !IsHeroTeamActor(CombatBhv.Instance, currentGuid)) return true;
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
 
             if (!inst.CanLocalPlayerActFor(currentGuid))
             {
@@ -1522,17 +1568,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
-            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
-            {
-                return false;
-            }
-
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             var combat = CombatBhv.Instance;
             if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return true;
 
             if (__1 == 0 || !IsHeroTeamActor(combat, __1)) return true;
             if (combat.GetCurrentActorGuid() != __1) return true;
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
 
             if (!inst.CanLocalPlayerActFor(__1))
             {
@@ -1554,11 +1600,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
-            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
-            {
-                return false;
-            }
-
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
             var combat = CombatBhv.Instance;
             if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return true;
@@ -1566,6 +1607,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             uint actorGuid = __instance.ActorGuid;
             if (actorGuid == 0 || !IsHeroTeamActor(combat, actorGuid)) return true;
             if (combat.GetCurrentActorGuid() != actorGuid) return true;
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
 
             if (!inst.CanLocalPlayerActFor(actorGuid))
             {
@@ -1616,13 +1662,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
+            if (!IsHeroTeamActor(CombatBhv.Instance, actorGuid)) return true;
+
             if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
             {
                 return false;
             }
-
-            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
-            if (!IsHeroTeamActor(CombatBhv.Instance, actorGuid)) return true;
 
             if (!inst.CanLocalPlayerActFor(actorGuid))
             {
@@ -1668,14 +1714,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
-            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
-            {
-                return false;
-            }
-
             uint guid = battlePassEvent.m_ActorGuid;
             if (CombatBhv.HasInstance(false) && IsHeroTeamActor(CombatBhv.Instance, guid))
             {
+                if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+                {
+                    return false;
+                }
+
                 if (!inst.CanLocalPlayerActFor(guid))
                 {
                     inst.NotifyTurnOwnedByPartner();
