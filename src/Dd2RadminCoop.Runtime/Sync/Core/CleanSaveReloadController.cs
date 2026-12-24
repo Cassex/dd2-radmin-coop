@@ -339,6 +339,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _pendingSnapshotBytes = null;
             _phase = ReloadPhase.Idle;
             StatusText = statusMessage ?? string.Empty;
+
+            if (SaveSandboxPatch.IsSandboxActive
+                && !_runtime.Net.IsPartnerConnected
+                && ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.MAIN_MENU)
+            {
+                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+            }
         }
 
         public void Tick()

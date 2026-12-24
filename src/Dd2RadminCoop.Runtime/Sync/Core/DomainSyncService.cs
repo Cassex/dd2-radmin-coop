@@ -113,6 +113,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 JObject rng = SoftJsonResyncService.CaptureRandomContainersJson();
                 if (rng == null) return 0;
+                // Exclude volatile UnityEngine.Random state (mutated by VFX/UI/audio particles)
+                rng.Remove("unityState");
                 return StateHasher.ComputeFnv1a(rng.ToString(Formatting.None));
             }
             catch
@@ -128,11 +130,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 IReadOnlyList<ActorInstance> actors = SoftJsonResyncService.GetPartyActors();
                 if (actors == null || actors.Count == 0) return 0;
 
-                var sb = new StringBuilder(256);
+                var sorted = new List<ActorInstance>(actors.Count);
                 for (int i = 0; i < actors.Count; i++)
                 {
-                    var a = actors[i];
-                    if (a == null) continue;
+                    if (actors[i] != null) sorted.Add(actors[i]);
+                }
+                sorted.Sort((x, y) => x.ActorGuid.CompareTo(y.ActorGuid));
+
+                var sb = new StringBuilder(256);
+                for (int i = 0; i < sorted.Count; i++)
+                {
+                    var a = sorted[i];
                     sb.Append(a.ActorGuid).Append(':')
                       .Append(a.ActorDataId ?? string.Empty).Append(':')
                       .Append(Math.Round(a.HpRounded, 1)).Append(':')

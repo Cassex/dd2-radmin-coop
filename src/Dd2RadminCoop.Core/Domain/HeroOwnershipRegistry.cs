@@ -355,11 +355,12 @@ namespace Dd2RadminCoop.Core.Domain
         {
             var next = new Dictionary<uint, byte>();
             ushort count = reader.GetUShort();
+            int capped = Math.Min((int)count, 32);
             for (int i = 0; i < count; i++)
             {
                 uint guid = reader.GetUInt();
                 byte owner = NormalizeOwner(reader.GetByte());
-                if (guid != 0)
+                if (i < capped && guid != 0)
                 {
                     next[guid] = owner;
                 }

@@ -34,6 +34,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private float _hostSaveTriggeredAt;
         private float _hostLastCheckpointSentAt = -999f;
         private bool _hostSaveTriggered;
+        private int _awaitingCheckpointAckId;
+        private float _awaitingCheckpointAckUntil = -1f;
 
         private SaveBundleMetadata _guestPendingMeta;
         private byte[] _guestPendingBundle;
@@ -42,12 +44,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private float _guestLastReturnToMenuAt = -999f;
         private float _guestFlowStartedAt = -1f;
         private int _guestPendingLoadedAckCheckpointId;
+        private int _guestBundleFailRetries;
+        private float _guestLastAutoRetryAt = -999f;
 
         public int CurrentCheckpointId { get; private set; }
         public string LastTransferStatus { get; private set; } = string.Empty;
         public bool IsGuestSyncedInRun { get; private set; }
         public bool IsHostTransferInProgress => _hostPendingSend;
         public bool IsWaitingCombatSafeBoundary { get; private set; }
+        public float LastHostCheckpointSentAt => _hostLastCheckpointSentAt;
+        public bool IsAwaitingGuestAck =>
+            _awaitingCheckpointAckId > 0 && Time.unscaledTime < _awaitingCheckpointAckUntil;
 
         public event Action CheckpointApplied;
 
@@ -62,6 +69,37 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 LastTransferStatus = $"Загрузка профиля Хоста #{cp}: {got}/{total}";
             };
             _net.IncomingSaveAssembler.BundleCompleted += OnGuestBundleCompleted;
+            _net.IncomingSaveAssembler.BundleFailed += OnGuestBundleFailed;
+        }
+
+        public void NotifyGuestCheckpointAck(int checkpointId)
+        {
+            if (_awaitingCheckpointAckId > 0 && (checkpointId == _awaitingCheckpointAckId || checkpointId <= 0))
+            {
+                _awaitingCheckpointAckId = 0;
+                _awaitingCheckpointAckUntil = -1f;
+            }
+        }
+
+        private void OnGuestBundleFailed(SaveBundleMetadata meta, string reason)
+        {
+            _log.LogWarning($"[Checkpoint] Сбой сборки архива сейва #{meta?.CheckpointId ?? 0}: {reason}");
+            _guestPendingMeta = null;
+            _guestPendingBundle = null;
+            _guestWaitingMainMenuToContinue = false;
+            _guestPendingLoadedAckCheckpointId = 0;
+            _guestFlowStartedAt = -1f;
+            LastTransferStatus = $"Ошибка загрузки сейва: {reason}";
+
+            if (_net.IsGuest && _net.IsPartnerConnected
+                && _guestBundleFailRetries < 3
+                && Time.unscaledTime - _guestLastAutoRetryAt > 3.0f)
+            {
+                _guestBundleFailRetries++;
+                _guestLastAutoRetryAt = Time.unscaledTime;
+                _log.LogInfo($"[Checkpoint] Автоповтор запроса сейва Хоста (попытка {_guestBundleFailRetries}/3).");
+                _net.SendReliable(PacketType.ForceSyncRequest, w => w.Put(true));
+            }
         }
 
         public static GameModeType GetCurrentGameMode()
@@ -126,12 +164,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _hostSaveTriggered = false;
             _hostPendingRequestedAt = 0f;
             _hostLastCheckpointSentAt = -999f;
+            _awaitingCheckpointAckId = 0;
+            _awaitingCheckpointAckUntil = -1f;
             _guestPendingMeta = null;
             _guestPendingBundle = null;
             _guestWaitingMainMenuToContinue = false;
             _guestLastReturnToMenuAt = -999f;
             _guestFlowStartedAt = -1f;
             _guestPendingLoadedAckCheckpointId = 0;
+            _guestBundleFailRetries = 0;
+            _guestLastAutoRetryAt = -999f;
             IsGuestSyncedInRun = false;
             IsWaitingCombatSafeBoundary = false;
             LastTransferStatus = string.Empty;
@@ -151,6 +193,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void TickHost(SessionRules rules)
         {
+            if (_awaitingCheckpointAckId > 0 && Time.unscaledTime >= _awaitingCheckpointAckUntil)
+            {
+                _log.LogWarning($"[Checkpoint] Таймаут ожидания ACK от Гостя для чекпоинта #{_awaitingCheckpointAckId} (25 с).");
+                _awaitingCheckpointAckId = 0;
+                _awaitingCheckpointAckUntil = -1f;
+            }
+
             if (!_hostPendingSend || !_net.IsPartnerConnected)
             {
                 IsWaitingCombatSafeBoundary = false;
@@ -231,7 +280,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     ? ProfileBhv.Instance.GetCurrentProfileGuid()
                     : 1u;
 
-                byte[] compressed = SaveArchiveBundler.PackDirectory(profilesRoot, out int fileCount);
+                byte[] compressed = PackActiveProfileOnly(profilesRoot, profileGuid, out int fileCount);
                 int cpId = ++_checkpointCounter;
                 CurrentCheckpointId = cpId;
 
@@ -262,12 +311,54 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 _net.StreamSaveBundle(meta, compressed);
                 _hostLastCheckpointSentAt = Time.unscaledTime;
+                _awaitingCheckpointAckId = cpId;
+                _awaitingCheckpointAckUntil = Time.unscaledTime + 25.0f;
                 LastTransferStatus = $"Сейв #{cpId} отправлен ({compressed.Length / 1024} КБ)";
             }
             catch (Exception ex)
             {
                 _log.LogError($"[Checkpoint] Ошибка упаковки сейва Хоста: {ex}");
             }
+        }
+
+        private static byte[] PackActiveProfileOnly(string profilesRoot, uint profileGuid, out int fileCount)
+        {
+            string guidStr = profileGuid.ToString();
+            bool IsActiveProfileRelPath(string rel)
+            {
+                if (string.IsNullOrEmpty(rel)) return false;
+                if (rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                    || rel.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+                    || rel.EndsWith(".lock", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                string lower = rel.ToLowerInvariant();
+                if (lower.StartsWith($"profile_{guidStr}.", StringComparison.Ordinal)
+                    || lower.StartsWith($"profile_{guidStr}_", StringComparison.Ordinal)
+                    || lower.StartsWith($"profile_{guidStr}/", StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                return lower.Contains($"_{guidStr}.")
+                    || lower.Contains($"_{guidStr}_")
+                    || lower.Contains($"_{guidStr}/");
+            }
+
+            byte[] filtered = SaveArchiveBundler.PackDirectory(profilesRoot, IsActiveProfileRelPath, out fileCount);
+            if (fileCount > 0)
+            {
+                return filtered;
+            }
+
+            // Defensive fallback if DD2 ever changes naming convention: pack all non-temp files
+            return SaveArchiveBundler.PackDirectory(profilesRoot, rel =>
+                !rel.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)
+                && !rel.EndsWith(".part", StringComparison.OrdinalIgnoreCase)
+                && !rel.EndsWith(".lock", StringComparison.OrdinalIgnoreCase),
+                out fileCount);
         }
 
         private void OnGuestBundleCompleted(SaveBundleMetadata meta, byte[] bundle)
@@ -325,6 +416,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 try
                 {
                     string guestProfilesDir = SaveUtils.PROFILES_SAVE_ROOT_PATH;
+                    if (!SaveSandboxPatch.IsSandboxActive || !SaveSandboxPatch.IsPathInsideSandbox(guestProfilesDir))
+                    {
+                        _log.LogError($"[Checkpoint] КРИТИЧНО: распаковка заблокирована — путь вне песочницы гостя (active={SaveSandboxPatch.IsSandboxActive}, dir='{guestProfilesDir}').");
+                        _guestPendingMeta = null;
+                        return;
+                    }
                     SaveArchiveBundler.UnpackToDirectory(_guestPendingBundle, guestProfilesDir, cleanExisting: true);
                     if (string.Equals(_guestPendingMeta.HostGameMode, "DRIVING", StringComparison.OrdinalIgnoreCase))
                     {
@@ -376,6 +473,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 int cpId = _guestPendingLoadedAckCheckpointId;
                 _guestPendingLoadedAckCheckpointId = 0;
                 _guestFlowStartedAt = -1f;
+                _guestBundleFailRetries = 0;
                 IsGuestSyncedInRun = true;
                 LastTransferStatus = "Синхронизировано с Хостом";
                 _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(cpId));

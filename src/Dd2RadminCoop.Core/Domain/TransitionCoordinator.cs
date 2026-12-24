@@ -26,6 +26,7 @@ namespace Dd2RadminCoop.Core.Domain
 
         public void ResetForNewSession()
         {
+            _arbiter.Reset();
             _hostTransitionCounter = 0;
             LastCommittedTransitionId = 0;
             LastCommittedKind = SceneTransitionKind.None;
@@ -44,12 +45,15 @@ namespace Dd2RadminCoop.Core.Domain
             if (intent == null || intent.Kind == SceneTransitionKind.None) return false;
 
             string claimKey = BuildClaimKey(intent.Kind, intent.ContextKey);
+            // Check BOTH locks BEFORE claiming either so a rejected intent never poisons its own claimKey!
+            if (_arbiter.IsClaimed(claimKey, nowSeconds) || _arbiter.IsClaimed("transition:global", nowSeconds))
+            {
+                return false;
+            }
             if (!_arbiter.TryClaim(claimKey, nowSeconds, _transitionLockTtlSeconds))
             {
                 return false;
             }
-
-            // Also prevent two DIFFERENT global transition buttons from firing concurrently inside TTL.
             if (!_arbiter.TryClaim("transition:global", nowSeconds, Math.Min(2.0, _transitionLockTtlSeconds)))
             {
                 return false;

@@ -154,10 +154,12 @@ namespace Dd2RadminCoop.Core.Protocol
             byte sender = r.GetByte();
             bool isReq = r.GetBool();
             byte len = r.GetByte();
-            var arr = new uint[len];
+            int safeLen = Math.Min((int)len, 8);
+            var arr = new uint[safeLen];
             for (int i = 0; i < len; i++)
             {
-                arr[i] = r.GetUInt();
+                uint g = r.GetUInt();
+                if (i < safeLen) arr[i] = g;
             }
             return new PartyOrderPacket
             {
@@ -228,12 +230,18 @@ namespace Dd2RadminCoop.Core.Protocol
         public static StoryChoicesSyncPacket Read(NetDataReader r)
         {
             byte len = r.GetByte();
-            var guids = new uint[len];
-            var ids = new string[len];
+            int safeLen = Math.Min((int)len, 16);
+            var guids = new uint[safeLen];
+            var ids = new string[safeLen];
             for (int i = 0; i < len; i++)
             {
-                guids[i] = r.GetUInt();
-                ids[i] = r.GetString();
+                uint g = r.GetUInt();
+                string id = r.GetString();
+                if (i < safeLen)
+                {
+                    guids[i] = g;
+                    ids[i] = id;
+                }
             }
             return new StoryChoicesSyncPacket
             {
@@ -542,6 +550,7 @@ namespace Dd2RadminCoop.Core.Protocol
 
     public sealed class SoftJsonStatePatchPacket
     {
+        public const int MaxCompressedPayloadBytes = 4 * 1024 * 1024;
         public string ContextTag { get; set; }
         public string StateHashHex { get; set; }
         public byte[] CompressedJsonPayload { get; set; }
@@ -551,16 +560,29 @@ namespace Dd2RadminCoop.Core.Protocol
             w.Put(ContextTag ?? string.Empty);
             w.Put(StateHashHex ?? string.Empty);
             byte[] data = CompressedJsonPayload ?? Array.Empty<byte>();
-            w.PutBytesWithLength(data);
+            w.Put(data.Length);
+            if (data.Length > 0)
+            {
+                w.Put(data);
+            }
         }
 
         public static SoftJsonStatePatchPacket Read(NetDataReader r)
         {
+            string ctx = r.GetString();
+            string hash = r.GetString();
+            int len = r.GetInt();
+            byte[] data = Array.Empty<byte>();
+            if (len > 0 && len <= MaxCompressedPayloadBytes && r.AvailableBytes >= len)
+            {
+                data = new byte[len];
+                r.GetBytes(data, len);
+            }
             return new SoftJsonStatePatchPacket
             {
-                ContextTag = r.GetString(),
-                StateHashHex = r.GetString(),
-                CompressedJsonPayload = r.GetBytesWithLength()
+                ContextTag = ctx,
+                StateHashHex = hash,
+                CompressedJsonPayload = data
             };
         }
     }

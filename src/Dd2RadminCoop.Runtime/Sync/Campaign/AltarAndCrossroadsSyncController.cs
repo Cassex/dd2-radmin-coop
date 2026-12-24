@@ -143,7 +143,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         private readonly Action<string> _pushToast;
         private readonly ManualLogSource _log;
 
-        private bool _applyingRemote;
+        private int _applyingRemoteDepth;
+        private bool _applyingRemote => _applyingRemoteDepth > 0;
         private int _localCrossroadsMutationDepth;
 
         // Dual-signature Confession confirmation state
@@ -201,19 +202,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             // Crossroads: roster slots, swaps, clear, random, loadouts, path, rename dice, reset, skills, embark
             TryPatch(harmony, typeof(HeroSelectBhv), "SetHeroSelection",
-                prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SetHeroSelectionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "AddToFirstPossibleSlot",
-                prefix: nameof(AddToFirstPossibleSlotPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(AddToFirstPossibleSlotPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SwapActorGuidsAtRosterIndexes",
-                prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SwapActorGuidsPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterIndex",
-                prefix: nameof(ClearRosterIndexPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(ClearRosterIndexPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "ClearRosterSlotWithActorGuid",
-                prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(ClearRosterWithGuidPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "OnRandomCompositionButton",
-                prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(RandomCompositionPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SetPartyLoadout",
-                prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix));
+                prefix: nameof(SetPartyLoadoutPrefix), postfix: nameof(CrossroadsRosterChangedPostfix), finalizer: nameof(CrossroadsRosterChangedFinalizer));
             TryPatch(harmony, typeof(HeroSelectBhv), "SetSelectedActorPath",
                 prefix: nameof(HeroSelectSetPathPrefix));
             TryPatch(harmony, typeof(HeroSelectBhv), "RollNewActorName",
@@ -222,8 +223,6 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 postfix: nameof(CrossroadsResetActorPostfix));
             TryPatch(harmony, typeof(HeroSelectBhv), "ConfirmRosterSelection",
                 prefix: nameof(ConfirmRosterSelectionPrefix));
-            TryPatch(harmony, typeof(HeroSelectBhv), "OnActorSelected",
-                prefix: nameof(HeroSelectOnActorSelectedPrefix), postfix: nameof(HeroSelectOnActorSelectedPostfix));
 
             // Character Sheet skills, cosmetics & saved hero/party loadouts (Host-authoritative save in loadout_<profile>.json)
             TryPatch(harmony, typeof(CharacterSheetSkillButtonBhv), "OnClick",
@@ -260,7 +259,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 prefix: nameof(BossConfirmPrefix));
         }
 
-        private void TryPatch(Harmony harmony, Type targetType, string methodName, string prefix = null, string postfix = null)
+        private void TryPatch(Harmony harmony, Type targetType, string methodName, string prefix = null, string postfix = null, string finalizer = null)
         {
             try
             {
@@ -272,7 +271,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 }
                 HarmonyMethod pre = prefix != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), prefix) : null;
                 HarmonyMethod post = postfix != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), postfix) : null;
-                harmony.Patch(method, prefix: pre, postfix: post);
+                HarmonyMethod fin = finalizer != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), finalizer) : null;
+                harmony.Patch(method, prefix: pre, postfix: post, finalizer: fin);
             }
             catch (Exception ex)
             {
@@ -283,6 +283,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         public void Reset()
         {
             _localCrossroadsMutationDepth = 0;
+            _cachedBossSelectWidget = null;
+            _nextBossWidgetFindAt = 0f;
             ClearBossSignatureState(restoreButtons: true);
         }
 
@@ -290,6 +292,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         {
             if (_sigDimTex != null) { UnityEngine.Object.Destroy(_sigDimTex); _sigDimTex = null; }
             if (_sigPlateTex != null) { UnityEngine.Object.Destroy(_sigPlateTex); _sigPlateTex = null; }
+            _cachedBossSelectWidget = null;
+            if (ReferenceEquals(Instance, this)) Instance = null;
+        }
+
+        private BossSelectWidgetBhv _cachedBossSelectWidget;
+        private float _nextBossWidgetFindAt;
+
+        private BossSelectWidgetBhv GetCachedBossSelectWidget()
+        {
+            if (_cachedBossSelectWidget != null && _cachedBossSelectWidget.isActiveAndEnabled)
+            {
+                return _cachedBossSelectWidget;
+            }
+            if (Time.unscaledTime < _nextBossWidgetFindAt) return null;
+            _nextBossWidgetFindAt = Time.unscaledTime + 0.25f;
+            _cachedBossSelectWidget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            return _cachedBossSelectWidget;
         }
 
         public void OnModeChanged(GameModeType newMode)
@@ -364,13 +383,46 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (pkt == null) return;
 
             // Host first-wins arbitration for Guest requests
-            if (_net.IsHost && pkt.IsRequestToHost)
+            if (_net.IsHost)
             {
-                HandleGuestRequestOnHost(pkt);
-                return;
+                if (pkt.IsRequestToHost)
+                {
+                    HandleGuestRequestOnHost(pkt);
+                    return;
+                }
+
+                // Host strictly rejects un-arbitrated Host-only commits from Guest (e.g., SyncLoadoutsSnapshot).
+                bool allowedPeerToHost = pkt.ActionType == CampaignActionType.BossConfessionSign
+                    || pkt.ActionType == CampaignActionType.AltarSelectBossConfession
+                    || pkt.ActionType == CampaignActionType.AltarToggleOption
+                    || pkt.ActionType == CampaignActionType.CrossroadsToggleSkillEquipped
+                    || pkt.ActionType == CampaignActionType.CrossroadsSyncHeroState
+                    || pkt.ActionType == CampaignActionType.CrossroadsResetHero;
+                if (!allowedPeerToHost)
+                {
+                    _log.LogWarning($"[CampaignSync] Отклонён пакет {pkt.ActionType} от Гостя с IsRequestToHost=false.");
+                    return;
+                }
+
+                if ((pkt.ActionType == CampaignActionType.CrossroadsToggleSkillEquipped
+                        || pkt.ActionType == CampaignActionType.CrossroadsSyncHeroState
+                        || pkt.ActionType == CampaignActionType.CrossroadsResetHero)
+                    && pkt.ActorGuid != 0)
+                {
+                    GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                    EnsureOwnershipLoadedForMode(mode);
+                    bool guestOwnsOrUnassigned = mode == GameModeType.HERO_SELECT
+                        ? !_ownership.Map.ContainsKey(pkt.ActorGuid) || _ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), partnerConnected: true)
+                        : _ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), partnerConnected: true);
+                    if (!guestOwnsOrUnassigned)
+                    {
+                        _log.LogWarning($"[CampaignSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ({pkt.ActionType}).");
+                        return;
+                    }
+                }
             }
 
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 switch (pkt.ActionType)
@@ -491,7 +543,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -504,24 +556,37 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 case CampaignActionType.AltarSpendCandle:
                 {
-                    if (!_arbiter.TryClaim($"altar-spend:{req.StringArg1}", now, 0.8))
+                    bool isItemTable = !string.IsNullOrEmpty(req.StringArg1)
+                        && req.StringArg1.StartsWith("ITEM_TABLE|", StringComparison.Ordinal);
+                    string normalizedKey;
+                    if (isItemTable)
+                    {
+                        string tId = req.StringArg1.Substring("ITEM_TABLE|".Length).Split('|')[0];
+                        normalizedKey = $"altar-item:{tId}";
+                    }
+                    else
+                    {
+                        string trackId = (req.StringArg1 ?? string.Empty).Split('|')[0];
+                        normalizedKey = $"altar-spend:{trackId}";
+                    }
+                    if (!_arbiter.TryClaim(normalizedKey, now, 0.8))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта веха Алтаря уже обработана"));
                         return;
                     }
 
-                    if (!string.IsNullOrEmpty(req.StringArg1) && req.StringArg1.StartsWith("ITEM_TABLE|", StringComparison.Ordinal))
+                    if (isItemTable)
                     {
                         string tableId = req.StringArg1.Substring("ITEM_TABLE|".Length);
                         string preRngB64 = CapturePreRngBase64();
-                        _applyingRemote = true;
+                        _applyingRemoteDepth++;
                         try
                         {
                             ApplyRemoteAltarItemPurchase(tableId, string.Empty);
                         }
                         finally
                         {
-                            _applyingRemote = false;
+                            _applyingRemoteDepth--;
                         }
 
                         _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -534,14 +599,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         break;
                     }
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteAltarCandleSpend(req.StringArg1);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -566,14 +631,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     if (!_arbiter.TryClaim($"altar-opt:{req.StringArg1}", now, 0.25)) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteAltarOption(req.StringArg1, req.BoolArg, fromPartner: true);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -589,14 +654,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.AltarSelectBossConfession:
                 {
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteBossOptionSelected(req.StringArg1, req.SenderPeerId);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -611,6 +676,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.AltarConfirmEmbark:
                 {
+                    if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        return;
+                    }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме выезд с Алтаря запускает Хост"));
@@ -626,14 +696,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         ActionType = CampaignActionType.AltarConfirmEmbark
                     }.Write);
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         TriggerLocalAltarExit();
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
                     break;
                 }
@@ -643,7 +713,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     var hs = UnityEngine.Object.FindObjectOfType<HeroSelectBhv>();
                     if (hs == null) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         if (req.SlotIndex == -1 && req.ActorGuid != 0)
@@ -665,7 +735,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _barrier.SetReady(req.SenderPeerId, false);
@@ -676,16 +746,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 case CampaignActionType.CrossroadsSelectPath:
                 {
                     if (req.ActorGuid == 0 || string.IsNullOrEmpty(req.StringArg1)) return;
+                    EnsureOwnershipLoadedForMode(ProfileCheckpointCoordinator.GetCurrentGameMode());
+                    if (_ownership.Map.ContainsKey(req.ActorGuid)
+                        && !_ownership.CanControlHero(SessionRules.GuestPeerId, req.ActorGuid, _getRules(), _net.IsPartnerConnected))
+                    {
+                        _log.LogWarning($"[AltarCrossroads] Отклонена попытка Гостя сменить путь чужого героя (guid={req.ActorGuid}).");
+                        return;
+                    }
                     if (!_arbiter.TryClaim($"cr-path:{req.ActorGuid}", now, 0.25)) return;
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         ApplyRemoteCrossroadsPath(req.ActorGuid, req.StringArg1, fromPartner: true);
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -717,7 +794,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (hs == null) return;
 
                     string cmd = req.StringArg1 ?? string.Empty;
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         if (cmd == "RANDOM")
@@ -762,7 +839,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
 
                     _barrier.SetReady(req.SenderPeerId, false);
@@ -772,6 +849,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.CrossroadsConfirmEmbark:
                 {
+                    if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        return;
+                    }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме старт с Перекрёстка запускает Хост"));
@@ -787,14 +869,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         ActionType = CampaignActionType.CrossroadsConfirmEmbark
                     }.Write);
 
-                    _applyingRemote = true;
+                    _applyingRemoteDepth++;
                     try
                     {
                         UnityEngine.Object.FindObjectOfType<HeroSelectBhv>()?.ConfirmRosterSelection();
                     }
                     finally
                     {
-                        _applyingRemote = false;
+                        _applyingRemoteDepth--;
                     }
                     break;
                 }
@@ -1030,17 +1112,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 var rules = inst._getRules();
                 if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                 {
-                    inst._applyingRemote = true;
+                    inst._applyingRemoteDepth++;
                     try { toggle.SetIsOnWithoutNotify(!newVal); }
-                    finally { inst._applyingRemote = false; }
+                    finally { inst._applyingRemoteDepth--; }
                     inst._pushToast("В этом режиме модификаторы Подпруды меняет Хост");
                     return false;
                 }
 
                 // Revert visually until Host commits authoritative state
-                inst._applyingRemote = true;
+                inst._applyingRemoteDepth++;
                 try { toggle.SetIsOnWithoutNotify(!newVal); }
-                finally { inst._applyingRemote = false; }
+                finally { inst._applyingRemoteDepth--; }
 
                 CoopDiagLog.Write("ALTAR_OPT_REQ", $"opt={optName} val={newVal}");
                 inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -1188,15 +1270,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
         public bool ApplyBossOptionSelectionForCatchup(string bossId)
         {
             if (string.IsNullOrEmpty(bossId)) return false;
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 return SelectBossOptionLocally(bossId, out _);
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1286,9 +1367,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
             if (widget == null || !widget.isActiveAndEnabled) return;
-
-            bool prevApplying = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (!string.IsNullOrEmpty(bossId))
@@ -1301,7 +1380,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = prevApplying;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -1393,7 +1472,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (!_waitingPartnerBossSignature && string.IsNullOrEmpty(_remoteBossSignedId)) return;
 
-            var widget = UnityEngine.Object.FindObjectOfType<BossSelectWidgetBhv>();
+            var widget = GetCachedBossSelectWidget();
             if (widget == null || !widget.isActiveAndEnabled)
             {
                 ClearBossSignatureState(restoreButtons: false);
@@ -1404,35 +1483,45 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (_waitingPartnerBossSignature)
             {
-                if (Event.current != null)
-                {
-                    EventType et = Event.current.type;
-                    if (et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag
-                        || et == EventType.ScrollWheel || et == EventType.KeyDown || et == EventType.KeyUp)
-                    {
-                        Event.current.Use();
-                    }
-                }
-
-                if (Event.current != null && Event.current.type != EventType.Repaint) return;
-
-                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _sigDimTex);
-
                 int dots = ((int)(Time.unscaledTime * 2.5f)) % 4;
                 string dotStr = new string('.', dots);
 
                 float w = 440f;
-                float h = string.IsNullOrEmpty(_signedBossDisplayName) ? 78f : 100f;
+                float h = string.IsNullOrEmpty(_signedBossDisplayName) ? 116f : 140f;
                 Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+                Rect cancelBtn = new Rect(box.x + (box.width - 140f) * 0.5f, box.yMax - 40f, 140f, 28f);
 
-                GUI.Box(box, GUIContent.none, _sigTitleStyle);
-                GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
-                    $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
-
-                if (!string.IsNullOrEmpty(_signedBossDisplayName))
+                if (Event.current != null && Event.current.type == EventType.Repaint)
                 {
-                    GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
-                        $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                    GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _sigDimTex);
+
+                    GUI.Box(box, GUIContent.none, _sigTitleStyle);
+                    GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
+                        $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
+
+                    if (!string.IsNullOrEmpty(_signedBossDisplayName))
+                    {
+                        GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
+                            $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                    }
+                }
+
+                if (GUI.Button(cancelBtn, "Отмена"))
+                {
+                    ClearBossSignatureState(restoreButtons: true);
+                    _pushToast("Ожидание подписи компаньона отменено");
+                    return;
+                }
+
+                if (Event.current != null)
+                {
+                    EventType et = Event.current.type;
+                    if ((et == EventType.MouseDown || et == EventType.MouseUp || et == EventType.MouseDrag
+                        || et == EventType.ScrollWheel || et == EventType.KeyDown || et == EventType.KeyUp)
+                        && !cancelBtn.Contains(Event.current.mousePosition))
+                    {
+                        Event.current.Use();
+                    }
                 }
                 return;
             }
@@ -1542,7 +1631,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         public void ExecuteApprovedAltarSpend(string trackId)
         {
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 ApplyRemoteAltarCandleSpend(trackId);
@@ -1555,7 +1644,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -2500,12 +2589,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || !inst._net.IsHost) return;
 
-            if (inst._localCrossroadsMutationDepth > 0)
-            {
-                inst._localCrossroadsMutationDepth--;
-            }
-
-            if (inst._localCrossroadsMutationDepth > 0)
+            // Decrement happens in CrossroadsRosterChangedFinalizer; at outer-most exit depth is 1.
+            if (inst._localCrossroadsMutationDepth > 1)
             {
                 return;
             }
@@ -2521,6 +2606,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             bool isFullShuffle = __originalMethod != null
                 && (__originalMethod.Name == "OnRandomCompositionButton" || __originalMethod.Name == "SetPartyLoadout");
             inst.BroadcastCurrentCrossroadsRoster(isFullShuffle: isFullShuffle);
+        }
+
+        private static Exception CrossroadsRosterChangedFinalizer(Exception __exception)
+        {
+            var inst = Instance;
+            if (inst != null && inst._localCrossroadsMutationDepth > 0)
+            {
+                inst._localCrossroadsMutationDepth--;
+            }
+            return __exception;
         }
 
         private static bool SetHeroSelectionPrefix(HeroSelectBhv __instance, uint replaceActorGuid, int index)
@@ -2557,9 +2652,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             HeroSelectActorUIBhv heroObj = hs.GetHeroSelectObject(actorGuid);
             if (heroObj == null) return;
-
-            bool prev = _applyingRemote;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 hs.OnActorSelected(heroObj, false);
@@ -2567,18 +2660,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = prev;
+                _applyingRemoteDepth--;
             }
-        }
-
-        private static void HeroSelectOnActorSelectedPrefix(HeroSelectBhv __instance, out uint __state)
-        {
-            __state = __instance != null ? __instance.GetSpawnedActorGuid() : 0u;
-        }
-
-        private static void HeroSelectOnActorSelectedPostfix(HeroSelectBhv __instance, uint __state)
-        {
-            // Tabs/preview hero selection are always asynchronous in v2.
         }
 
         private static bool HeroSelectSetPathPrefix(HeroSelectBhv __instance)
@@ -2631,6 +2714,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             uint guid = __instance.GetSpawnedActorGuid();
             if (guid != 0)
             {
+                GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                inst.EnsureOwnershipLoadedForMode(mode);
+                if (!inst.CanCustomizeHeroInMode(mode, guid))
+                {
+                    return;
+                }
                 // HeroSelectBhv.RollNewActorName does not fire EventHeroNameChanged; trigger it so InnSync broadcasts the new name!
                 EventHeroNameChanged.Trigger(guid);
             }
@@ -2641,6 +2730,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || resetActorGuid == 0) return;
             if (ProfileCheckpointCoordinator.GetCurrentGameMode() != GameModeType.HERO_SELECT) return;
+            inst.EnsureOwnershipLoadedForMode(GameModeType.HERO_SELECT);
+            if (!inst.CanCustomizeHeroInMode(GameModeType.HERO_SELECT, resetActorGuid))
+            {
+                return;
+            }
 
             CoopDiagLog.Write("CROSSROADS_RESET_OUT", $"actor={resetActorGuid}");
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
@@ -2836,6 +2930,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
         private void ApplyRemoteLoadoutsSnapshot(string b64)
         {
+            if (_net.IsHost || !SaveSandboxPatch.IsSandboxActive) return;
             if (string.IsNullOrEmpty(b64)) return;
             if (!SingletonMonoBehaviour<PlayerLoadoutMgr>.HasInstance(false)) return;
             var mgr = SingletonMonoBehaviour<PlayerLoadoutMgr>.Instance;
@@ -2887,6 +2982,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
         }
 
+        private static string SanitizeLoadoutName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+            var sb = new System.Text.StringBuilder(Math.Min(raw.Length, 40));
+            foreach (char c in raw.Trim())
+            {
+                if (c < 32 || c == '<' || c == '>' || c == '|') continue;
+                sb.Append(c);
+                if (sb.Length >= 40) break;
+            }
+            return sb.ToString().Trim();
+        }
+
         private void HandleLoadoutMutationRequestOnHost(CampaignCommandPacket req)
         {
             if (req == null || string.IsNullOrEmpty(req.StringArg1)) return;
@@ -2895,7 +3003,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (mgr == null) return;
 
             string cmd = req.StringArg1;
-            _applyingRemote = true;
+            _applyingRemoteDepth++;
             try
             {
                 if (cmd == "ADD_PARTY")
@@ -2934,9 +3042,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
                     {
                         PartyLoadout lo = mgr.GetPartyLoadout(loGuid);
-                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        string cleanName = SanitizeLoadoutName(parts[2]);
+                        if (lo != null && !string.IsNullOrWhiteSpace(cleanName))
                         {
-                            lo.SetName(parts[2].Trim());
+                            lo.SetName(cleanName);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
                         }
@@ -2964,6 +3073,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 {
                     if (uint.TryParse(cmd.Substring("ADD_ACTOR|".Length), out uint actorGuid))
                     {
+                        EnsureOwnershipLoadedForMode(ProfileCheckpointCoordinator.GetCurrentGameMode());
+                        if (_ownership.Map.ContainsKey(actorGuid)
+                            && !_ownership.CanControlHero(SessionRules.GuestPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
+                        {
+                            _log.LogWarning($"[LoadoutSync] Отклонена попытка Гостя сохранить лоудаут чужого героя (guid={actorGuid}).");
+                            return;
+                        }
                         ActorInstance actor = FindActorInstance(actorGuid);
                         if (actor == null) return;
                         int maxSkills = RulesManager.GetRules<HeroRules>()?.m_MaxNumSkillLoadouts ?? 20;
@@ -2995,9 +3111,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (parts.Length == 3 && uint.TryParse(parts[1], out uint loGuid))
                     {
                         ActorLoadout lo = mgr.GetActorLoadout(loGuid);
-                        if (lo != null && !string.IsNullOrWhiteSpace(parts[2]))
+                        string cleanName = SanitizeLoadoutName(parts[2]);
+                        if (lo != null && !string.IsNullOrWhiteSpace(cleanName))
                         {
-                            lo.SetName(parts[2].Trim());
+                            lo.SetName(cleanName);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
                         }
@@ -3010,7 +3127,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             finally
             {
-                _applyingRemote = false;
+                _applyingRemoteDepth--;
             }
         }
 
@@ -3258,7 +3375,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (actorGuid != 0 && !inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                return true;
+                inst._pushToast($"Навыки этого героя меняет его владелец!");
+                return false;
             }
 
             CoopDiagLog.Write("SKILL_EQUIP_OUT", $"mode={mode} actor={actorGuid} skill={skillId} equipped={isEquipped}");

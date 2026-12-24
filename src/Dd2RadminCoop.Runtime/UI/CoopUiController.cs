@@ -42,6 +42,9 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _devTabScroll;
         private string _devSaveNameInput = string.Empty;
         private List<DevSaveSnapshotInfo> _cachedDevSnapshots = new List<DevSaveSnapshotInfo>();
+        private IReadOnlyList<DiscoveredLanRoom> _cachedDiscoveredRooms = Array.Empty<DiscoveredLanRoom>();
+        private string _pendingDeleteSnapshotPath;
+        private uint _pendingToggleDraftHeroGuid;
         private float _nextDevSnapshotsRefresh;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
@@ -57,7 +60,6 @@ namespace Dd2RadminCoop.Plugin.UI
         private GUIStyle _heroSubStyle;
         private GUIStyle _heroMonogramStyle;
         private GUIStyle _syncLockTitleStyle;
-        private GUIStyle _syncLockReasonStyle;
         private Texture2D _darkBgTex;
         private Texture2D _hostRowTex;
         private Texture2D _guestRowTex;
@@ -263,16 +265,59 @@ namespace Dd2RadminCoop.Plugin.UI
                     CorePlugin.RoadSync.RequestToggleDriver();
                 }
 
-                if (_menuOpen && _selectedTab == 0 && Time.unscaledTime >= _nextIpRefresh)
+                if (_menuOpen && _selectedTab == 0)
                 {
-                    _nextIpRefresh = Time.unscaledTime + 5f;
-                    RefreshDetectedRadminIp();
+                    _cachedDiscoveredRooms = CorePlugin.Discovery.GetActiveRooms();
+                    if (Time.unscaledTime >= _nextIpRefresh)
+                    {
+                        _nextIpRefresh = Time.unscaledTime + 5f;
+                        RefreshDetectedRadminIp();
+                    }
+                }
+
+                if (_pendingToggleDraftHeroGuid != 0)
+                {
+                    uint toggleGuid = _pendingToggleDraftHeroGuid;
+                    _pendingToggleDraftHeroGuid = 0;
+                    if (_draftGuestGuids.Contains(toggleGuid))
+                    {
+                        _draftGuestGuids.Remove(toggleGuid);
+                    }
+                    else
+                    {
+                        _draftGuestGuids.Add(toggleGuid);
+                    }
+                    int count = _cachedPartyHeroes.Count;
+                    int minGuest = count >= 2 ? 1 : 0;
+                    int maxGuest = count >= 2 ? count - 1 : count;
+                    if (_draftGuestGuids.Count >= minGuest && _draftGuestGuids.Count <= maxGuest)
+                    {
+                        if (CorePlugin.ApplyHostHeroAssignment(_draftGuestGuids))
+                        {
+                            SyncDraftFromOwnershipIfNeeded(force: true);
+                        }
+                    }
                 }
 
                 if (_menuOpen && _selectedTab == 1 && Time.unscaledTime >= _nextHeroListRefreshAt)
                 {
                     _nextHeroListRefreshAt = Time.unscaledTime + 0.4f;
                     RefreshPartyHeroesCache();
+                }
+
+                if (!string.IsNullOrEmpty(_pendingDeleteSnapshotPath))
+                {
+                    string delPath = _pendingDeleteSnapshotPath;
+                    _pendingDeleteSnapshotPath = null;
+                    DevSaveSnapshotService.DeleteSnapshot(delPath, CorePlugin.Logger);
+                    _nextDevSnapshotsRefresh = 0f;
+                    PushToast("Сохранённый снимок удалён.");
+                }
+
+                if (_menuOpen && _selectedTab == 2 && Time.unscaledTime >= _nextDevSnapshotsRefresh)
+                {
+                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
+                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
                 }
 
                 for (int i = _toasts.Count - 1; i >= 0; i--)
@@ -305,7 +350,19 @@ namespace Dd2RadminCoop.Plugin.UI
             if (_avatarBgTex == null) _avatarBgTex = CreateSolidTexture(new Color(0.04f, 0.04f, 0.06f, 0.95f));
             if (_spinnerTex == null) _spinnerTex = CreateSpinnerTexture(32, new Color(0.95f, 0.82f, 0.45f, 1f));
 
-            if (_hudBoxStyle != null) return;
+            if (_hudBoxStyle != null)
+            {
+                _hudBoxStyle.normal.background = _darkBgTex;
+                if (_windowStyle != null)
+                {
+                    _windowStyle.normal.background = _darkBgTex;
+                    _windowStyle.onNormal.background = _darkBgTex;
+                }
+                if (_toastStyle != null) _toastStyle.normal.background = _darkBgTex;
+                if (_heroRowHostStyle != null) _heroRowHostStyle.normal.background = _hostRowTex;
+                if (_heroRowGuestStyle != null) _heroRowGuestStyle.normal.background = _guestRowTex;
+                return;
+            }
 
             _hudBoxStyle = new GUIStyle(GUI.skin.box)
             {
@@ -408,11 +465,6 @@ namespace Dd2RadminCoop.Plugin.UI
                 alignment = TextAnchor.MiddleLeft,
                 fontSize = 15
             };
-            _syncLockReasonStyle = new GUIStyle(_hudLabelStyle)
-            {
-                alignment = TextAnchor.MiddleLeft,
-                fontSize = 12
-            };
         }
 
         public void DrawOnGui()
@@ -428,6 +480,12 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 EnsureStyles();
 
+                bool prevGuiEnabled = GUI.enabled;
+                if (CorePlugin.IsDelaySyncLockActive)
+                {
+                    GUI.enabled = false;
+                }
+
                 if (CorePlugin.Settings.ShowHudOverlay.Value)
                 {
                     DrawHudCorner();
@@ -436,6 +494,8 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
+
+                GUI.enabled = prevGuiEnabled;
                 DrawDelaySyncLockOverlayOnGui();
                 CorePlugin.CursorOverlay.DrawOnGui();
 
@@ -840,8 +900,8 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 GUILayout.EndHorizontal();
 
-                var rooms = CorePlugin.Discovery.GetActiveRooms();
-                if (rooms.Count == 0)
+                var rooms = _cachedDiscoveredRooms;
+                if (rooms == null || rooms.Count == 0)
                 {
                     GUILayout.Label("Пока комнат не видно — убедитесь, что оба в одной сети Radmin VPN, либо введите IP Хоста ниже.");
                 }
@@ -1044,22 +1104,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     string btnText = shownAsGuest ? "✓ Играет Гость" : "Играет Хост";
                     if (GUILayout.Button(btnText, GUILayout.Width(144f), GUILayout.Height(30f)))
                     {
-                        if (_draftGuestGuids.Contains(hero.ActorGuid))
-                        {
-                            _draftGuestGuids.Remove(hero.ActorGuid);
-                        }
-                        else
-                        {
-                            _draftGuestGuids.Add(hero.ActorGuid);
-                        }
-
-                        if (_draftGuestGuids.Count >= minGuest && _draftGuestGuids.Count <= maxGuest)
-                        {
-                            if (CorePlugin.ApplyHostHeroAssignment(_draftGuestGuids))
-                            {
-                                SyncDraftFromOwnershipIfNeeded(force: true);
-                            }
-                        }
+                        _pendingToggleDraftHeroGuid = hero.ActorGuid;
                     }
                     GUI.backgroundColor = prevBg;
                 }
@@ -1318,19 +1363,12 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 GUILayout.EndHorizontal();
 
-                if (Time.unscaledTime >= _nextDevSnapshotsRefresh)
-                {
-                    _cachedDevSnapshots = DevSaveSnapshotService.ListSnapshots();
-                    _nextDevSnapshotsRefresh = Time.unscaledTime + 1.5f;
-                }
-
                 if (_cachedDevSnapshots.Count == 0)
                 {
                     GUILayout.Label("<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>", _hudLabelStyle);
                 }
                 else
                 {
-                    string deletePath = null;
                     foreach (var snap in _cachedDevSnapshots)
                     {
                         GUILayout.BeginHorizontal("box");
@@ -1342,15 +1380,9 @@ namespace Dd2RadminCoop.Plugin.UI
                         }
                         if (GUILayout.Button("✕", GUILayout.Width(28f)))
                         {
-                            deletePath = snap.FilePath;
+                            _pendingDeleteSnapshotPath = snap.FilePath;
                         }
                         GUILayout.EndHorizontal();
-                    }
-                    if (!string.IsNullOrEmpty(deletePath))
-                    {
-                        DevSaveSnapshotService.DeleteSnapshot(deletePath, CorePlugin.Logger);
-                        _nextDevSnapshotsRefresh = 0f;
-                        PushToast("Сохранённый снимок удалён.");
                     }
                 }
                 GUI.enabled = true;

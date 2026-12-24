@@ -1,7 +1,8 @@
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using BepInEx.Logging;
 using Mono.Cecil;
@@ -30,7 +31,7 @@ namespace Dd2RadminCoop.Plugin
 
         private readonly string _pluginDirectory;
         private readonly ManualLogSource _log;
-        private readonly Dictionary<string, Assembly> _loadedBySimpleName = new Dictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, Assembly> _loadedBySimpleName = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private bool _resolverInstalled;
         private long _lastStampTicks = -1L;
         private string _lastStampSignature = string.Empty;
@@ -66,7 +67,7 @@ namespace Dd2RadminCoop.Plugin
         {
             try
             {
-                string dir = RuntimeDirectory;
+                string dir = ResolveRuntimeDirectory();
                 string stampPath = Path.Combine(dir, StampFileName);
                 if (File.Exists(stampPath))
                 {
@@ -75,13 +76,21 @@ namespace Dd2RadminCoop.Plugin
                     {
                         return _lastStampSignature;
                     }
-                    string text = File.ReadAllText(stampPath).Trim();
+                    string text;
+                    using (var fs = new FileStream(stampPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        text = sr.ReadToEnd().Trim();
+                    }
+                    if (string.IsNullOrEmpty(text))
+                    {
+                        return string.Empty;
+                    }
                     _lastStampTicks = ticks;
                     _lastStampSignature = $"stamp:{text}@{ticks}";
                     return _lastStampSignature;
                 }
 
-                dir = ResolveRuntimeDirectory();
                 string rtPath = Path.Combine(dir, RuntimeBaseName + ".dll");
                 string corePath = Path.Combine(dir, CoreBaseName + ".dll");
                 long rtTicks = File.Exists(rtPath) ? File.GetLastWriteTimeUtc(rtPath).Ticks : 0L;
@@ -170,7 +179,7 @@ namespace Dd2RadminCoop.Plugin
             {
                 try
                 {
-                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                     using (var ms = new MemoryStream((int)fs.Length))
                     {
                         fs.CopyTo(ms);

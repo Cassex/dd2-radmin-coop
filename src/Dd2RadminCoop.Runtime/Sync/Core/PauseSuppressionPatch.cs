@@ -40,16 +40,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             var plugin = Dd2RadminCoopRuntime.Instance;
             if (!ReferenceEquals(plugin, null) && plugin.Net != null && plugin.Net.IsPartnerConnected)
             {
-                // Allow game-time freeze while the co-op sync/connect lock overlay is active.
-                if (plugin.IsDelaySyncLockActive)
-                {
-                    return true;
-                }
-
+                // Always suppress Esc pause in co-op so GameSpeedMgr never desyncs with Time.timeScale.
+                // Do not force Time.timeScale = 1f while DelaySyncLock intentionally holds it at 0f.
                 if (active)
                 {
                     active = false;
-                    if (Time.timeScale == 0f)
+                    if (!plugin.IsDelaySyncLockActive && Time.timeScale == 0f)
                     {
                         Time.timeScale = 1f;
                     }

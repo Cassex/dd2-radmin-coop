@@ -161,9 +161,40 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private readonly CoopNetworkTransport _net;
         private readonly ManualLogSource _log;
+        private const int MaxCachedDigests = 32;
         private readonly Dictionary<string, string> _localDigests = new Dictionary<string, string>();
         private readonly Dictionary<string, string> _remoteDigests = new Dictionary<string, string>();
+        private readonly Queue<string> _localDigestOrder = new Queue<string>();
+        private readonly Queue<string> _remoteDigestOrder = new Queue<string>();
+        private SoftJsonStatePatchPacket _deferredCombatPatch;
         private float _lastSoftPatchTime;
+
+        private static void PutBoundedDigest(Dictionary<string, string> map, Queue<string> order, string key, string value)
+        {
+            if (!map.ContainsKey(key))
+            {
+                order.Enqueue(key);
+                while (order.Count > MaxCachedDigests)
+                {
+                    string oldest = order.Dequeue();
+                    map.Remove(oldest);
+                }
+            }
+            map[key] = value;
+        }
+
+        public void FlushDeferredCombatPatchIfSafe()
+        {
+            if (_deferredCombatPatch == null) return;
+            if (!CombatBhv.HasInstance(false)
+                || CombatBhv.Instance == null
+                || CombatBhv.Instance.CurrentBattleState == BattleState.IN_TURN_SELECT)
+            {
+                var pkt = _deferredCombatPatch;
+                _deferredCombatPatch = null;
+                ApplyIncomingSoftPatch(pkt);
+            }
+        }
 
         public static bool IsApplyingPatch { get; private set; }
         public int SoftResyncsApplied { get; private set; }
@@ -178,6 +209,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             _localDigests.Clear();
             _remoteDigests.Clear();
+            _localDigestOrder.Clear();
+            _remoteDigestOrder.Clear();
+            _deferredCombatPatch = null;
         }
 
         public static IReadOnlyList<ActorInstance> GetPartyActors()
@@ -274,7 +308,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (!_net.IsPartnerConnected || string.IsNullOrEmpty(contextTag)) return;
 
             string myHash = ComputeCanonicalDigest(includeInventoryAndValues: true);
-            _localDigests[contextTag] = myHash;
+            PutBoundedDigest(_localDigests, _localDigestOrder, contextTag, myHash);
 
             _net.SendReliable(PacketType.StateDigestReport, w =>
             {
@@ -292,7 +326,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         public void OnDigestReceived(string contextTag, string partnerHash)
         {
             if (string.IsNullOrEmpty(contextTag)) return;
-            _remoteDigests[contextTag] = partnerHash ?? string.Empty;
+            PutBoundedDigest(_remoteDigests, _remoteDigestOrder, contextTag, partnerHash ?? string.Empty);
             CoopDiagLog.Write("DIGEST_IN", $"ctx={contextTag} partnerHash={partnerHash}");
             EvaluateContext(contextTag);
         }
@@ -487,10 +521,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 // Host only accepts peer gear/inventory patches from Guest (never RNG/runValues)
                 if (_net.IsHost && !isPeerGearPatch) return;
 
+                if (!isPeerGearPatch
+                    && !string.IsNullOrEmpty(packet.ContextTag)
+                    && packet.ContextTag.StartsWith("combat-", StringComparison.Ordinal)
+                    && CombatBhv.HasInstance(false)
+                    && CombatBhv.Instance != null
+                    && CombatBhv.Instance.CurrentBattleState != BattleState.IN_TURN_SELECT)
+                {
+                    _deferredCombatPatch = packet;
+                    _log.LogInfo($"[SoftResync] Боевой патч '{packet.ContextTag}' отложен до IN_TURN_SELECT (текущее состояние={CombatBhv.Instance.CurrentBattleState}).");
+                    return;
+                }
+
                 if (!isPeerGearPatch)
                 {
                     uint nextGuid = root.Value<uint?>("nextActorGuid") ?? 0u;
-                    DeterministicRngPatch.SyncNextActorGuid(nextGuid, _log);
+                    DeterministicRngPatch.ForceSetNextActorGuid(nextGuid, _log);
 
                     int seed = root.Value<int?>("seed") ?? 0;
                     if (seed != 0) DeterministicRngPatch.ActiveRunSeed = seed;
@@ -550,7 +596,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gt != null)
                 {
-                    if (root["playerInventory"] is JObject invObj)
+                    if ((!isPeerGearPatch || !_net.IsHost) && root["playerInventory"] is JObject invObj)
                     {
                         var inv = PlayerInvRef(gt);
                         if (inv != null)
@@ -560,7 +606,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         }
                     }
 
-                    if (root["stageCoach"] is JObject coachObj)
+                    if ((!isPeerGearPatch || !_net.IsHost) && root["stageCoach"] is JObject coachObj)
                     {
                         var coach = StageCoachRef(gt);
                         if (coach != null)
@@ -745,6 +791,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var hostBiomes = (JArray)hostMinimapToken;
                 if (iconRows == null) return;
 
+                if (hostBiomes.Count > iconRows.Count)
+                {
+                    Assets.Code.Map.Map mapRef = MinimapMapRef(minimap);
+                    if (mapRef != null)
+                    {
+                        bool wasShowing = MinimapShowingRef(minimap);
+                        minimap.ReloadFromJson(mapRef, hostMinimapToken);
+                        if (wasShowing)
+                        {
+                            minimap.ShowMinimap();
+                        }
+                        _log.LogInfo("[SoftResync] Миникарта пересобрана с Хостом (новые регионы).");
+                        CoopDiagLog.Write("MINIMAP_SYNC", "mode=full-reload (host-more-biomes)");
+                        return;
+                    }
+                }
+
                 int biomeCount = Math.Min(iconRows.Count, hostBiomes.Count);
                 for (int b = 0; b < biomeCount; b++)
                 {
@@ -869,6 +932,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         dc.Clear();
                         if (setDc != null)
                         {
+                            setDc.Clear();
                             dc.AddChild(setDc);
                         }
                     }
