@@ -42,7 +42,9 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _devTabScroll;
         private string _devSaveNameInput = string.Empty;
         private List<DevSaveSnapshotInfo> _cachedDevSnapshots = new List<DevSaveSnapshotInfo>();
+        private IReadOnlyList<DiscoveredLanRoom> _cachedDiscoveredRooms = Array.Empty<DiscoveredLanRoom>();
         private string _pendingDeleteSnapshotPath;
+        private uint _pendingToggleDraftHeroGuid;
         private float _nextDevSnapshotsRefresh;
         private readonly List<ToastItem> _toasts = new List<ToastItem>();
 
@@ -263,10 +265,38 @@ namespace Dd2RadminCoop.Plugin.UI
                     CorePlugin.RoadSync.RequestToggleDriver();
                 }
 
-                if (_menuOpen && _selectedTab == 0 && Time.unscaledTime >= _nextIpRefresh)
+                if (_menuOpen && _selectedTab == 0)
                 {
-                    _nextIpRefresh = Time.unscaledTime + 5f;
-                    RefreshDetectedRadminIp();
+                    _cachedDiscoveredRooms = CorePlugin.Discovery.GetActiveRooms();
+                    if (Time.unscaledTime >= _nextIpRefresh)
+                    {
+                        _nextIpRefresh = Time.unscaledTime + 5f;
+                        RefreshDetectedRadminIp();
+                    }
+                }
+
+                if (_pendingToggleDraftHeroGuid != 0)
+                {
+                    uint toggleGuid = _pendingToggleDraftHeroGuid;
+                    _pendingToggleDraftHeroGuid = 0;
+                    if (_draftGuestGuids.Contains(toggleGuid))
+                    {
+                        _draftGuestGuids.Remove(toggleGuid);
+                    }
+                    else
+                    {
+                        _draftGuestGuids.Add(toggleGuid);
+                    }
+                    int count = _cachedPartyHeroes.Count;
+                    int minGuest = count >= 2 ? 1 : 0;
+                    int maxGuest = count >= 2 ? count - 1 : count;
+                    if (_draftGuestGuids.Count >= minGuest && _draftGuestGuids.Count <= maxGuest)
+                    {
+                        if (CorePlugin.ApplyHostHeroAssignment(_draftGuestGuids))
+                        {
+                            SyncDraftFromOwnershipIfNeeded(force: true);
+                        }
+                    }
                 }
 
                 if (_menuOpen && _selectedTab == 1 && Time.unscaledTime >= _nextHeroListRefreshAt)
@@ -450,6 +480,12 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 EnsureStyles();
 
+                bool prevGuiEnabled = GUI.enabled;
+                if (CorePlugin.IsDelaySyncLockActive)
+                {
+                    GUI.enabled = false;
+                }
+
                 if (CorePlugin.Settings.ShowHudOverlay.Value)
                 {
                     DrawHudCorner();
@@ -458,6 +494,8 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 CorePlugin.CampaignSync.DrawBossSignatureOverlayOnGui();
                 CorePlugin.InnSync.DrawCollectHopeDialogOnGui();
+
+                GUI.enabled = prevGuiEnabled;
                 DrawDelaySyncLockOverlayOnGui();
                 CorePlugin.CursorOverlay.DrawOnGui();
 
@@ -862,8 +900,8 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 GUILayout.EndHorizontal();
 
-                var rooms = CorePlugin.Discovery.GetActiveRooms();
-                if (rooms.Count == 0)
+                var rooms = _cachedDiscoveredRooms;
+                if (rooms == null || rooms.Count == 0)
                 {
                     GUILayout.Label("Пока комнат не видно — убедитесь, что оба в одной сети Radmin VPN, либо введите IP Хоста ниже.");
                 }
@@ -1066,22 +1104,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     string btnText = shownAsGuest ? "✓ Играет Гость" : "Играет Хост";
                     if (GUILayout.Button(btnText, GUILayout.Width(144f), GUILayout.Height(30f)))
                     {
-                        if (_draftGuestGuids.Contains(hero.ActorGuid))
-                        {
-                            _draftGuestGuids.Remove(hero.ActorGuid);
-                        }
-                        else
-                        {
-                            _draftGuestGuids.Add(hero.ActorGuid);
-                        }
-
-                        if (_draftGuestGuids.Count >= minGuest && _draftGuestGuids.Count <= maxGuest)
-                        {
-                            if (CorePlugin.ApplyHostHeroAssignment(_draftGuestGuids))
-                            {
-                                SyncDraftFromOwnershipIfNeeded(force: true);
-                            }
-                        }
+                        _pendingToggleDraftHeroGuid = hero.ActorGuid;
                     }
                     GUI.backgroundColor = prevBg;
                 }

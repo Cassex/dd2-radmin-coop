@@ -676,6 +676,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.AltarConfirmEmbark:
                 {
+                    if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        return;
+                    }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме выезд с Алтаря запускает Хост"));
@@ -844,6 +849,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 case CampaignActionType.CrossroadsConfirmEmbark:
                 {
+                    if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+                    {
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        return;
+                    }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
                         _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме старт с Перекрёстка запускает Хост"));

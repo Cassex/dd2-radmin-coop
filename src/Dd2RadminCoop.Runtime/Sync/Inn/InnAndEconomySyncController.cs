@@ -937,6 +937,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         {
                             _combatAndShrine.ApplyRemoteShrineContinue();
                         }
+                        else if (pkt.ItemOrSkillId == "SyncShrineContext")
+                        {
+                            if (!_net.IsHost && pkt.ActorGuid != 0)
+                            {
+                                _combatAndShrine.RestoreShrineContext(pkt.ActorGuid, (byte)pkt.SlotIndex);
+                            }
+                        }
                         else if (pkt.ItemOrSkillId == "EnterNodeInteract")
                         {
                             if (!TryTriggerEnterNodeInteractNow())

@@ -92,6 +92,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         private int _guestWaitingTurnOrderRound = -1;
 
         private readonly Dictionary<string, JObject> _pendingTurnRngByKey = new Dictionary<string, JObject>();
+        private readonly Dictionary<string, float> _pendingTurnRngReceivedAt = new Dictionary<string, float>();
         private int _lastAppliedTurnRngRound = -1;
         private int _lastAppliedTurnRngTurn = -1;
         private uint _lastAppliedTurnRngActorGuid;
@@ -202,6 +203,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             _guestWaitingTurnOrderSince = -1f;
             _guestWaitingTurnOrderRound = -1;
             _pendingTurnRngByKey.Clear();
+            _pendingTurnRngReceivedAt.Clear();
             _lastAppliedTurnRngRound = -1;
             _lastAppliedTurnRngTurn = -1;
             _lastAppliedTurnRngActorGuid = 0;
@@ -242,8 +244,35 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 _pendingTurnOrderByRound.Clear();
                 _pendingTurnOrderRngByRound.Clear();
                 _pendingTurnRngByKey.Clear();
+                _pendingTurnRngReceivedAt.Clear();
                 _pendingActionSyncByKey.Clear();
                 _pendingActionReceivedAt.Clear();
+            }
+            else
+            {
+                // Prune stale Wave-(N-1) entries older than 2.0s while keeping fresh Wave-N packets that just arrived
+                float cutoff = Time.unscaledTime - 2.0f;
+                var staleRngKeys = new List<string>();
+                foreach (var kv in _pendingTurnRngReceivedAt)
+                {
+                    if (kv.Value < cutoff) staleRngKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < staleRngKeys.Count; i++)
+                {
+                    _pendingTurnRngByKey.Remove(staleRngKeys[i]);
+                    _pendingTurnRngReceivedAt.Remove(staleRngKeys[i]);
+                }
+
+                var staleActionKeys = new List<string>();
+                foreach (var kv in _pendingActionReceivedAt)
+                {
+                    if (kv.Value < cutoff) staleActionKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < staleActionKeys.Count; i++)
+                {
+                    _pendingActionSyncByKey.Remove(staleActionKeys[i]);
+                    _pendingActionReceivedAt.Remove(staleActionKeys[i]);
+                }
             }
             _lastAppliedTurnOrderRound = -1;
             _guestWaitingTurnOrderSince = -1f;
@@ -473,6 +502,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 JObject rngObj = JObject.Parse(jsonText);
                 string key = $"{round}:{turn}:{actorGuid}";
                 _pendingTurnRngByKey[key] = rngObj;
+                _pendingTurnRngReceivedAt[key] = Time.unscaledTime;
                 CoopDiagLog.Write("TURN_RNG_IN", $"key={key} bytes={compressedRng.Length}");
             }
             catch (Exception ex)
@@ -546,6 +576,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                         w.PutBytesWithLength(rngBytes);
                     });
                     CoopDiagLog.Write("TURN_RNG_RESEND", $"key={r}:{t}:{g} bytes={rngBytes.Length} (pre-START_TURN snapshot for checkpoint load)");
+                }
+
+                if (ActiveShrineHeroGuid != 0)
+                {
+                    byte owner = ActiveShrineOwnerPeerId ?? SessionRules.HostPeerId;
+                    _net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+                    {
+                        SenderPeerId = SessionRules.HostPeerId,
+                        IsRequestToHost = false,
+                        ActionType = InnEconomyActionType.CloseSubScreen,
+                        ActorGuid = ActiveShrineHeroGuid,
+                        SlotIndex = owner,
+                        ItemOrSkillId = "SyncShrineContext"
+                    }.Write);
                 }
             }
             catch (Exception ex)
