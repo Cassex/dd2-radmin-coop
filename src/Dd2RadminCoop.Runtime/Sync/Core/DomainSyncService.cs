@@ -166,7 +166,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             try
             {
                 GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
-                string payload = $"{mode}:{DeterministicRngPatch.ReadCurrentRunSeed()}";
+                JToken minimap = SoftJsonResyncService.CaptureMinimapJson();
+                string minimapPart = minimap != null ? minimap.ToString(Formatting.None) : string.Empty;
+                string payload = $"{mode}:{DeterministicRngPatch.ReadCurrentRunSeed()}:{minimapPart}";
                 return StateHasher.ComputeFnv1a(payload);
             }
             catch

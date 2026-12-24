@@ -146,6 +146,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             PatchIfFound(harmony, typeof(BattleStateMachine), "Update", prefix: nameof(BsmUpdatePrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventSelectActor", prefix: nameof(SelectActorPrefix));
             PatchIfFound(harmony, typeof(ActorInstance), "SetSelectedSkill", prefix: nameof(SetSelectedSkillPrefix), postfix: nameof(SetSelectedSkillPostfix));
+            MethodInfo skillSelTrigger = AccessTools.Method(
+                typeof(EventSkillSelectionChanged),
+                "Trigger",
+                new[] { typeof(bool), typeof(uint), typeof(string), typeof(bool), typeof(bool) });
+            if (skillSelTrigger != null)
+            {
+                harmony.Patch(
+                    skillSelTrigger,
+                    prefix: new HarmonyMethod(typeof(CombatAndShrineSyncController), nameof(EventSkillSelectionChangedPrefix)));
+            }
+            else
+            {
+                _log.LogWarning("[CombatSync] Метод EventSkillSelectionChanged.Trigger(bool, uint, string, bool, bool) не найден.");
+            }
             PatchIfFound(harmony, typeof(EventSkillTargetSelected), "Trigger", prefix: nameof(SkillTargetSelectedPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattlePass", prefix: nameof(BattlePassPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattleRetreat", prefix: nameof(BattleRetreatPrefix));
@@ -1389,6 +1403,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 return true;
             }
 
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
+
             if (!selectActorEvent.m_IsUserInput) return true;
             if (CoopInput.IsRightMouseHeld()) return false;
 
@@ -1495,12 +1514,49 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
         }
 
+        private static bool EventSkillSelectionChangedPrefix(bool __0, uint __1, string __2, bool __3, bool __4)
+        {
+            var inst = Instance;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected)
+            {
+                return true;
+            }
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
+
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
+            var combat = CombatBhv.Instance;
+            if (combat.CurrentBattleState != BattleState.IN_TURN_SELECT) return true;
+
+            if (__1 == 0 || !IsHeroTeamActor(combat, __1)) return true;
+            if (combat.GetCurrentActorGuid() != __1) return true;
+
+            if (!inst.CanLocalPlayerActFor(__1))
+            {
+                if (__0 && !string.IsNullOrEmpty(__2))
+                {
+                    inst.NotifyTurnOwnedByPartner();
+                }
+                return false;
+            }
+
+            return true;
+        }
+
         private static bool SetSelectedSkillPrefix(ActorInstance __instance, string skillId)
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || __instance == null)
             {
                 return true;
+            }
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
             }
 
             if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
@@ -1555,12 +1611,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             return true;
         }
 
-        private static void SkillTargetSelectedPrefix(uint actorGuid, uint targetGuid, string skillId)
+        private static bool SkillTargetSelectedPrefix(uint actorGuid, uint targetGuid, string skillId)
         {
             var inst = Instance;
-            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return;
-            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return;
-            if (!IsHeroTeamActor(CombatBhv.Instance, actorGuid)) return;
+            if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
+
+            if (!CombatBhv.HasInstance(false) || CombatBhv.Instance == null) return true;
+            if (!IsHeroTeamActor(CombatBhv.Instance, actorGuid)) return true;
+
+            if (!inst.CanLocalPlayerActFor(actorGuid))
+            {
+                inst.NotifyTurnOwnedByPartner();
+                return false;
+            }
 
             byte[] rngCompressed = Array.Empty<byte>();
             try
@@ -1589,6 +1657,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 Turn = combat.CurrentTurn,
                 RngBundleCompressed = rngCompressed
             }.Write);
+            return true;
         }
 
         private static bool BattlePassPrefix(EventBattlePass battlePassEvent)
@@ -1597,6 +1666,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected || battlePassEvent == null)
             {
                 return true;
+            }
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
             }
 
             uint guid = battlePassEvent.m_ActorGuid;
@@ -1626,6 +1700,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
+
+            if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsDelaySyncLockActive)
+            {
+                return false;
+            }
 
             var rules = inst._getRules();
             if (inst._net.IsGuest)

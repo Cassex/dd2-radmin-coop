@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using Assets.Code.Combat;
 using Assets.Code.Game;
 using Assets.Code.Map;
 using Assets.Code.Profile;
@@ -46,6 +47,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         public string LastTransferStatus { get; private set; } = string.Empty;
         public bool IsGuestSyncedInRun { get; private set; }
         public bool IsHostTransferInProgress => _hostPendingSend;
+        public bool IsWaitingCombatSafeBoundary { get; private set; }
 
         public event Action CheckpointApplied;
 
@@ -88,6 +90,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 || mode == GameModeType.HERO_STORY_INTRO;
         }
 
+        public static bool IsSafeHubMode(GameModeType mode)
+        {
+            return mode == GameModeType.INN
+                || mode == GameModeType.ALTAR_OF_HOPE
+                || mode == GameModeType.HERO_SELECT
+                || mode == GameModeType.EMBARK;
+        }
+
         public void RequestHostCheckpointTransfer(string reason, bool force = false)
         {
             if (!_net.IsHost || !_net.IsPartnerConnected) return;
@@ -123,6 +133,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _guestFlowStartedAt = -1f;
             _guestPendingLoadedAckCheckpointId = 0;
             IsGuestSyncedInRun = false;
+            IsWaitingCombatSafeBoundary = false;
             LastTransferStatus = string.Empty;
         }
 
@@ -140,7 +151,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void TickHost(SessionRules rules)
         {
-            if (!_hostPendingSend || !_net.IsPartnerConnected) return;
+            if (!_hostPendingSend || !_net.IsPartnerConnected)
+            {
+                IsWaitingCombatSafeBoundary = false;
+                return;
+            }
 
             // Safety timeout if Host was stuck in a scene transition or save lock
             if (Time.unscaledTime - _hostPendingRequestedAt > 20f)
@@ -148,6 +163,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _log.LogWarning($"[Checkpoint] Таймаут подготовки сохранения Хоста ({_hostPendingReason}) — сброс.");
                 _hostPendingSend = false;
                 _hostSaveTriggered = false;
+                IsWaitingCombatSafeBoundary = false;
                 LastTransferStatus = "Таймаут подготовки сохранения";
                 return;
             }
@@ -159,6 +175,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             GameModeType mode = GetCurrentGameMode();
             if (!IsInPlayableCampaignMode(mode))
             {
+                IsWaitingCombatSafeBoundary = false;
                 // Host is still in MAIN_MENU; wait until Host enters ALTAR_OF_HOPE / HERO_SELECT / Continue
                 LastTransferStatus = "Ожидание входа Хоста в кампанию (Алтарь / Продолжить)...";
                 return;
@@ -166,6 +183,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (!_hostSaveTriggered)
             {
+                // In COMBAT, wait up to 3.0s for a safe turn boundary (IN_TURN_SELECT) so we don't snapshot mid-animation/mid-calculation.
+                if (mode == GameModeType.COMBAT
+                    && CombatBhv.HasInstance(false)
+                    && CombatBhv.Instance != null
+                    && CombatBhv.Instance.CurrentBattleState != BattleState.IN_TURN_SELECT
+                    && Time.unscaledTime - _hostPendingRequestedAt < 3.0f)
+                {
+                    IsWaitingCombatSafeBoundary = true;
+                    LastTransferStatus = "Ожидание завершения анимации хода перед сохранением...";
+                    return;
+                }
+
+                IsWaitingCombatSafeBoundary = false;
                 try
                 {
                     SaveUtils.SaveCurrentGameMode("Dd2RadminCoopCheckpoint", isSoftSave: false);

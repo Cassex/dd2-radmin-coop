@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using Assets.Code.Game;
 using Assets.Code.Run;
@@ -6,6 +7,7 @@ using Assets.Code.UI.Widgets;
 using Assets.Code.Utils;
 using BepInEx.Logging;
 using HarmonyLib;
+using UnityEngine;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
 {
@@ -15,26 +17,38 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
     /// returns float.MaxValue, MathUtils.RoundToInt overflows to int.MinValue (-2147483648),
     /// and DoomMeterWidgetBhv.UpdateMaxDoomObjects throws ArgumentOutOfRangeException inside
     /// GameModeMgr.WaitForPreStartSystemsToResolve, causing an infinite loading screen.
+    ///
+    /// IMPORTANT: Never block DoomMeterWidgetBhv.Init(), otherwise AddEventListeners() is skipped
+    /// and the Loathing/Doom meter permanently stops updating for the rest of the run!
     /// </summary>
     public static class LoadingSafetyPatch
     {
+        private static readonly AccessTools.FieldRef<DoomMeterWidgetBhv, List<GameObject>> DoomObjectsRef =
+            AccessTools.FieldRefAccess<DoomMeterWidgetBhv, List<GameObject>>("m_doomObjects");
+
+        private static readonly MethodInfo UpdateMaxDoomObjectsMethod =
+            AccessTools.Method(typeof(DoomMeterWidgetBhv), "UpdateMaxDoomObjects", Type.EmptyTypes);
+
         public static void Install(Harmony harmony, ManualLogSource log)
         {
             try
             {
-                MethodInfo initMethod = AccessTools.Method(typeof(DoomMeterWidgetBhv), "Init");
-                if (initMethod != null)
+                if (UpdateMaxDoomObjectsMethod != null)
                 {
-                    harmony.Patch(initMethod, prefix: new HarmonyMethod(typeof(LoadingSafetyPatch), nameof(DoomMeterGuardPrefix)));
+                    harmony.Patch(
+                        UpdateMaxDoomObjectsMethod,
+                        prefix: new HarmonyMethod(typeof(LoadingSafetyPatch), nameof(UpdateMaxDoomGuardPrefix)));
                 }
 
-                MethodInfo updateMaxMethod = AccessTools.Method(typeof(DoomMeterWidgetBhv), "UpdateMaxDoomObjects");
-                if (updateMaxMethod != null)
+                MethodInfo updateDoomMethod = AccessTools.Method(typeof(DoomMeterWidgetBhv), "UpdateDoom");
+                if (updateDoomMethod != null)
                 {
-                    harmony.Patch(updateMaxMethod, prefix: new HarmonyMethod(typeof(LoadingSafetyPatch), nameof(DoomMeterGuardPrefix)));
+                    harmony.Patch(
+                        updateDoomMethod,
+                        prefix: new HarmonyMethod(typeof(LoadingSafetyPatch), nameof(UpdateDoomEnsureNotchesPrefix)));
                 }
 
-                log.LogInfo("[LoadingSafety] Установлена защита от переполнения DoomMeterWidgetBhv при загрузке сейвов ValleyIntro.");
+                log.LogInfo("[LoadingSafety] Установлена защита от переполнения DoomMeterWidgetBhv при загрузке сейвов ValleyIntro (с сохранением Init/AddEventListeners).");
             }
             catch (Exception ex)
             {
@@ -42,7 +56,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
         }
 
-        private static bool DoomMeterGuardPrefix()
+        private static bool IsDoomMaxValid()
         {
             try
             {
@@ -51,17 +65,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (rv == null) return false;
 
                 float rawMax = rv.GetMaxValue(RunValueType.DOOM);
-                if (float.IsNaN(rawMax) || float.IsInfinity(rawMax) || rawMax < 0f || rawMax > 100f)
-                {
-                    return false;
-                }
+                return !float.IsNaN(rawMax) && !float.IsInfinity(rawMax) && rawMax > 0f && rawMax <= 100f;
             }
             catch
             {
                 return false;
             }
+        }
 
-            return true;
+        private static bool UpdateMaxDoomGuardPrefix()
+        {
+            return IsDoomMaxValid();
+        }
+
+        private static void UpdateDoomEnsureNotchesPrefix(DoomMeterWidgetBhv __instance)
+        {
+            if (__instance == null || UpdateMaxDoomObjectsMethod == null || !IsDoomMaxValid()) return;
+            try
+            {
+                var objs = DoomObjectsRef(__instance);
+                if (objs == null || objs.Count == 0)
+                {
+                    UpdateMaxDoomObjectsMethod.Invoke(__instance, null);
+                }
+            }
+            catch
+            {
+            }
         }
     }
 }

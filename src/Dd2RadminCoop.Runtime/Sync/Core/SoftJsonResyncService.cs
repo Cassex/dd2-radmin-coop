@@ -15,6 +15,8 @@ using Assets.Code.Inn;
 using Assets.Code.Item;
 using Assets.Code.Item.Events;
 using Assets.Code.Library;
+using Assets.Code.Map;
+using Assets.Code.Map.Minimap;
 using Assets.Code.Math;
 using Assets.Code.Memory;
 using Assets.Code.Profile;
@@ -50,6 +52,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private static readonly AccessTools.FieldRef<GameTypeMgr, RunValues> RunValuesRef =
             AccessTools.FieldRefAccess<GameTypeMgr, RunValues>("m_RunValues");
+
+        private static readonly AccessTools.FieldRef<MapMgrBhv, MinimapMgrBhv> MapMinimapMgrRef =
+            AccessTools.FieldRefAccess<MapMgrBhv, MinimapMgrBhv>("m_minimapMgr");
+
+        private static readonly AccessTools.FieldRef<MinimapMgrBhv, Assets.Code.Map.Map> MinimapMapRef =
+            AccessTools.FieldRefAccess<MinimapMgrBhv, Assets.Code.Map.Map>("m_mapRef");
+
+        private static readonly AccessTools.FieldRef<MinimapMgrBhv, List<List<MinimapRow>>> MinimapIconRowsRef =
+            AccessTools.FieldRefAccess<MinimapMgrBhv, List<List<MinimapRow>>>("m_iconRows");
+
+        private static readonly AccessTools.FieldRef<MinimapMgrBhv, bool> MinimapShowingRef =
+            AccessTools.FieldRefAccess<MinimapMgrBhv, bool>("m_showing");
 
         private static readonly AccessTools.FieldRef<GameTypeMgr, AffinityManager> AffinityMgrRef =
             AccessTools.FieldRefAccess<GameTypeMgr, AffinityManager>("m_AffinityManager");
@@ -425,6 +439,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     {
                         root["rngBundle"] = rngBundle;
                     }
+
+                    JToken minimapJson = CaptureMinimapJson();
+                    if (minimapJson != null)
+                    {
+                        root["minimap"] = minimapJson;
+                    }
                 }
 
                 byte[] compressed = SaveArchiveBundler.CompressUtf8(root.ToString(Newtonsoft.Json.Formatting.None));
@@ -639,6 +659,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
+                if (!isPeerGearPatch && root["minimap"] != null)
+                {
+                    ApplyMinimapJson(root["minimap"]);
+                }
+
                 RefreshAllOpenInventoryAndHeroUis(updatedActors, loadedHpByActor, updatedInv);
 
                 SoftResyncsApplied++;
@@ -663,6 +688,127 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 IsApplyingPatch = false;
             }
+        }
+
+        public static JToken CaptureMinimapJson()
+        {
+            try
+            {
+                if (!MapMgrBhv.HasInstance(false) || MapMgrBhv.Instance == null) return null;
+                MinimapMgrBhv minimap = MapMinimapMgrRef(MapMgrBhv.Instance);
+                if (minimap == null) return null;
+                return minimap.SaveToJson();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private void ApplyMinimapJson(JToken hostMinimapToken)
+        {
+            if (hostMinimapToken == null || hostMinimapToken.Type != JTokenType.Array) return;
+
+            try
+            {
+                if (!MapMgrBhv.HasInstance(false) || MapMgrBhv.Instance == null) return;
+                MinimapMgrBhv minimap = MapMinimapMgrRef(MapMgrBhv.Instance);
+                if (minimap == null) return;
+
+                JToken localToken = minimap.SaveToJson();
+                string hostSerialized = hostMinimapToken.ToString(Newtonsoft.Json.Formatting.None);
+                string localSerialized = localToken != null ? localToken.ToString(Newtonsoft.Json.Formatting.None) : string.Empty;
+                if (string.Equals(hostSerialized, localSerialized, StringComparison.Ordinal))
+                {
+                    return;
+                }
+
+                bool hasFalsePositiveReveal = HasGuestFalsePositiveMinimapReveal(localToken as JArray, hostMinimapToken as JArray);
+                if (hasFalsePositiveReveal)
+                {
+                    Assets.Code.Map.Map mapRef = MinimapMapRef(minimap);
+                    if (mapRef != null)
+                    {
+                        bool wasShowing = MinimapShowingRef(minimap);
+                        minimap.ReloadFromJson(mapRef, hostMinimapToken);
+                        if (wasShowing)
+                        {
+                            minimap.ShowMinimap();
+                        }
+                        _log.LogInfo("[SoftResync] Миникарта полностью пересинхронизирована с Хостом (убраны лишние открытые точки/пути).");
+                        CoopDiagLog.Write("MINIMAP_SYNC", "mode=full-reload (false-positive-reveal)");
+                        return;
+                    }
+                }
+
+                List<List<MinimapRow>> iconRows = MinimapIconRowsRef(minimap);
+                var hostBiomes = (JArray)hostMinimapToken;
+                if (iconRows == null) return;
+
+                int biomeCount = Math.Min(iconRows.Count, hostBiomes.Count);
+                for (int b = 0; b < biomeCount; b++)
+                {
+                    var localBiomeRows = iconRows[b];
+                    var hostBiomeRows = hostBiomes[b] as JArray;
+                    if (localBiomeRows == null || hostBiomeRows == null) continue;
+
+                    int rowCount = Math.Min(localBiomeRows.Count, hostBiomeRows.Count);
+                    for (int r = 0; r < rowCount; r++)
+                    {
+                        if (localBiomeRows[r] != null && hostBiomeRows[r] != null)
+                        {
+                            localBiomeRows[r].ReloadFromJson(hostBiomeRows[r]);
+                        }
+                    }
+                }
+
+                _log.LogInfo("[SoftResync] Известные/неизвестные точки и пути на миникарте синхронизированы с Хостом.");
+                CoopDiagLog.Write("MINIMAP_SYNC", "mode=in-place");
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning($"[SoftResync] Предупреждение при синхронизации миникарты: {ex.Message}");
+            }
+        }
+
+        private static bool HasGuestFalsePositiveMinimapReveal(JArray localBiomes, JArray hostBiomes)
+        {
+            if (localBiomes == null || hostBiomes == null) return false;
+            int biomeCount = Math.Min(localBiomes.Count, hostBiomes.Count);
+            for (int b = 0; b < biomeCount; b++)
+            {
+                var lRows = localBiomes[b] as JArray;
+                var hRows = hostBiomes[b] as JArray;
+                if (lRows == null || hRows == null) continue;
+
+                int rowCount = Math.Min(lRows.Count, hRows.Count);
+                for (int r = 0; r < rowCount; r++)
+                {
+                    var lRow = lRows[r] as JObject;
+                    var hRow = hRows[r] as JObject;
+                    if (lRow == null || hRow == null) continue;
+
+                    if (HasBoolTrueWhereHostFalse(lRow["m_iconRevealedStatus"] as JArray, hRow["m_iconRevealedStatus"] as JArray)
+                        || HasBoolTrueWhereHostFalse(lRow["m_linkRevealedStatus"] as JArray, hRow["m_linkRevealedStatus"] as JArray))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private static bool HasBoolTrueWhereHostFalse(JArray localArr, JArray hostArr)
+        {
+            if (localArr == null || hostArr == null) return false;
+            int count = Math.Min(localArr.Count, hostArr.Count);
+            for (int i = 0; i < count; i++)
+            {
+                bool localVal = localArr[i] != null && localArr[i].Type == JTokenType.Boolean && localArr[i].Value<bool>();
+                bool hostVal = hostArr[i] != null && hostArr[i].Type == JTokenType.Boolean && hostArr[i].Value<bool>();
+                if (localVal && !hostVal) return true;
+            }
+            return false;
         }
 
         private static void ClearStageCoachSlotDataContainers(Assets.Code.Game.StageCoach.StageCoach coach)

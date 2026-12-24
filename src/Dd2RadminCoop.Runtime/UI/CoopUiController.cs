@@ -64,6 +64,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private Texture2D _hostBorderTex;
         private Texture2D _guestBorderTex;
         private Texture2D _avatarBgTex;
+        private Texture2D _spinnerTex;
         private bool _loggedUpdate;
         private bool _loggedGui;
 
@@ -111,6 +112,7 @@ namespace Dd2RadminCoop.Plugin.UI
             DestroyTex(ref _hostBorderTex);
             DestroyTex(ref _guestBorderTex);
             DestroyTex(ref _avatarBgTex);
+            DestroyTex(ref _spinnerTex);
         }
 
         private static void DestroyTex(ref Texture2D tex)
@@ -120,6 +122,46 @@ namespace Dd2RadminCoop.Plugin.UI
                 UnityEngine.Object.Destroy(tex);
                 tex = null;
             }
+        }
+
+        private static Texture2D CreateSpinnerTexture(int size, Color color)
+        {
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+            float half = (size - 1) * 0.5f;
+            float outerR = size * 0.44f;
+            float innerR = size * 0.28f;
+            var pixels = new Color[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x - half;
+                    float dy = y - half;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    if (dist >= innerR - 1f && dist <= outerR + 1f)
+                    {
+                        float angle = Mathf.Atan2(dy, dx);
+                        float norm = (angle + Mathf.PI) / (2f * Mathf.PI);
+                        float arcAlpha = norm > 0.25f ? Mathf.Clamp01((norm - 0.25f) / 0.75f) : 0f;
+                        float edgeAlpha = Mathf.Clamp01(Mathf.Min(dist - (innerR - 1f), (outerR + 1f) - dist));
+                        pixels[y * size + x] = new Color(color.r, color.g, color.b, color.a * arcAlpha * edgeAlpha);
+                    }
+                    else
+                    {
+                        pixels[y * size + x] = Color.clear;
+                    }
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+            return tex;
         }
 
         private static Texture2D CreateSolidTexture(Color color)
@@ -261,6 +303,7 @@ namespace Dd2RadminCoop.Plugin.UI
             if (_hostBorderTex == null) _hostBorderTex = CreateSolidTexture(new Color(0.86f, 0.72f, 0.35f, 0.95f));
             if (_guestBorderTex == null) _guestBorderTex = CreateSolidTexture(new Color(0.43f, 0.78f, 0.97f, 0.95f));
             if (_avatarBgTex == null) _avatarBgTex = CreateSolidTexture(new Color(0.04f, 0.04f, 0.06f, 0.95f));
+            if (_spinnerTex == null) _spinnerTex = CreateSpinnerTexture(32, new Color(0.95f, 0.82f, 0.45f, 1f));
 
             if (_hudBoxStyle != null) return;
 
@@ -362,13 +405,13 @@ namespace Dd2RadminCoop.Plugin.UI
 
             _syncLockTitleStyle = new GUIStyle(_headerStyle)
             {
-                alignment = TextAnchor.MiddleCenter,
-                fontSize = 18
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 15
             };
             _syncLockReasonStyle = new GUIStyle(_hudLabelStyle)
             {
-                alignment = TextAnchor.MiddleCenter,
-                fontSize = 13
+                alignment = TextAnchor.MiddleLeft,
+                fontSize = 12
             };
         }
 
@@ -647,28 +690,35 @@ namespace Dd2RadminCoop.Plugin.UI
                 return;
             }
 
-            Rect full = new Rect(0f, 0f, Screen.width, Screen.height);
-            GUI.DrawTexture(full, _darkBgTex);
-
-            int dots = ((int)(Time.unscaledTime * 3.0f)) % 4;
-            string dotStr = new string('.', dots);
-
-            const float w = 420f;
-            const float h = 132f;
-            Rect box = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+            const float padX = 14f;
+            const float spinnerSize = 22f;
+            const float gap = 10f;
+            const float textW = 230f;
+            const float btnW = 96f;
+            const float btnH = 26f;
+            const float h = 44f;
+            float w = padX + spinnerSize + gap + textW + gap + btnW + padX;
+            Rect box = new Rect((Screen.width - w) * 0.5f, Screen.height - h - 22f, w, h);
             GUI.Box(box, GUIContent.none, _hudBoxStyle);
 
-            GUI.Label(new Rect(box.x + 16f, box.y + 18f, w - 32f, 30f), $"Синхронизация с компаньоном{dotStr}", _syncLockTitleStyle);
+            float spinX = box.x + padX;
+            float spinY = box.y + (h - spinnerSize) * 0.5f;
+            if (_spinnerTex != null)
+            {
+                Rect spinRect = new Rect(spinX, spinY, spinnerSize, spinnerSize);
+                Matrix4x4 prevMatrix = GUI.matrix;
+                float angle = (Time.unscaledTime * 300f) % 360f;
+                GUIUtility.RotateAroundPivot(angle, spinRect.center);
+                GUI.DrawTexture(spinRect, _spinnerTex);
+                GUI.matrix = prevMatrix;
+            }
 
-            string reason = !string.IsNullOrEmpty(CorePlugin.DelaySyncLockReason)
-                ? CorePlugin.DelaySyncLockReason
-                : "Ожидание ответа от напарника";
-            GUI.Label(new Rect(box.x + 16f, box.y + 50f, w - 32f, 24f), $"<color=#ffd166>{reason}</color>", _syncLockReasonStyle);
+            float textX = spinX + spinnerSize + gap;
+            GUI.Label(new Rect(textX, box.y + (h - 24f) * 0.5f, textW, 24f), "Синхронизация с напарником", _syncLockTitleStyle);
 
-            const float btnW = 190f;
-            const float btnH = 30f;
-            Rect cancelBtn = new Rect(box.x + (w - btnW) * 0.5f, box.y + 84f, btnW, btnH);
-            if (GUI.Button(cancelBtn, "Отменить ожидание"))
+            float btnX = textX + textW + gap;
+            Rect cancelBtn = new Rect(btnX, box.y + (h - btnH) * 0.5f, btnW, btnH);
+            if (GUI.Button(cancelBtn, "Отменить"))
             {
                 CorePlugin.CancelDelaySyncLock();
                 return;

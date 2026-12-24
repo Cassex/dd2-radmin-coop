@@ -133,6 +133,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private static readonly MethodInfo TrainerUpdatePointLabelMethod =
             AccessTools.Method(typeof(InnUpgradeSkillsBhv), "UpdateSkillPointLabel");
 
+        private static readonly MethodInfo TrainerRefreshResetButtonMethod =
+            AccessTools.Method(typeof(InnUpgradeSkillsBhv), "RefreshResetButton");
+
         private static readonly MethodInfo TrainerOnResetPressedMethod =
             AccessTools.Method(typeof(InnUpgradeSkillsBhv), "OnResetPressed");
 
@@ -159,6 +162,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private int _actionSeq;
         private float _pendingGearPatchAt = -1f;
         private float _pendingHostRunValuePatchAt = -1f;
+        private float _lastTrainerCommitSentAt = -1f;
         private IReadOnlyItemInstance[] _pendingHostLootItems;
         private float _pendingHostLootAt = -1f;
 
@@ -617,7 +621,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 commitItemOrSkillId = EncodeRestItemPayload(itemId, targetGuids, preRngB64);
             }
 
-            ExecuteCommandLocally(req);
+            if (req.ActionType == InnEconomyActionType.CloseSubScreen && subKey == "EnterNodeInteract")
+            {
+                // CRITICAL: Only commit EnterNodeInteract to Guest if Host actually entered (or is already inside) the node!
+                // Otherwise Guest enters Altar/Node alone while Host stays outside in DRIVING.
+                if (!TryTriggerEnterNodeInteractNow())
+                {
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Подождите секунду — Хост ещё не у входа в точку"));
+                    return;
+                }
+            }
+            else
+            {
+                ExecuteCommandLocally(req);
+            }
 
             var commit = new InnEconomyCommandPacket
             {
@@ -1755,9 +1772,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             var inst = Instance;
             if (inst == null || inst._applyingRemote || SoftJsonResyncService.IsApplyingPatch || !inst._net.IsPartnerConnected) return;
+
+            // Both ApplySkillUpgrades and ApplySkillUnlocks fire back-to-back on Trainer close; debounce to 1 commit packet.
+            float now = Time.unscaledTime;
+            if (now - inst._lastTrainerCommitSentAt < 0.08f) return;
+            inst._lastTrainerCommitSentAt = now;
+
             if (inst._net.IsHost)
             {
-                inst._pendingHostRunValuePatchAt = Time.unscaledTime + 0.12f;
+                // CRITICAL: Tell Guest to commit & clear its staged m_skillsToUpgrade/m_skillsToUnlock BEFORE SoftResync lands,
+                // otherwise Guest keeps stale staged skills and displays (HERO_UPGRADE_POINTS - NumSelectedSkills) + Reset button!
+                inst._net.SendReliable(PacketType.InnAndEconomyCommand, new InnEconomyCommandPacket
+                {
+                    SenderPeerId = SessionRules.HostPeerId,
+                    IsRequestToHost = false,
+                    ActionType = InnEconomyActionType.CloseSubScreen,
+                    ItemOrSkillId = "TrainerCommit"
+                }.Write);
+                inst._pendingHostRunValuePatchAt = now + 0.12f;
             }
             else
             {
@@ -1786,6 +1818,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (rvt == RunValueType.STAGE_COACH_WHEELS) repairKey = "RepairStageCoachWheel";
             else if (rvt == RunValueType.STAGE_COACH_ARMOR) repairKey = "RepairStageCoachArmor";
             if (repairKey == null) return true;
+
+            try
+            {
+                var rv = Singleton<GameTypeMgr>.Instance?.RunValues;
+                if (rv != null && !rv.CanDoTransaction(srcDef))
+                {
+                    return false;
+                }
+            }
+            catch
+            {
+            }
 
             return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
             {
@@ -2607,6 +2651,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var inst = Instance;
             if (inst == null || inst._applyingRemote || !inst._net.IsPartnerConnected) return true;
 
+            if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                return false;
+            }
+
             return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
             {
                 ActionType = InnEconomyActionType.ApplyRelationships
@@ -2625,6 +2675,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (inst._net.IsHost)
             {
+                if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+                {
+                    inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                    return false;
+                }
+
                 if (!inst._arbiter.TryClaim("inn-embark", Time.unscaledTime, 2.0))
                 {
                     return false;
@@ -2651,9 +2707,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }, isEconomyAction: false, isEmbarkAction: true);
         }
 
+        private static bool IsEnterNodeWidgetVisible()
+        {
+            var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
+            return widget != null && widget.isActiveAndEnabled && widget.gameObject.activeInHierarchy;
+        }
+
         public void BroadcastActiveStoryIfRunning()
         {
             if (!_net.IsHost || !_net.IsPartnerConnected || !IsStoryCurrentlyRunning()) return;
+            // If Host is still sitting on the node entry prompt (e.g. Altar / Crossroads / Node title screen),
+            // Host is NOT inside a story dialog — never force Guest to press EnterNodeInteract alone!
+            if (IsEnterNodeWidgetVisible()) return;
 
             if (_lastHostStoryChoicesPacket != null)
             {
@@ -2714,6 +2779,31 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
         public bool TryTriggerEnterNodeInteractNow()
         {
+            // CRITICAL: Check the visible EnterNodeScreenWidgetBhv FIRST!
+            // If the node entry button (Altar / Crossroads / Road node) is actively on screen, we are OUTSIDE the node
+            // and MUST press it — even if a background StoryBhv.IsRunning() still reports true!
+            var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
+            if (widget != null && widget.isActiveAndEnabled && widget.gameObject.activeInHierarchy)
+            {
+                _applyingRemote = true;
+                try
+                {
+                    CoopDiagLog.Write("ENTER_NODE_APPLY", "Triggering EnterNodeScreenWidgetBhv.OnInteractButton()");
+                    AccessTools.Method(typeof(EnterNodeScreenWidgetBhv), "OnInteractButton")?.Invoke(widget, null);
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    _log.LogWarning($"[InnSync] Ошибка нажатия кнопки входа в узел: {ex.Message}");
+                    return false;
+                }
+                finally
+                {
+                    _applyingRemote = false;
+                }
+            }
+
+            // Widget is not visible — check if we are already inside the node
             if (IsStoryCurrentlyRunning()) return true;
             var hosp = UnityEngine.Object.FindObjectOfType<HospitalScreenBhv>();
             if (hosp != null && hosp.isActiveAndEnabled && hosp.gameObject.activeInHierarchy) return true;
@@ -2722,25 +2812,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var loot = UnityEngine.Object.FindObjectOfType<LootInventoryWidgetBhv>();
             if (loot != null && loot.isActiveAndEnabled && loot.gameObject.activeInHierarchy) return true;
 
-            var widget = UnityEngine.Object.FindObjectOfType<EnterNodeScreenWidgetBhv>();
-            if (widget == null || !widget.isActiveAndEnabled || !widget.gameObject.activeInHierarchy) return false;
-
-            _applyingRemote = true;
-            try
-            {
-                CoopDiagLog.Write("ENTER_NODE_APPLY", "Triggering EnterNodeScreenWidgetBhv.OnInteractButton()");
-                AccessTools.Method(typeof(EnterNodeScreenWidgetBhv), "OnInteractButton")?.Invoke(widget, null);
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _log.LogWarning($"[InnSync] Ошибка нажатия кнопки входа в узел: {ex.Message}");
-                return false;
-            }
-            finally
-            {
-                _applyingRemote = false;
-            }
+            return false;
         }
 
         public bool TryOpenPendingLootWindowFallback()
@@ -3547,6 +3619,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 {
                     TrainerTrySelectSkillMethod.Invoke(anyScreen, new object[] { actor, skillId });
                     TrainerUpdatePointLabelMethod?.Invoke(anyScreen, null);
+                    TrainerRefreshResetButtonMethod?.Invoke(anyScreen, null);
                     try { EventUpdatePlayerCurrency.Trigger(); } catch { }
                     applied = true;
                 }
@@ -3588,6 +3661,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 {
                     AccessTools.Method(typeof(InnUpgradeSkillsBhv), "ApplySkillUpgrades")?.Invoke(anyScreen, null);
                     AccessTools.Method(typeof(InnUpgradeSkillsBhv), "ApplySkillUnlocks")?.Invoke(anyScreen, null);
+                    TrainerUpdatePointLabelMethod?.Invoke(anyScreen, null);
+                    TrainerRefreshResetButtonMethod?.Invoke(anyScreen, null);
+                    try { EventUpdatePlayerCurrency.Trigger(); } catch { }
+                    foreach (var btn in UnityEngine.Object.FindObjectsOfType<UpgradeSkillButton>())
+                    {
+                        if (btn != null && btn.isActiveAndEnabled)
+                        {
+                            try { btn.Refresh(); } catch { }
+                        }
+                    }
                 }
                 if (_net.IsHost)
                 {

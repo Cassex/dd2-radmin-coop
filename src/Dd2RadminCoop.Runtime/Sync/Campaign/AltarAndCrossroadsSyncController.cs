@@ -1947,6 +1947,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
+            if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                return false;
+            }
+
             return true;
         }
 
@@ -1970,6 +1976,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     IsRequestToHost = true,
                     ActionType = CampaignActionType.AltarConfirmEmbark
                 }.Write);
+                return false;
+            }
+
+            if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
                 return false;
             }
 
@@ -3282,6 +3294,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     IsRequestToHost = true,
                     ActionType = CampaignActionType.CrossroadsConfirmEmbark
                 }.Write);
+                return false;
+            }
+
+            if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
+            {
+                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
                 return false;
             }
 

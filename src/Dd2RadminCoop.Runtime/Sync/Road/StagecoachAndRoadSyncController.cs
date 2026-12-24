@@ -10,6 +10,7 @@ using Assets.Code.Game.StageCoach;
 using Assets.Code.Locale;
 using Assets.Code.Map.Events;
 using Assets.Code.Map.Generation.Row;
+using Assets.Code.Map.Minimap;
 using Assets.Code.Map.RoadEvents;
 using Assets.Code.Source;
 using Assets.Code.UI;
@@ -141,6 +142,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         private bool _forcingRoadEvent;
         private int _reachedNodeCounter;
         private bool _forceHardSnapNextCoachUpdate;
+        private float _pendingMinimapScoutSyncAt = -1f;
 
         public bool IsLocalPlayerDriver
         {
@@ -182,6 +184,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 postfix: nameof(IsPlayerInputEnabledPostfix));
             PatchIfFound(harmony, typeof(RoadIndicatorUIBhv), "OnClick", prefix: nameof(RoadIndicatorClickPrefix));
             PatchIfFound(harmony, typeof(DrivingSimulationBhv), "OnReachedNode", postfix: nameof(OnReachedNodePostfix));
+            PatchIfFound(harmony, typeof(MinimapMgrBhv), "OnPulsesUpdateComplete", postfix: nameof(MinimapPulsesCompletePostfix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "OnTriggerEnter", prefix: nameof(RoadEventTriggerEnterPrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "Update", prefix: nameof(RoadEventUpdatePrefix));
             PatchIfFound(harmony, typeof(RoadEventBhv), "RunInteractionSequence", prefix: nameof(RoadEventSequencePrefix));
@@ -393,6 +396,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
         {
             _pendingForkOptionIndex = null;
             _forceHardSnapNextCoachUpdate = false;
+            _pendingMinimapScoutSyncAt = -1f;
             _targetCoachState = null;
             _lastAppliedCoachSeq = 0;
         }
@@ -615,6 +619,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
 
             float now = Time.unscaledTime;
+
+            if (_net.IsHost && _pendingMinimapScoutSyncAt > 0f && now >= _pendingMinimapScoutSyncAt)
+            {
+                _pendingMinimapScoutSyncAt = -1f;
+                _softResync.BroadcastAuthoritativeSoftPatch("minimap-scout");
+            }
 
             if (_pendingForkOptionIndex.HasValue)
             {
@@ -1059,6 +1069,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             int optionIdx = OptionIndexRef(__instance);
             inst.HandleLocalForkOptionClicked(optionIdx);
             return false;
+        }
+
+        private static void MinimapPulsesCompletePostfix()
+        {
+            var inst = Instance;
+            if (inst == null || !inst._net.IsHost || !inst._net.IsPartnerConnected) return;
+            inst._pendingMinimapScoutSyncAt = Time.unscaledTime + 0.25f;
         }
 
         private static void OnReachedNodePostfix()

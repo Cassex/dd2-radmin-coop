@@ -7,6 +7,7 @@ using BepInEx.Logging;
 using HarmonyLib;
 using LiteNetLib.Utils;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using Dd2RadminCoop.Core.Domain;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
@@ -64,6 +65,12 @@ namespace Dd2RadminCoop.Plugin
         public bool IsAnyDevTransitionActive => CleanReload.IsAnyReloadInProgress || DevScenarios.IsHostTransitionInProgress;
         public bool IsDelaySyncLockActive { get; private set; }
         public string DelaySyncLockReason { get; private set; } = string.Empty;
+        public bool IsHostWaitingForGuestLoad =>
+            Net != null
+            && Net.IsHost
+            && Net.IsPartnerConnected
+            && ((_hostWaitingGuestLoadUntil > 0f && Time.unscaledTime < _hostWaitingGuestLoadUntil)
+                || (Checkpoints != null && Checkpoints.IsHostTransferInProgress));
 
         private readonly Action<string> _requestHotReload;
         private readonly Func<string> _getReloadStatus;
@@ -74,13 +81,19 @@ namespace Dd2RadminCoop.Plugin
         private float _modeMismatchSince = -1f;
         private float _guestInMenuSince = -1f;
         private float _lastAutoCatchupAt = -999f;
-        private float _hostWaitingGuestCombatLoadUntil = -1f;
+        private float _hostWaitingGuestLoadUntil = -1f;
         private float _highLatencySince = -1f;
         private float _delayLockSuppressedUntil = -1f;
         private bool _remoteDelayLockActive;
         private string _remoteDelayLockReason = string.Empty;
         private bool _lastSentDelayLockActive;
         private string _lastSentDelayLockReason = string.Empty;
+        private bool _syncLockFrozenTime;
+        private float _preSyncLockTimeScale = 1f;
+        private EventSystem _disabledEventSystem;
+        private float _lastGuestForcedMenuReturnAt = -10f;
+        private float _pendingGuestDisconnectFinalizeAt = -1f;
+        private string _pendingGuestDisconnectReason = string.Empty;
         private float _nextBeaconTime;
         private Dictionary<uint, byte> _savedOwnershipHints;
         private float _nextOwnershipMonitorAt;
@@ -223,7 +236,7 @@ namespace Dd2RadminCoop.Plugin
             _modeMismatchSince = -1f;
             _guestInMenuSince = -1f;
             _lastAutoCatchupAt = -999f;
-            _hostWaitingGuestCombatLoadUntil = -1f;
+            _hostWaitingGuestLoadUntil = -1f;
             ResetDelaySyncLock();
             CoopDiagLog.Write("SESSION_RESET", $"reason={reason} epoch={Net.SessionEpoch}");
         }
@@ -233,10 +246,10 @@ namespace Dd2RadminCoop.Plugin
             var bag = new Dictionary<string, object>(StringComparer.Ordinal);
             try
             {
-                string role = Net.IsHost ? "Host" : (Net.IsGuest || Net.Role == TransportRole.Connecting || !string.IsNullOrEmpty(_hotReloadGuestReconnectIp) ? "Guest" : "Offline");
+                string role = Net.IsHost ? "Host" : (Net.IsGuest || Net.Role == TransportRole.Connecting || !string.IsNullOrEmpty(_hotReloadGuestReconnectIp) || _pendingGuestDisconnectFinalizeAt > 0f ? "Guest" : "Offline");
                 GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
                 string curModeName = curMode != null ? curMode.ToString() : string.Empty;
-                bool preserveSkip = Net.IsPartnerConnected || (_hotReloadSkipCheckpointUntil > 0f && Time.unscaledTime < _hotReloadSkipCheckpointUntil);
+                bool preserveSkip = Net.IsPartnerConnected || _pendingGuestDisconnectFinalizeAt > 0f || (_hotReloadSkipCheckpointUntil > 0f && Time.unscaledTime < _hotReloadSkipCheckpointUntil);
 
                 bag["Role"] = role;
                 bag["WasPartnerConnected"] = preserveSkip;
@@ -270,6 +283,7 @@ namespace Dd2RadminCoop.Plugin
 
             try
             {
+                ApplyDelaySyncInputLock(false);
                 DevScenarios?.Abort();
                 CleanSaveReloadController.ResetStaticGuard();
                 Net.PartnerConnected -= OnPartnerConnected;
@@ -426,15 +440,22 @@ namespace Dd2RadminCoop.Plugin
             _hotReloadGuestReconnectIp = string.Empty;
             _hotReloadGuestReconnectAt = -1f;
             _hotReloadSkipCheckpointUntil = -1f;
+            _pendingGuestDisconnectFinalizeAt = -1f;
+            _pendingGuestDisconnectReason = string.Empty;
 
             bool wasGuest = Net.IsGuest || SaveSandboxPatch.IsSandboxActive;
             Net.Stop(reason);
             DeterministicRngPatch.IsCoopDeterministicActive = false;
+            ResetDelaySyncLock();
             ResetGameplaySyncControllersForReload();
 
             if (wasGuest)
             {
                 SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+                if (!silentToast)
+                {
+                    ReturnGuestToMainMenuIfNeeded(reason);
+                }
             }
             if (!silentToast)
             {
@@ -442,10 +463,30 @@ namespace Dd2RadminCoop.Plugin
             }
         }
 
+        private void ReturnGuestToMainMenuIfNeeded(string reason)
+        {
+            GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+            if (mode == GameModeType.MAIN_MENU || mode == GameModeType.UNDETERMINED)
+            {
+                return;
+            }
+
+            if (Time.unscaledTime - _lastGuestForcedMenuReturnAt < 3.0f)
+            {
+                return;
+            }
+            _lastGuestForcedMenuReturnAt = Time.unscaledTime;
+
+            Logger.LogInfo($"[Disconnect] Гость возвращается в главное меню (режим={mode}, причина={reason}).");
+            CoopDiagLog.Write("GUEST_EXIT_MENU", $"mode={mode} reason={reason}");
+            CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic(Logger);
+        }
+
         public void ShutdownGracefully(string reason)
         {
             try
             {
+                ApplyDelaySyncInputLock(false);
                 DevScenarios?.Abort();
                 CleanSaveReloadController.ResetStaticGuard();
                 Net?.Stop(reason);
@@ -653,9 +694,9 @@ namespace Dd2RadminCoop.Plugin
                 Arbiter.Reset();
                 Votes.Cancel();
                 CombatSync.ClearStuckWaitBarriers();
-                if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.COMBAT)
+                if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(ProfileCheckpointCoordinator.GetCurrentGameMode()))
                 {
-                    _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
+                    _hostWaitingGuestLoadUntil = Time.unscaledTime + 18.0f;
                 }
                 Checkpoints.RequestHostCheckpointTransfer("force-sync-hud", force: true);
                 Ui.PushToast("Перезагрузка Гостя: отправляю свежий сейв Хоста...");
@@ -771,6 +812,7 @@ namespace Dd2RadminCoop.Plugin
         public void TickFrame()
         {
             Net.Poll();
+            TickPendingGuestDisconnectFinalize();
             TickHotReloadGuestReconnect();
             CleanReload.Tick();
             DevScenarios.Tick();
@@ -931,16 +973,15 @@ namespace Dd2RadminCoop.Plugin
             if (Net.IsHost && Net.IsPartnerConnected && !IsHostDevTransitionActive
                 && prev == GameModeType.MAIN_MENU && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(next))
             {
-                if (next == GameModeType.COMBAT)
-                {
-                    _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
-                }
+                _hostWaitingGuestLoadUntil = Time.unscaledTime + 18.0f;
                 Checkpoints.RequestHostCheckpointTransfer($"enter-{next}");
             }
         }
 
         private void OnPartnerConnected()
         {
+            _pendingGuestDisconnectFinalizeAt = -1f;
+            _pendingGuestDisconnectReason = string.Empty;
             CoopDiagLog.SetRole(Net.IsHost ? "HOST" : "GUEST");
             ResetForNewSession("partner-connected");
             CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms epoch={Net.SessionEpoch}");
@@ -974,10 +1015,7 @@ namespace Dd2RadminCoop.Plugin
                     || mode == GameModeType.LOADING
                     || mode == GameModeType.UNDETERMINED)
                 {
-                    if (mode == GameModeType.COMBAT)
-                    {
-                        _hostWaitingGuestCombatLoadUntil = Time.unscaledTime + 18.0f;
-                    }
+                    _hostWaitingGuestLoadUntil = Time.unscaledTime + 18.0f;
                     Checkpoints.RequestHostCheckpointTransfer("partner-joined");
                 }
             }
@@ -986,7 +1024,7 @@ namespace Dd2RadminCoop.Plugin
         public void CancelDelaySyncLock()
         {
             _delayLockSuppressedUntil = Time.unscaledTime + 12.0f;
-            _hostWaitingGuestCombatLoadUntil = -1f;
+            _hostWaitingGuestLoadUntil = -1f;
             ResetDelaySyncLock();
 
             if (Net.IsPartnerConnected)
@@ -1033,6 +1071,62 @@ namespace Dd2RadminCoop.Plugin
             _highLatencySince = -1f;
             _lastSentDelayLockActive = false;
             _lastSentDelayLockReason = string.Empty;
+            ApplyDelaySyncInputLock(false);
+        }
+
+        private void ApplyDelaySyncInputLock(bool locked)
+        {
+            try
+            {
+                GameModeType curMode = ProfileCheckpointCoordinator.GetCurrentGameMode();
+                bool waitingCombatAnim = Checkpoints != null && Checkpoints.IsWaitingCombatSafeBoundary;
+                bool canFreezeTime = locked
+                    && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(curMode)
+                    && !waitingCombatAnim;
+
+                if (canFreezeTime)
+                {
+                    if (!_syncLockFrozenTime)
+                    {
+                        _preSyncLockTimeScale = Time.timeScale > 0f ? Time.timeScale : 1f;
+                        _syncLockFrozenTime = true;
+                    }
+                    if (Time.timeScale != 0f)
+                    {
+                        Time.timeScale = 0f;
+                    }
+                }
+                else if (_syncLockFrozenTime)
+                {
+                    Time.timeScale = _preSyncLockTimeScale > 0f ? _preSyncLockTimeScale : 1f;
+                    _syncLockFrozenTime = false;
+                }
+
+                if (locked)
+                {
+                    EventSystem current = EventSystem.current;
+                    if (!ReferenceEquals(current, null) && current != null && current.enabled)
+                    {
+                        _disabledEventSystem = current;
+                        current.enabled = false;
+                    }
+                }
+                else
+                {
+                    if (!ReferenceEquals(_disabledEventSystem, null))
+                    {
+                        if (_disabledEventSystem != null)
+                        {
+                            _disabledEventSystem.enabled = true;
+                        }
+                        _disabledEventSystem = null;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger?.LogWarning($"[DelayLock] Ошибка переключения блокировки ввода/времени ({locked}): {ex.Message}");
+            }
         }
 
         private void TickDelaySyncLock(GameModeType mode)
@@ -1055,16 +1149,19 @@ namespace Dd2RadminCoop.Plugin
             {
                 IsDelaySyncLockActive = false;
                 DelaySyncLockReason = string.Empty;
+                ApplyDelaySyncInputLock(false);
                 return;
             }
 
             string localReason = string.Empty;
+            bool mirrorToPartner = false;
             double silenceSec = Net.SecondsSinceLastPartnerSignal;
             int pingMs = Net.PartnerPingMs;
 
             if (silenceSec >= 3.5)
             {
                 localReason = $"Нет ответа от напарника ({silenceSec:0.0} с)";
+                mirrorToPartner = true;
             }
             else if (pingMs >= 600)
             {
@@ -1072,6 +1169,7 @@ namespace Dd2RadminCoop.Plugin
                 if (now - _highLatencySince >= 2.0f)
                 {
                     localReason = $"Высокая задержка сети ({pingMs} мс)";
+                    mirrorToPartner = true;
                 }
             }
             else
@@ -1081,16 +1179,23 @@ namespace Dd2RadminCoop.Plugin
 
             if (string.IsNullOrEmpty(localReason)
                 && Net.IsHost
-                && mode == GameModeType.COMBAT
-                && _hostWaitingGuestCombatLoadUntil > 0f)
+                && _hostWaitingGuestLoadUntil > 0f)
             {
-                if (now < _hostWaitingGuestCombatLoadUntil)
+                if (now < _hostWaitingGuestLoadUntil)
                 {
-                    localReason = "Ожидание загрузки напарника в бой...";
+                    // In Inn / Altar / Crossroads / Embark Hub, keep Host unlocked (only departure is blocked).
+                    // In active scenes (Combat, Driving, Shrine), freeze Host & block input until Guest finishes loading.
+                    if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode)
+                        && !ProfileCheckpointCoordinator.IsSafeHubMode(mode))
+                    {
+                        localReason = mode == GameModeType.COMBAT
+                            ? "Ожидание загрузки напарника в бой..."
+                            : "Ожидание загрузки напарника...";
+                    }
                 }
                 else
                 {
-                    _hostWaitingGuestCombatLoadUntil = -1f;
+                    _hostWaitingGuestLoadUntil = -1f;
                 }
             }
 
@@ -1111,15 +1216,17 @@ namespace Dd2RadminCoop.Plugin
             }
 
             bool localActive = !string.IsNullOrEmpty(localReason);
-            if (localActive != _lastSentDelayLockActive || !string.Equals(localReason, _lastSentDelayLockReason, StringComparison.Ordinal))
+            bool sendMirrorActive = localActive && mirrorToPartner;
+            string sendMirrorReason = sendMirrorActive ? localReason : string.Empty;
+            if (sendMirrorActive != _lastSentDelayLockActive || !string.Equals(sendMirrorReason, _lastSentDelayLockReason, StringComparison.Ordinal))
             {
-                _lastSentDelayLockActive = localActive;
-                _lastSentDelayLockReason = localReason;
+                _lastSentDelayLockActive = sendMirrorActive;
+                _lastSentDelayLockReason = sendMirrorReason;
                 var syncPkt = new SyncDelayLockPacket
                 {
-                    IsLocked = localActive,
+                    IsLocked = sendMirrorActive,
                     CancelledByPeer = false,
-                    Reason = localReason
+                    Reason = sendMirrorReason
                 };
                 Net.SendReliable(PacketType.SyncDelayLockState, syncPkt.Write);
             }
@@ -1129,6 +1236,7 @@ namespace Dd2RadminCoop.Plugin
 
             IsDelaySyncLockActive = shouldLock;
             DelaySyncLockReason = shouldLock ? finalReason : string.Empty;
+            ApplyDelaySyncInputLock(shouldLock);
         }
 
         private void OnPartnerDisconnected(string reason)
@@ -1150,10 +1258,42 @@ namespace Dd2RadminCoop.Plugin
                     return;
                 }
 
-                DeterministicRngPatch.IsCoopDeterministicActive = false;
-                SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
-                Ui.PushToast($"Связь с Хостом потеряна ({reason}). Ваши личные сохранения восстановлены.");
+                // In DeveloperMode, defer sandbox teardown & forced return to MAIN_MENU by 0.6s on RemoteConnectionClose
+                // so a simultaneous hot-reload on Host doesn't kick Guest to MAIN_MENU right before Guest reloads its DLL!
+                if (Settings.DeveloperMode.Value && string.Equals(reason, "RemoteConnectionClose", StringComparison.Ordinal))
+                {
+                    _pendingGuestDisconnectFinalizeAt = Time.unscaledTime + 0.6f;
+                    _pendingGuestDisconnectReason = reason ?? string.Empty;
+                    return;
+                }
+
+                FinalizeGuestDisconnect(reason);
             }
+        }
+
+        private void TickPendingGuestDisconnectFinalize()
+        {
+            if (_pendingGuestDisconnectFinalizeAt <= 0f) return;
+            if (Net.IsPartnerConnected)
+            {
+                _pendingGuestDisconnectFinalizeAt = -1f;
+                _pendingGuestDisconnectReason = string.Empty;
+                return;
+            }
+            if (Time.unscaledTime < _pendingGuestDisconnectFinalizeAt) return;
+
+            string reason = _pendingGuestDisconnectReason;
+            _pendingGuestDisconnectFinalizeAt = -1f;
+            _pendingGuestDisconnectReason = string.Empty;
+            FinalizeGuestDisconnect(reason);
+        }
+
+        private void FinalizeGuestDisconnect(string reason)
+        {
+            DeterministicRngPatch.IsCoopDeterministicActive = false;
+            SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
+            Ui.PushToast($"Связь с Хостом потеряна ({reason}). Ваши личные сохранения восстановлены.");
+            ReturnGuestToMainMenuIfNeeded(reason);
         }
 
         private void OnPacketReceived(PacketType type, NetDataReader reader)
@@ -1244,7 +1384,7 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.SaveTransferLoadedAck:
                 {
                     int cp = reader.GetInt();
-                    _hostWaitingGuestCombatLoadUntil = -1f;
+                    _hostWaitingGuestLoadUntil = -1f;
                     Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
                     if (Net.IsHost)
                     {
@@ -1305,6 +1445,7 @@ namespace Dd2RadminCoop.Plugin
                         {
                             IsDelaySyncLockActive = _lastSentDelayLockActive || _remoteDelayLockActive;
                             DelaySyncLockReason = _lastSentDelayLockActive ? _lastSentDelayLockReason : _remoteDelayLockReason;
+                            ApplyDelaySyncInputLock(IsDelaySyncLockActive);
                         }
                     }
                     break;
