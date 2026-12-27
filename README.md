@@ -1,82 +1,83 @@
 # DD2 Radmin Co-op
 
-Кооперативный мод на **2 игроков (2 + 2 героя)** для **Darkest Dungeon II (`v2.04.85095`)** на базе **BepInEx 5**, **HarmonyX** и **LiteNetLib (UDP)**. Предназначен для совместного прохождения режима **Экспедиций (Confessions)** через виртуальную локальную сеть **Radmin VPN (`26.x.x.x`)** или обычную LAN.
+A **2-player (2 + 2 heroes)** cooperative mod for **Darkest Dungeon II (`v2.04.85095`)** built on **BepInEx 5**, **HarmonyX**, and **LiteNetLib (UDP)**. Designed for playing **Confessions (Expeditions)** together over **Radmin VPN (`26.x.x.x`)** or a regular LAN.
 
-- **Актуальная версия мода:** `v1.3.1` (протокол `v16`)
-- **Поддерживаемая версия игры:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
-- **Репозиторий и релизы:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
-
----
-
-## Оглавление
-
-1. [Описание и возможности](#описание-и-возможности)
-2. [Технологический стек](#технологический-стек)
-3. [Архитектура](#архитектура)
-4. [Требования к установке](#требования-к-установке)
-5. [Инструкция по установке](#инструкция-по-установке)
-6. [Инструкция к игре](#инструкция-к-игре)
-7. [Лицензии](#лицензии)
+- **Current mod version:** `v1.3.1` (protocol `v16`)
+- **Supported game version:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
+- **Repository & releases:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
+- **Russian documentation:** [README_ru.md](README_ru.md)
 
 ---
 
-## Описание и возможности
+## Table of Contents
 
-**DD2 Radmin Co-op** превращает одиночную кампанию *Darkest Dungeon II* в совместную игру для двоих. Хост выступает авторитетным сервером и хранит прогресс профиля, а Гость подключается по UDP в изолированной песочнице сохранений и управляет двумя собственными героями отряда.
-
-### Ключевые возможности
-
-- **Автопоиск комнат в Radmin VPN (`26.x.x.x`):** Гость открывает меню по **`F8`**, видит комнату Хоста в списке найденных комнат и подключается в один клик (также доступно ручное подключение по IP-адресу).
-- **Изолированная песочница сохранений Гостя:** все кооп-данные Гостя перенаправляются в `%USERPROFILE%\AppData\LocalLow\RedHook\Darkest Dungeon II\Dd2RadminCoop\guest`. Личный одиночный профиль Гостя **не изменяется** и безопасно восстанавливается при выходе из сессии (включая защиту при закрытии игры). Весь прогресс кампании (Свечи Надежды, Алтарь, открытые главы Святилищ) хранится у Хоста.
-- **Совместный старт с Алтаря Надежды и Перекрёстка:** общая трата Свечей Надежды на Алтаре, выбор Исповеди с двойной подписью (с кнопкой «Отмена»), синхронный выход с Алтаря и распределение 4 слотов отряда **2 + 2** на Перекрёстке (каждый выбирает своих 2 героев, их Пути и 5 стартовых боевых навыков).
-- **Синхронное вождение дилижанса и передача руля (`F7`):** физику дилижанса и сбор дорожного мусора рассчитывает активный водитель с трансляцией координат пассажиру (`20 Гц`), при этом у пассажира подавлен таймерный дрейф реплик/стресса. Передавать и возвращать руль можно на лету клавишей **`F7`** или кнопкой в мини-HUD.
-- **Бой `2 + 2`, Святилища Размышлений и режим `AFK`:**
-  - Строгая привязка героев к владельцам по `ActorGuid` (сохраняется при любых перестановках рядов).
-  - Авторитетная синхронизация сценария боя (`CombatScenarioData`), порядка ходов (`BattleTurnOrder`) и RNG от Хоста к Гостю.
-  - Превью выбранного навыка союзника в реальном времени (не-владелец нажимать чужие навыки не может; при включённом `AFK` превью работает для обоих игроков).
-  - В Святилище Размышлений сюжетную главу и мини-бой проходит владелец выбранного героя (контекст Святилища сохраняется при реконнекте).
-  - Режим **`AFK`** позволяет временно передать управление своими двумя героями напарнику без прерывания сессии (при обрыве связи Хост также автоматически получает контроль над всеми 4 героями до возвращения Гостя).
-- **Свободные действия в Трактире и в пути:** оба игрока могут покупать/продавать предметы, тратить Свечи Надежды и очки мастерства, выбирать варианты на развилках и в дорожных событиях, а также запускать выезд (`Embark`). При одновременном клике побеждает первый (при ничьей — Хост).
-- **Живой курсор напарника:** плавная трансляция курсора (`~18 Гц` по отдельному UDP-каналу) с адаптацией под разные разрешения экрана и бейджем открытой вкладки рядом со стрелкой. Можно скрыть локально в `F8`.
-- **Отключение паузы по `Esc`:** открытие меню `Esc` в кооперативе не останавливает время, физику дилижанса и бой — можно спокойно менять настройки звука и графики.
-- **Умный реконнект (`SessionEpoch`), доменные хеши и самовосстановление:**
-  - Каждое подключение получает новый случайный ненулевой `SessionEpoch` (устаревшие пакеты отбрасываются автоматически).
-  - Сверка FNV-1a хешей 5 доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) с авто-догоном через сжатые JSON-патчи прямо внутри текущей сцены.
-  - Защита входа/реконнекта в бой (оверлей ожидания загрузки напарника с кнопкой отмены), автоповтор при сбое сборки архива сейва и Watchdog-автодогон.
-  - Автоматический вход Гостя в открытую дорожную остановку (лут/диалог) при реконнекте, когда Хост уже внутри.
-- **Защита личных данных и авторитет Хоста:** атомарная `.staging`-распаковка чекпоинтов с лимитами размеров и чанков, строгая проверка отправителя и владения героями на Хосте, валидация сетевых пакетов.
+1. [Overview & Features](#overview--features)
+2. [Tech Stack](#tech-stack)
+3. [Architecture](#architecture)
+4. [Installation Requirements](#installation-requirements)
+5. [Installation Guide](#installation-guide)
+6. [How to Play](#how-to-play)
+7. [Licenses](#licenses)
 
 ---
 
-## Технологический стек
+## Overview & Features
 
-| Слой | Технологии и библиотеки |
+**DD2 Radmin Co-op** turns the single-player *Darkest Dungeon II* campaign into a shared two-player experience. The Host acts as the authoritative server and stores profile progression, while the Guest connects over UDP inside an isolated save sandbox and controls two heroes of the party.
+
+### Key Features
+
+- **Radmin VPN room auto-discovery (`26.x.x.x`):** The Guest opens the menu with **`F8`**, sees the Host's room in the discovered rooms list, and joins in one click (manual IP connection is also available).
+- **Isolated Guest save sandbox:** All Guest co-op data is redirected to `%USERPROFILE%\AppData\LocalLow\RedHook\Darkest Dungeon II\Dd2RadminCoop\guest`. The Guest's personal single-player profile is **never modified** and is safely restored on disconnect (including protection on game exit). All campaign progress (Candles of Hope, Altar, unlocked Shrine chapters) is stored on the Host.
+- **Shared Altar of Hope & Crossroads start:** Shared spending of Candles of Hope at the Altar, dual-signature Confession selection (with a Cancel button), synchronized exit from the Altar, and **2 + 2** party slot assignment at the Crossroads (each player picks their 2 heroes, Paths, and 5 starting combat skills).
+- **Synchronized stagecoach driving & wheel handoff (`F7`):** Stagecoach physics and road debris collection are simulated by the active driver and streamed to the passenger (`20 Hz`), while timer-based banter/stress drift is suppressed on the passenger. You can hand off or reclaim the wheel on the fly using **`F7`** or the button in the mini-HUD.
+- **Combat `2 + 2`, Shrines of Reflection & `AFK` mode:**
+  - Strict hero ownership binding by `ActorGuid` (preserved across any rank swaps).
+  - Authoritative synchronization of combat scenarios (`CombatScenarioData`), turn order (`BattleTurnOrder`), and RNG from Host to Guest.
+  - Real-time preview of the partner's selected skill (non-owners cannot click partner skills; with `AFK` enabled, previews work for both players).
+  - In a Shrine of Reflection, the story chapter and mini-battle are played by the owner of the selected hero (Shrine context is preserved on reconnect).
+  - **`AFK` mode** temporarily delegates control of your two heroes to your partner without interrupting the session (on disconnect, the Host also automatically gains control of all 4 heroes until the Guest returns).
+- **Free actions in the Inn and on the road:** Both players can buy/sell items, spend Candles of Hope and mastery points, pick options at intersections and road events, and trigger `Embark`. On simultaneous clicks, first wins (ties go to the Host).
+- **Live partner cursor:** Smooth cursor streaming (`~18 Hz` on a dedicated UDP channel) adapted across different screen resolutions with an open-tab badge next to the arrow. Can be hidden locally in `F8`.
+- **Disabled `Esc` pause:** Opening the `Esc` menu in co-op does not pause time, stagecoach physics, or combat — you can freely adjust audio and graphics settings.
+- **Smart reconnect (`SessionEpoch`), domain hashes & self-healing:**
+  - Every connection receives a new random non-zero `SessionEpoch` (stale packets are dropped automatically).
+  - FNV-1a hash checks across 5 domains (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) with automatic catch-up via compressed JSON patches inside the current scene.
+  - Combat entry/reconnect protection (partner-loading wait overlay with a Cancel button), auto-retry on save archive packaging failures, and Watchdog auto-catchup.
+  - Automatic Guest entry into an active road stop (loot/dialog) on reconnect when the Host is already inside.
+- **Personal data safety & Host authority:** Atomic `.staging` checkpoint unpacking with size/chunk limits, strict sender and hero-ownership validation on the Host, and network packet validation.
+
+---
+
+## Tech Stack
+
+| Layer | Technologies & Libraries |
 |---|---|
-| **Язык и целевые платформы** | C# (`LangVersion: latest`), `.NET Standard 2.1` (`Core`, `Plugin`, `Runtime`), `.NET 8.0` (сборка и тесты) |
-| **Движок и целевая сборка игры** | Unity (Mono, Windows x64), `Darkest Dungeon II` (`IronCrown.dll`, `UnityEngine.*`, `Unity.InputSystem`, `Unity.TextMeshPro`) |
-| **Фреймворк моддинга** | [BepInEx 5](https://github.com/BepInEx/BepInEx) (`5.4.23.x`, win_x64), [HarmonyX](https://github.com/BepInEx/HarmonyX) (`0Harmony.dll`) |
-| **Сетевой транспорт** | [LiteNetLib](https://github.com/RevenantX/LiteNetLib) `v1.0.1-1` (UDP, 4 канала доставки; встроен из исходников в `third_party/LiteNetLib`) + UDP LAN/Radmin broadcast discovery |
-| **Сериализация и синхронизация** | `Newtonsoft.Json` (мягкие `JObject`-патчи), бинарный протокол `v16` (`NetDataWriter`/`NetDataReader`), чанковая пересылка архивов сейвов, FNV-1a хэширование состояния |
-| **Интерфейс и ввод** | Unity `IMGUI` (окно `F8`, мини-HUD, указатель напарника, тосты, оверлей блокировки при задержке) + `Unity.InputSystem` |
-| **Тестирование и деплой** | `xUnit`, `Microsoft.NET.Test.Sdk` (`20` тестов ядра), PowerShell (`tools/deploy.ps1`, поддержка `-HotReload`) |
+| **Language & Target Frameworks** | C# (`LangVersion: latest`), `.NET Standard 2.1` (`Core`, `Plugin`, `Runtime`), `.NET 8.0` (build & tests) |
+| **Engine & Target Game Build** | Unity (Mono, Windows x64), `Darkest Dungeon II` (`IronCrown.dll`, `UnityEngine.*`, `Unity.InputSystem`, `Unity.TextMeshPro`) |
+| **Modding Framework** | [BepInEx 5](https://github.com/BepInEx/BepInEx) (`5.4.23.x`, win_x64), [HarmonyX](https://github.com/BepInEx/HarmonyX) (`0Harmony.dll`) |
+| **Network Transport** | [LiteNetLib](https://github.com/RevenantX/LiteNetLib) `v1.0.1-1` (UDP, 4 delivery channels; vendored in `third_party/LiteNetLib`) + UDP LAN/Radmin broadcast discovery |
+| **Serialization & Sync** | `Newtonsoft.Json` (soft `JObject` patches), binary protocol `v16` (`NetDataWriter`/`NetDataReader`), chunked save archive transfer, FNV-1a state hashing |
+| **UI & Input** | Unity `IMGUI` (`F8` window, mini-HUD, partner cursor, toasts, delay lock overlay) + `Unity.InputSystem` |
+| **Testing & Deploy** | `xUnit`, `Microsoft.NET.Test.Sdk` (`20` core tests), PowerShell (`tools/deploy.ps1`, `-HotReload` support) |
 
 ---
 
-## Архитектура
+## Architecture
 
-Решение разделено на три основных модуля: чистое ядро `Core` без зависимостей от Unity, тонкий загрузчик `Plugin` (BepInEx 5) и перезагружаемый рантайм `Runtime` с HarmonyX-патчами игры, плюс отдельный проект автотестов.
+The solution is split into three main modules: a pure `Core` with no Unity dependencies, a thin `Plugin` bootstrapper (BepInEx 5), and a reloadable `Runtime` containing HarmonyX patches for the game, plus a separate automated test project.
 
 ```mermaid
 flowchart TD
     subgraph Client["Darkest Dungeon II (Unity Mono + BepInEx 5)"]
-        Game["IronCrown.dll / Игровые менеджеры\n(SaveUtils, RandomContainer, CombatBhv, DrivingSimulationBhv, Inn)"]
+        Game["IronCrown.dll / Game Managers\n(SaveUtils, RandomContainer, CombatBhv, DrivingSimulationBhv, Inn)"]
         subgraph Plugin["Dd2RadminCoop.Plugin (Bootstrapper)"]
-            Loader["Dd2RadminCoopPlugin + HotReloadLoader\n(загрузка Core+Runtime из памяти через Mono.Cecil)"]
+            Loader["Dd2RadminCoopPlugin + HotReloadLoader\n(loads Core+Runtime from memory via Mono.Cecil)"]
         end
         subgraph Runtime["Dd2RadminCoop.Runtime (.NET Standard 2.1)"]
-            Orchestrator["Dd2RadminCoopRuntime\n(оркестратор, смена режимов, Watchdog, DelaySyncLock)"]
+            Orchestrator["Dd2RadminCoopRuntime\n(orchestrator, mode switches, Watchdog, DelaySyncLock)"]
             CoreSync["Sync/Core\nSaveSandboxPatch • DeterministicRngPatch • LoadingSafetyPatch\nProfileCheckpointCoordinator • SoftJsonResyncService • DomainSyncService"]
-            StageSync["Sync/Campaign • Road • Combat • Inn\n(HarmonyX-патчи и контроллеры этапов)"]
+            StageSync["Sync/Campaign • Road • Combat • Inn\n(HarmonyX patches and stage controllers)"]
             UI["UI & Config\nCoopUiController (F8 / HUD) • PartnerCursorOverlay • CoopInput"]
         end
         subgraph Core["Dd2RadminCoop.Core (.NET Standard 2.1)"]
@@ -87,7 +88,7 @@ flowchart TD
     end
 
     Game <-->|"HarmonyX Prefix/Postfix/Finalizer & FieldRef"| CoreSync
-    Game <-->|"HarmonyX патчи и вызовы модели"| StageSync
+    Game <-->|"HarmonyX patches and model calls"| StageSync
     Loader --> Orchestrator
     Orchestrator --> CoreSync
     Orchestrator --> StageSync
@@ -95,23 +96,23 @@ flowchart TD
     Orchestrator <--> Domain
     Orchestrator <--> Net
     CoreSync --> Proto
-    Net <-->|"Radmin VPN (26.x.x.x) / LAN\nUDP 26952 & 26953"| Peer["Второй игрок\n(Хост ⇄ Гость)"]
+    Net <-->|"Radmin VPN (26.x.x.x) / LAN\nUDP 26952 & 26953"| Peer["Second Player\n(Host ⇄ Guest)"]
 ```
 
-### Сетевая и синхронизационная модель
+### Networking & Synchronization Model
 
-- **Авторитетный Хост (Host-Authoritative):** Хост владеет эталонным сохранением кампании, правилами сессии (`SessionRules`), арбитром `FirstWinsArbiter`, сценариями боя (`CombatScenarioData`) и порядком ходов (`BattleTurnOrder`).
-- **4-канальный UDP-транспорт (`LiteNetLib`, порт `26952`, протокол `v16` с `SessionEpoch`):**
-  - Канал `0` (`ReliableOrdered`): команды боя, кампании, Трактира, переходы сцен, доменные хеши, правила и JSON-патчи.
-  - Канал `1` (`Sequenced`): высокочастотный стрим положения/поворота дилижанса (`CoachTransformStream`, `20 Гц`).
-  - Канал `2` (`BulkAndPings`): чанки архивов чекпоинтов профиля и пинги/служебные сообщения.
-  - Канал `3` (`CursorSequenced`): телеметрия живого указателя напарника (`CursorTelemetry`, `~18 Гц`).
-- **Автопоиск Radmin VPN (порт `26953`):** Хост рассылает маячки раз в `1.5 с` с приоритетом интерфейса подсети `26.x.x.x`; Гость отправляет probe-запрос при открытии меню `F8` или по кнопке **«Искать»**.
-- **Двухуровневая защита от рассинхрона:**
-  1. **Профилактика:** детерминированные потоки `RandomContainer` от сида забега (`DeterministicRngPatch`), синхронизация `m_NextActorGuid` и авторитетная рассылка `CombatScenarioData`/`BattleTurnOrder`.
-  2. **Восстановление:** сверка FNV-1a хешей 5 доменов (`DomainSyncService`) и дайджестов (`SoftJsonResyncService`) → мягкий JSON-патч на месте без выхода из сцены; при критическом расхождении — автоматическая (Watchdog) или ручная пересылка чекпоинта профиля (`ProfileCheckpointCoordinator`).
+- **Host-Authoritative:** The Host owns the canonical campaign save, `SessionRules`, `FirstWinsArbiter`, combat scenarios (`CombatScenarioData`), and turn order (`BattleTurnOrder`).
+- **4-channel UDP transport (`LiteNetLib`, port `26952`, protocol `v16` with `SessionEpoch`):**
+  - Channel `0` (`ReliableOrdered`): combat, campaign, and Inn commands, scene transitions, domain hashes, rules, and JSON patches.
+  - Channel `1` (`Sequenced`): high-frequency stagecoach position/rotation stream (`CoachTransformStream`, `20 Hz`).
+  - Channel `2` (`BulkAndPings`): profile checkpoint archive chunks and `CombatSkillPreview` / service messages.
+  - Channel `3` (`CursorSequenced`): live partner cursor telemetry (`CursorTelemetry`, `~18 Hz`).
+- **Radmin VPN auto-discovery (port `26953`):** The Host broadcasts beacons every `1.5 s` prioritizing the `26.x.x.x` subnet interface; the Guest sends a probe when opening `F8` or clicking **Search ("Искать")**.
+- **Two-tier desync protection:**
+  1. **Prevention:** Deterministic `RandomContainer` streams seeded from the run seed (`DeterministicRngPatch`), `m_NextActorGuid` sync, and authoritative `CombatScenarioData`/`BattleTurnOrder` broadcasts.
+  2. **Recovery:** FNV-1a hash verification across 5 domains (`DomainSyncService`) and digests (`SoftJsonResyncService`) → in-place soft JSON patch without leaving the scene; on critical divergence — automatic (Watchdog) or manual profile checkpoint transfer (`ProfileCheckpointCoordinator`).
 
-### Структура репозитория
+### Repository Structure
 
 ```text
 dd2-radmin-coop/
@@ -119,13 +120,13 @@ dd2-radmin-coop/
 ├── Directory.Build.props
 ├── patches.md
 ├── src/
-│   ├── Dd2RadminCoop.Core/            # Чистое сетевое и доменное ядро (без зависимостей от Unity)
+│   ├── Dd2RadminCoop.Core/            # Pure networking and domain core (no Unity dependencies)
 │   │   ├── Domain/                    # SessionRules, FirstWinsArbiter, TransitionCoordinator, HeroOwnershipRegistry, DomainStateDigest
 │   │   ├── Network/                   # CoopNetworkTransport (LiteNetLib), RadminLanDiscovery
-│   │   ├── Protocol/                  # PacketProtocol v16 (типы пакетов и бинарная сериализация)
+│   │   ├── Protocol/                  # PacketProtocol v16 (packet types and binary serialization)
 │   │   └── Serialization/             # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
-│   ├── Dd2RadminCoop.Plugin/          # Тонкий Bootstrapper BepInEx 5 и HotReloadLoader (Mono.Cecil)
-│   └── Dd2RadminCoop.Runtime/         # Перезагружаемый рантайм и HarmonyX-патчи для IronCrown.dll
+│   ├── Dd2RadminCoop.Plugin/          # Thin BepInEx 5 Bootstrapper and HotReloadLoader (Mono.Cecil)
+│   └── Dd2RadminCoop.Runtime/         # Reloadable runtime and HarmonyX patches for IronCrown.dll
 │       ├── Config/                    # PluginSettings (com.dd2radmincoop.mod.cfg)
 │       ├── Sync/Core/                 # SaveSandboxPatch, DeterministicRngPatch, LoadingSafetyPatch, ProfileCheckpointCoordinator, SoftJsonResyncService, DomainSyncService
 │       ├── Sync/Campaign/             # AltarAndCrossroadsSyncController
@@ -134,52 +135,52 @@ dd2-radmin-coop/
 │       ├── Sync/Inn/                  # InnAndEconomySyncController
 │       └── UI/                        # CoopUiController (F8 / HUD), PartnerCursorOverlay, CoopInput
 ├── tests/
-│   └── Dd2RadminCoop.Core.Tests/      # Юнит- и UDP loopback-тесты (xUnit, .NET 8, 20 тестов)
+│   └── Dd2RadminCoop.Core.Tests/      # Unit and UDP loopback tests (xUnit, .NET 8, 20 tests)
 ├── third_party/
-│   └── LiteNetLib/                    # Встроенные исходники LiteNetLib v1.0.1-1 (MIT)
+│   └── LiteNetLib/                    # Vendored LiteNetLib v1.0.1-1 source (MIT)
 └── tools/
-    ├── deploy.ps1                     # Сборка Release + тесты + деплой Bootstrapper и runtime\ (-HotReload)
-    └── launch_local_test.ps1          # Локальный тест 2 окон рядом на одном ПК
+    ├── deploy.ps1                     # Release build + tests + deploy Bootstrapper and runtime\ (-HotReload)
+    └── launch_local_test.ps1          # Local 2-window side-by-side test on one PC
 ```
 
 ---
 
-## Требования к установке
+## Installation Requirements
 
-Выполняются на компьютерах **обоих игроков** (Хоста и Гостя):
+Required on **both players'** PCs (Host and Guest):
 
-| Требование | Версия / детали |
+| Requirement | Version / Details |
 |---|---|
-| **Игра** | **Darkest Dungeon II `v2.04.85095`** (Windows, 64-бит, Mono). **Версия должна строго совпадать у обоих игроков** — проверить её можно в главном меню игры. |
-| **ОС** | Windows 10 / 11 (64-бит). |
-| **Загрузчик модов** | **BepInEx `5.4.23.x` (`win_x64`)** — строго ветка 5.x (BepInEx 6 не поддерживается). |
-| **Виртуальная сеть** | **Radmin VPN** (оба игрока в одной сети с адресами `26.x.x.x`) либо общая локальная сеть (LAN). |
-| **Сеть и Брандмауэр** | Разрешён входящий/исходящий UDP-трафик для `Darkest Dungeon II.exe` на портах **`26952`** (игра) и **`26953`** (автопоиск комнат). |
-| **Версия мода** | У обоих игроков должна быть установлена **одинаковая версия** `DD2 Radmin Co-op`. |
-| **Для сборки из исходников** *(опционально)* | **.NET 8 SDK** (`dotnet --version`). Игрокам, ставящим готовый релиз, SDK не нужен. |
+| **Game** | **Darkest Dungeon II `v2.04.85095`** (Windows, 64-bit, Mono). **Both players must run the exact same version** — check it in the game's main menu. |
+| **OS** | Windows 10 / 11 (64-bit). |
+| **Mod Loader** | **BepInEx `5.4.23.x` (`win_x64`)** — strictly branch 5.x (BepInEx 6 is not supported). |
+| **Virtual Network** | **Radmin VPN** (both players in the same network with `26.x.x.x` addresses) or a shared LAN. |
+| **Network & Firewall** | Inbound/outbound UDP traffic allowed for `Darkest Dungeon II.exe` on ports **`26952`** (game) and **`26953`** (room auto-discovery). |
+| **Mod Version** | Both players must have the **exact same version** of `DD2 Radmin Co-op` installed. |
+| **Building from source** *(optional)* | **.NET 8 SDK** (`dotnet --version`). Players installing a prebuilt release do not need the SDK. |
 
 ---
 
-## Инструкция по установке
+## Installation Guide
 
-Установку выполняют **оба игрока**.
+Both players perform the installation.
 
-### Способ 1. Ручная установка готового релиза (рекомендуется для игроков)
+### Method 1. Manual Installation from Release (Recommended for Players)
 
-#### Шаг 1. Установите BepInEx 5 (если ещё не установлен)
+#### Step 1. Install BepInEx 5 (if not already installed)
 
-1. Скачайте архив **`BepInEx_win_x64_5.4.23.x.zip`** со страницы [релизов BepInEx](https://github.com/BepInEx/BepInEx/releases) (именно **`win_x64`** версии **`5.4.23.*`**).
-2. Откройте корневую папку игры (где расположен `Darkest Dungeon II.exe`).
-3. Распакуйте содержимое архива рядом с `Darkest Dungeon II.exe` (появятся `winhttp.dll`, `doorstop_config.ini` и папка `BepInEx`).
-4. Запустите игру один раз до главного меню и закройте её — BepInEx автоматически создаст папки `BepInEx\plugins`, `BepInEx\config` и лог `BepInEx\LogOutput.log`.
+1. Download **`BepInEx_win_x64_5.4.23.x.zip`** from the [BepInEx Releases](https://github.com/BepInEx/BepInEx/releases) page (specifically **`win_x64`** version **`5.4.23.*`**).
+2. Open the game root folder (where `Darkest Dungeon II.exe` is located).
+3. Extract the archive next to `Darkest Dungeon II.exe` (`winhttp.dll`, `doorstop_config.ini`, and the `BepInEx` folder should appear).
+4. Launch the game once to the main menu and close it — BepInEx will automatically create `BepInEx\plugins`, `BepInEx\config`, and `BepInEx\LogOutput.log`.
 
-#### Шаг 2. Установите DD2 Radmin Co-op
+#### Step 2. Install DD2 Radmin Co-op
 
-1. Скачайте актуальный архив **`DD2_Radmin_Coop_v*.zip`** со страницы [Releases](https://github.com/Cassex/dd2-radmin-coop/releases/latest).
-2. Распакуйте архив мода в корневую папку игры с заменой / слиянием папки `BepInEx`.
-3. Убедитесь, что структура файлов выглядит так:
+1. Download the latest **`DD2_Radmin_Coop_v*.zip`** archive from [Releases](https://github.com/Cassex/dd2-radmin-coop/releases/latest).
+2. Extract the mod archive into the game root folder, merging/overwriting the `BepInEx` folder.
+3. Verify the file structure looks like this:
    ```text
-   <Папка с игрой>\
+   <Game Folder>\
    ├── Darkest Dungeon II.exe
    ├── winhttp.dll
    ├── doorstop_config.ini
@@ -193,101 +194,101 @@ dd2-radmin-coop/
                    └── Dd2RadminCoop.Runtime.dll
    ```
 
-#### Шаг 3. Проверьте запуск и Брандмауэр Windows
+#### Step 3. Verify Launch & Windows Firewall
 
-1. Запустите `Darkest Dungeon II.exe`.
-2. В верхней части экрана должна появиться плашка **`DD2 Radmin Co-op`**, а по нажатию **`F8`** должно открываться окно мода.
-3. В файле `BepInEx\LogOutput.log` должна появиться строка:
+1. Launch `Darkest Dungeon II.exe`.
+2. A **`DD2 Radmin Co-op`** badge should appear at the top of the screen, and pressing **`F8`** should open the mod window.
+3. In `BepInEx\LogOutput.log`, you should see:
    ```text
    [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Загружен DD2 Radmin Co-op v1.3.1 (поколение #1). Нажмите F8 в игре для открытия меню Radmin Co-op.
    ```
-4. При первом создании комнаты Windows запросит разрешение Брандмауэра для `Darkest Dungeon II.exe` — отметьте **«Частные сети» и «Публичные сети»** и нажмите **«Разрешить доступ»**.
+4. When hosting a room for the first time, Windows Firewall will prompt for `Darkest Dungeon II.exe` — check **Private networks and Public networks** and click **Allow access**.
 
 ---
 
-### Способ 2. Сборка из исходников и автодеплой (для разработчиков)
+### Method 2. Build from Source & Auto-Deploy (For Developers)
 
-Требуется установленный **.NET 8 SDK** и предварительно распакованный **BepInEx 5** в папке игры:
+Requires **.NET 8 SDK** and **BepInEx 5** already extracted into the game folder:
 
 ```powershell
-# 1. Клонируйте репозиторий
+# 1. Clone the repository
 git clone https://github.com/Cassex/dd2-radmin-coop.git
 cd dd2-radmin-coop
 
-# 2. Сборка Release + прогон xUnit-тестов + копирование Bootstrapper и runtime\ в игру:
+# 2. Release build + xUnit tests + copy Bootstrapper and runtime\ into the game folder:
 powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -GameDir "C:\Games\Darkest Dungeon II"
 
-# 2b. Горячая перезагрузка при запущенных окнах DD2 (если включён Режим разработчика в F8):
+# 2b. Hot reload while DD2 windows are running (with Developer Mode enabled in F8):
 powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -HotReload -GameDir "C:\Games\Darkest Dungeon II"
 
-# Или по отдельности (сборка и тесты):
+# Or run separately (build and test):
 dotnet build .\Dd2RadminCoop.sln -c Release -p:DD2GameDir="C:\Games\Darkest Dungeon II"
 dotnet test .\tests\Dd2RadminCoop.Core.Tests\Dd2RadminCoop.Core.Tests.csproj -c Release
 ```
 
 ---
 
-## Инструкция к игре
+## How to Play
 
-### 1. Подключение через Radmin VPN
+### 1. Connecting via Radmin VPN
 
-1. **Объединитесь в сеть Radmin VPN:** один игрок выбирает *Сеть → Создать сеть*, второй — *Сеть → Присоединиться к сети*. У обоих должны отображаться активные IP-адреса `26.x.x.x`.
-2. Оба игрока запускают **Darkest Dungeon II (`v2.04.85095`)** и нажимают **`F8`**.
-3. На вкладке **«1. Подключение (Radmin VPN)»** каждый указывает своё имя.
-4. **Хост** нажимает **«Создать комнату»**.
-5. **Гость** видит комнату Хоста в списке *«Найденные комнаты в сети Radmin VPN»* (можно нажать **«Искать»**) и жмёт **«Войти»**. Если широковещательный поиск заблокирован — введите IP `26.x.x.x` Хоста вручную и нажмите **«Подключиться по IP»**.
-6. **Хост** запускает новую Экспедицию (вход на **Алтарь Надежды**) или нажимает **«Продолжить»** — игра Гостя автоматически включит песочницу сохранений, скачает чекпоинт Хоста и загрузится в ту же сцену.
+1. **Join a Radmin VPN network:** one player selects *Network → Create network*, the other selects *Network → Join network*. Both should show active `26.x.x.x` IP addresses.
+2. Both players launch **Darkest Dungeon II (`v2.04.85095`)** and press **`F8`**.
+3. On tab **1. Connection (Radmin VPN)**, each player enters their name.
+4. The **Host** clicks **Create Room ("Создать комнату")**.
+5. The **Guest** sees the Host's room in the *Discovered rooms in Radmin VPN* list (click **Search ("Искать")** if needed) and clicks **Join ("Войти")**. If broadcast discovery is blocked, enter the Host's `26.x.x.x` IP manually and click **Connect by IP ("Подключиться по IP")**.
+6. The **Host** starts a new Expedition (entering the **Altar of Hope**) or clicks **Continue** — the Guest's game automatically activates the save sandbox, downloads the Host's checkpoint, and loads into the same scene.
 
-### 2. Как проходит совместная Экспедиция
+### 2. Playing a Co-op Expedition
 
-- **Алтарь Надежды и Перекрёсток:**
-  - На Алтаре оба игрока могут тратить Свечи и выбирать Исповедь (подпись главы с кнопкой «Отмена»).
-  - На Перекрёстке 4 слота делятся по схеме **2 + 2** (переназначить пары можно в `F8 → 2. Герои, Правила и Синхр.`). Каждый выбирает своих героев, их Пути и 5 стартовых навыков.
-- **Дорога и дилижанс:**
-  - По умолчанию дилижансом управляет Хост. В любой момент любой игрок может нажать **`F7`** (или кнопку **«⇄ Руль (F7)»** в мини-HUD), чтобы передать или забрать руль.
-  - На развилках и в дорожных событиях выбор может сделать любой игрок («первый успел»).
-- **Бой и Святилища Размышлений:**
-  - В HUD отображается, чей сейчас ход. Каждый игрок управляет строго своими 2 героями (выбранный навык подсвечивается и у напарника).
-  - Если нужно отойти от ПК, нажмите **`AFK`** в мини-HUD — напарник временно сможет ходить за ваших героев.
-- **Трактир и экономика:**
-  - Покупки в Лавке, использование предметов трактира, Госпиталь, экипировка и прокачка у Тренера навыков синхронизируются на лету.
-- **Завершение сессии:**
-  - Для выхода используйте кнопку **«Отключиться от сессии»** в меню `F8` (либо закройте игру) — у Гостя безопасно выключится песочница и вернутся его личные одиночные сохранения.
+- **Altar of Hope & Crossroads:**
+  - At the Altar, both players can spend Candles and choose a Confession (chapter signature with a Cancel button).
+  - At the Crossroads, the 4 slots are split **2 + 2** (pairs can be reassigned in `F8 → tab 2`). Each player chooses their own heroes, Paths, and 5 starting skills.
+- **Road & Stagecoach:**
+  - By default, the Host drives the stagecoach. At any time either player can press **`F7`** (or click **⇄ Wheel (F7)** in the mini-HUD) to hand off or take the wheel.
+  - At intersections and road events, either player can make the choice ("first wins").
+- **Combat & Shrines of Reflection:**
+  - The HUD shows whose turn it is. Each player controls strictly their 2 heroes (the selected skill is highlighted on the partner's screen too).
+  - If you need to step away, click **`AFK`** in the mini-HUD — your partner can temporarily play your heroes.
+- **Inn & Economy:**
+  - Store purchases, inn item usage, Hospital services, equipment, and Mastery Trainer upgrades sync on the fly.
+- **Ending the Session:**
+  - Use **Disconnect ("Отключиться от сессии")** in the `F8` menu (or close the game) — the Guest's sandbox disables safely and personal single-player saves are restored.
 
-### 3. Горячие клавиши, управление и настройки
+### 3. Hotkeys, Controls & Settings
 
-| Действие / Элемент | Назначение |
+| Action / Element | Purpose |
 |---|---|
-| **`F8`** | Открыть / скрыть окно `DD2 Radmin Co-op` (подключение, герои и правила, синхронизация, вкладка разработчика) |
-| **`F7`** *(или «⇄ Руль (F7)» в мини-HUD)* | Передать / вернуть управление дилижансом |
-| **Кнопка `AFK`** *(в мини-HUD)* | Временно передать / вернуть управление своими 2 героями напарнику |
-| **«⟳ Синхронизация» / «⟳ Перезагрузка»** *(в `F8 → вкладка 2`)* | Мягкое выравнивание состояния либо полная перезагрузка чекпоинта Хоста |
-| **`BepInEx\config\com.dd2radmincoop.mod.cfg`** | Конфигурация мода: имя игрока, последний IP, UDP-порты (`26952` / `26953`), хоткеи (`F8` / `F7`), таймаут, отображение HUD, курсора, логов и режима разработчика |
+| **`F8`** | Open / hide the `DD2 Radmin Co-op` window (connection, heroes & rules, sync, developer tab) |
+| **`F7`** *(or "⇄ Wheel (F7)" in mini-HUD)* | Hand off / reclaim stagecoach driving |
+| **`AFK` button** *(in mini-HUD)* | Temporarily delegate / reclaim control of your 2 heroes |
+| **Sync / Reload buttons** *(in `F8 → tab 2`)* | Soft state alignment or full reload of the Host's checkpoint |
+| **`BepInEx\config\com.dd2radmincoop.mod.cfg`** | Mod config: player name, last IP, UDP ports (`26952` / `26953`), hotkeys (`F8` / `F7`), timeout, HUD, cursor, logs, and developer mode |
 
-### 4. Частые проблемы и решения
+### 4. Common Issues & Troubleshooting
 
-- **Гость не видит комнату в списке Radmin VPN:** убедитесь, что оба в одной сети Radmin VPN (зелёный статус), Брандмауэр Windows разрешает UDP-порты `26952`/`26953` для `Darkest Dungeon II.exe`, либо подключитесь вручную по IP `26.x.x.x` Хоста.
-- **Мелкое расхождение HP, стресса или инвентаря:** откройте `F8 → 2. Герои, Правила и Синхр.` и нажмите **«⟳ Синхронизация»**.
-- **Гость застрял на другом экране/сцене:** подождите несколько секунд (сработает встроенный Watchdog) или нажмите **«⟳ Перезагрузка»** в `F8`.
-- **Мод не открывается по `F8`:** проверьте в `BepInEx\LogOutput.log`, что установлена именно `Darkest Dungeon II v2.04.85095` и 64-битный `BepInEx 5.4.23.x`, а файлы мода лежат в `BepInEx\plugins\Dd2RadminCoop\` (с подпапкой `runtime\`).
+- **Guest doesn't see the room in the Radmin VPN list:** verify both players are in the same Radmin VPN network (green status), Windows Firewall allows UDP ports `26952`/`26953` for `Darkest Dungeon II.exe`, or connect manually using the Host's `26.x.x.x` IP.
+- **Minor HP, stress, or inventory mismatch:** open `F8 → tab 2` and click **Sync ("⟳ Синхронизация")**.
+- **Guest stuck on a different screen/scene:** wait a few seconds (the built-in Watchdog will trigger) or click **Reload ("⟳ Перезагрузка")** in `F8`.
+- **Mod doesn't open with `F8`:** check `BepInEx\LogOutput.log` to confirm `Darkest Dungeon II v2.04.85095`, 64-bit `BepInEx 5.4.23.x`, and that the mod files are in `BepInEx\plugins\Dd2RadminCoop\` (with the `runtime\` subfolder).
 
 ---
 
-## Лицензии
+## Licenses
 
-### Исходный код проекта
+### Project Source Code
 
-- **DD2 Radmin Co-op** — открытый неофициальный фанатский мод для *Darkest Dungeon II* ([github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)).
+- **DD2 Radmin Co-op** — an open unofficial fan mod for *Darkest Dungeon II* ([github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)).
 
-### Сторонние компоненты и зависимости
+### Third-Party Components & Dependencies
 
-| Компонент | Назначение | Лицензия |
+| Component | Purpose | License |
 |---|---|---|
-| [LiteNetLib](https://github.com/RevenantX/LiteNetLib) (`v1.0.1-1`) | UDP-транспорт, встроен в исходниках (`third_party/LiteNetLib`) | **MIT License** — см. [third_party/LiteNetLib/LICENSE.txt](third_party/LiteNetLib/LICENSE.txt) (Copyright © 2025 Ruslan Pyrch) |
-| [BepInEx 5](https://github.com/BepInEx/BepInEx) | Внешний загрузчик плагинов Unity Mono (устанавливается пользователем отдельно) | **LGPL-2.1 License** |
-| [HarmonyX](https://github.com/BepInEx/HarmonyX) | Рантайм-патчинг .NET-методов (поставляется в составе BepInEx 5) | **MIT License** |
-| [xUnit.net](https://github.com/xunit/xunit) / `Microsoft.NET.Test.Sdk` | Модульные и интеграционные тесты (только для разработки) | **Apache-2.0** / **MIT License** |
+| [LiteNetLib](https://github.com/RevenantX/LiteNetLib) (`v1.0.1-1`) | UDP transport, vendored in source (`third_party/LiteNetLib`) | **MIT License** — see [third_party/LiteNetLib/LICENSE.txt](third_party/LiteNetLib/LICENSE.txt) (Copyright © 2025 Ruslan Pyrch) |
+| [BepInEx 5](https://github.com/BepInEx/BepInEx) | External Unity Mono plugin loader (installed separately by the user) | **LGPL-2.1 License** |
+| [HarmonyX](https://github.com/BepInEx/HarmonyX) | Runtime .NET method patching (bundled with BepInEx 5) | **MIT License** |
+| [xUnit.net](https://github.com/xunit/xunit) / `Microsoft.NET.Test.Sdk` | Unit and integration tests (development only) | **Apache-2.0** / **MIT License** |
 
-### Правовая оговорка
+### Legal Disclaimer
 
-> Это неофициальный фанатский проект, не связанный с **Red Hook Studios** и не одобренный ею. *Darkest Dungeon II* является зарегистрированной торговой маркой Red Hook Studios. Для совместной игры каждому игроку необходима собственная копия игры. **Radmin VPN** является сторонним программным обеспечением (Famatech) и не входит в состав мода.
+> This is an unofficial fan project, not affiliated with or endorsed by **Red Hook Studios**. *Darkest Dungeon II* is a registered trademark of Red Hook Studios. Each player must own their own copy of the game to play together. **Radmin VPN** is third-party software (Famatech) and is not included with the mod.

@@ -1,45 +1,45 @@
-# plan.md — Непроверенные сценарии и риски (watch-list)
+# plan.md — Unverified Scenarios & Risks (Watch-List)
 
-Основная спецификация, архитектура v2 (`v16`, уже в `main`) и проверенные инварианты перенесены в [AGENTS.md](AGENTS.md) и [README.md](README.md).
-Здесь оставлены **только непроверенные проверки и сомнительные места**, за которыми нужно следить.
-
----
-
-## 1. Непроверенные проверки в 2 окнах DD2
-
-- [ ] **Выход Гостя из Трактира (`InnEmbarkConfirm` fallback, `6dc05b2`):**
-  Гость жмёт «Выезд» → «Да», когда у Хоста не открыто окно подтверждения — оба должны синхронно уйти в `EMBARK` (без возврата watchdog'ом).
-- [ ] **Алтарь — вкладка «Восстановление» (`RefreshAltarUnlockedItemsUi`, `6dc05b2`):**
-  Хост открывает новый предмет, пока у Гостя открыто «Восстановление» — предмет должен появиться сразу, без перезахода во вкладку.
-- [ ] **Бой — запрет чужих навыков и превью при `AFK` (`6dc05b2`):**
-  - Не-владелец не может кликать иконки навыков чужого героя.
-  - При включённом `AFK` оба игрока могут нажимать навыки и видеть превью у напарника.
-- [ ] **Святилище Размышлений:**
-  Мини-игру проходит только владелец выбранного героя (или AFK-напарник), второй наблюдает и получает итоговый срез.
-- [ ] **Босс / многоволновый бой / Гора:**
-  Фазы босса, призывы, смерти героев, порядок ходов и итоговый экран.
-- [ ] **Реальный Radmin VPN (пинг 80–200 мс, потери 2–5%):**
-  Длинный прогон региона, передача руля, мусор, остановки, бой и реконнект.
-- [ ] **Сохранность личного профиля Гостя** после выхода и обрыва связи.
+The main specification, v2 architecture (`v16`, already in `main`), and verified invariants have been moved to [AGENTS.md](AGENTS.md) and [README.md](README.md).
+Only **unverified checks and risky areas** that need to be monitored remain here.
 
 ---
 
-## 2. Сомнительные места и технические риски
+## 1. Unverified Checks in 2 DD2 Windows
 
-1. **Четыре старых v1-монолита ещё не переписаны с чистого листа:**
-   - `InnAndEconomySyncController.cs` (~3 800 строк)
-   - `AltarAndCrossroadsSyncController.cs` (~3 350 строк)
-   - `CombatAndShrineSyncController.cs` (~1 690 строк)
-   - `StagecoachAndRoadSyncController.cs` (~1 440 строк)
-   - *Риск:* правка в одном сценарии может зацепить соседний; рефакторить поэтапно только при реальной необходимости.
-2. **Бой всё ещё крутит 2 параллельные симуляции (не чистый серверный расчёт):**
-   - Используются пре-скилл/пре-ход RNG-бандлы (`s_Saved` + `s_Unsaved` + `UnityEngine.Random`), `BattleTurnOrder` и `ACTION_SYNC`.
-   - *Риск:* редкие цепные триггеры (смерть, контратака, призывы, сдвиги, боссы, застревание `ACTION_SYNC_IN` на ходе врага) могут дать расхождение, которое лечится через `SoftResync` / `ForceSync`.
-3. **Очень быстрый спам реконнекта (`0.2 с`):**
-   - Новый `SESSION_RESET` может стереть ещё не загруженный чекпоинт `cp#N` предыдущей попытки.
-4. **Редкие модальные диалоги вне `Loot` и `InnEmbark`:**
-   - `LootConfirmYes` (`HideLoot`) и `InnEmbarkConfirm` (`OnEmbark`) уже имеют итоговый фоллбэк; нестандартные модалки в `Story`, логовах или выборе региона стоит проверять при первом же появлении.
-5. **Кратковременное мигание цифр очков мастерства / валют до прихода `runvalues`:**
-   - Дебаунс `0.15 с` на `HERO_UPGRADE_POINTS` уже добавлен на Хосте, но в отдельных UI-сценариях Гость всё ещё может на долю секунды увидеть промежуточное число.
-6. **Обновления самой DD2:**
-   - Любой крупный патч `IronCrown.dll` (после `v2.04.85095`) потребует сверки сигнатур Harmony-хуков через `Mono.Cecil`.
+- [ ] **Guest leaving the Inn (`InnEmbarkConfirm` fallback, `6dc05b2`):**
+  The Guest clicks "Embark" → "Yes" when the Host does not have the confirmation dialog open — both should synchronously transition to `EMBARK` (without being pulled back by the watchdog).
+- [ ] **Altar — "Recollection / Unlock" tab (`RefreshAltarUnlockedItemsUi`, `6dc05b2`):**
+  The Host unlocks a new item while the Guest has the Recollection tab open — the item should appear immediately without reopening the tab.
+- [ ] **Combat — blocking non-owner skills and previews during `AFK` (`6dc05b2`):**
+  - A non-owner cannot click skill icons on the partner's hero.
+  - With `AFK` enabled, both players can click skills and see previews on the partner's screen.
+- [ ] **Shrine of Reflection:**
+  Only the owner of the selected hero (or the AFK partner) plays the mini-game; the other observes and receives the resulting state slice.
+- [ ] **Boss / multi-wave combat / Mountain:**
+  Boss phases, summons, hero deaths, turn order, and the end screen.
+- [ ] **Real Radmin VPN (80–200 ms ping, 2–5% packet loss):**
+  Long region run, wheel handoff, road debris, stops, combat, and reconnect.
+- [ ] **Preservation of the Guest's personal profile** after leaving and disconnecting.
+
+---
+
+## 2. Uncertain Areas & Technical Risks
+
+1. **Four legacy v1 monoliths have not yet been rewritten from scratch:**
+   - `InnAndEconomySyncController.cs` (~3,800 lines)
+   - `AltarAndCrossroadsSyncController.cs` (~3,350 lines)
+   - `CombatAndShrineSyncController.cs` (~1,690 lines)
+   - `StagecoachAndRoadSyncController.cs` (~1,440 lines)
+   - *Risk:* a change in one scenario may affect an adjacent one; refactor incrementally only when genuinely needed.
+2. **Combat still runs 2 parallel simulations (not pure server-authoritative computation):**
+   - Uses pre-skill/pre-turn RNG bundles (`s_Saved` + `s_Unsaved` + `UnityEngine.Random`), `BattleTurnOrder`, and `ACTION_SYNC`.
+   - *Risk:* rare chained triggers (deaths, ripostes, summons, movements, bosses, stuck `ACTION_SYNC_IN` on an enemy turn) can cause drift, recovered via `SoftResync` / `ForceSync`.
+3. **Very fast reconnect spam (`0.2 s`):**
+   - A new `SESSION_RESET` may wipe an as-yet-unloaded checkpoint `cp#N` from the previous attempt.
+4. **Rare modal dialogs outside `Loot` and `InnEmbark`:**
+   - `LootConfirmYes` (`HideLoot`) and `InnEmbarkConfirm` (`OnEmbark`) already have final-action fallbacks; non-standard modals in `Story`, lairs, or region selection should be verified on first sighting.
+5. **Brief flickering of mastery points / currency numbers before `runvalues` arrives:**
+   - A `0.15 s` debounce on `HERO_UPGRADE_POINTS` is already added on the Host, but in some UI scenarios the Guest may still see an intermediate number for a fraction of a second.
+6. **DD2 game updates:**
+   - Any major `IronCrown.dll` patch (after `v2.04.85095`) will require checking Harmony hook signatures via `Mono.Cecil`.

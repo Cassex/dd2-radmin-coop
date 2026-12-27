@@ -1,297 +1,297 @@
-# История версий и план развития — DD2 Radmin Co-op
+# Version History & Roadmap — DD2 Radmin Co-op
 
-Целевая версия игры: **Darkest Dungeon II `v2.04.85095`** (Windows x64, Unity Mono, BepInEx 5).
-
----
-
-## Вышедшие версии и изменения
-
-### `v1.3.1` (протокол `v16`, полный аудит безопасности, неткода и стабильности)
-- **Песочница сохранений и защита архивов:** отложенное отключение песочницы Гостя только в `MAIN_MENU` под `SuppressDiskSaves`, сохранение защиты при выходе из игры (`OnApplicationQuit`), атомарная `.staging`-распаковка с лимитами размеров/чанков/DOS-имён и проверкой `IsSandboxActive`.
-- **Граница доверия Хоста и неткод:** случайный ненулевой `SessionEpoch`, строгая проверка `peer == _partnerPeer` и `IsEpochAccepted`, запрет несанкционированных пакетов с `IsRequestToHost == false` и Хост-only пакетов, авторитетные проверки владения героями (Бой, Госпиталь, Школа закалки, Перекрёсток, Лоудауты), списание стоимости смены Пути на Хосте, единые ключи арбитра Алтаря, `SIO_UDP_CONNRESET` и лимиты в `RadminLanDiscovery`.
-- **Бой, Дорога, Трактир, Алтарь и UI:** исправлен софтлок ИИ врагов при `IsDelaySyncLockActive`, сохранение кеша хода Хоста при реконнекте в бою, защита от коллизии ключей волн и реконнект Святилища (`SyncShrineContext`), `Finalizer` для `SpawnActorBarkMethod` и мутаций ростера Перекрёстка, кнопка «Отмена» на оверлее подписи главы, запрет `Embark` во время ожидания загрузки Гостя, блокировка HUD под `DelaySyncLock`, автоповтор при сбое сборки сейва, исключён `UnityEngine.Random` из `ComputeRngHash`.
-- **Hot-Reload и качество кода:** `ConcurrentDictionary` и атомарный `hotreload.stamp`, реентрантные счётчики глубины, очистка текстур и ресурсов (`DisposeResources`), вынос IMGUI-мутаций в `TickUi()`, явный маппинг клавиш в `CoopInput`.
-- **Проверки:** `0` ошибок, `0` предупреждений кода, **20 / 20** тестов ядра пройдено.
+Target game version: **Darkest Dungeon II `v2.04.85095`** (Windows x64, Unity Mono, BepInEx 5).
 
 ---
 
-### `v1.3.0` (протокол `v16`, архитектура v2: асинхронные вкладки, `SessionEpoch`, `DomainSyncService`, `CombatSkillPreview`)
-- **Асинхронные вкладки и чистка legacy v1 (`−2 072` строки vs `v1.2.13`):**
-  - Полностью удалены `WindowTabSyncController`, `TabSyncCoordinator`, `PingOverlayManager`, `SpendApprovalQueue`, мёртвые ветки `FullSyncMode` / кнопки «Готов» и устаревшие DTO (`PingMarker`, `TabSwitch*`, `HostScreenStateSync`, `SpendApproval*`, `VoteOpened`, `VoteStateUpdated`).
-  - `SessionRules.Normalize()` жёстко закрепляет правила v2: вкладки всегда независимы, покупки/прокачка/развилки/глобальные переходы доступны обоим («первый успел» через `FirstWinsArbiter`).
-  - Роль живого указателя целиком выполняет постоянный курсор напарника (`PartnerCursorOverlay`).
-- **Надёжный реконнект и самовосстановление:**
-  - `SessionEpoch` в `HelloHandshake` и всех сетевых пакетах (устаревшие пакеты отбрасываются автоматически, Гость ждёт `epoch != 0`).
-  - Замещение подвисшего пира при быстром реконнекте вместо отказа «Комната уже занята» + единый `ResetForNewSession()`.
-  - `DomainStateDigest` + `DomainSyncService`: сверка FNV-1a хешей 5 доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) с авто-догоном.
-  - `TransitionCoordinator` + `SceneTransitionController` для глобальных переходов сцен.
-- **Дорожные остановки, Трактир, Алтарь и Бой (`2+2`):**
-  - Авто-вход Гостя в остановку с лутом/диалогом при реконнекте, когда Хост уже внутри (`TryTriggerEnterNodeInteractNow()`).
-  - Синхронизация *итога* вместо клика по модалкам: фоллбэк `CommonUiBhv.HideLoot()` для `LootConfirmYes` и `EmbarkUiBhv.OnEmbark()` для `InnEmbarkConfirm`.
-  - Авторитетный дебаунс `HERO_UPGRADE_POINTS` (`0.15 с`) на Хосте для очков мастерства.
-  - Обновление открытого экрана «Восстановление» на Алтаре (`RefreshAltarUnlockedItemsUi()`).
-  - `CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`: выбранный владельцем навык отображается у обоих, чужие навыки заблокированы для не-владельца, при `AFK` превью работает для обоих игроков.
-  - Короткий оверлей *«Ожидание загрузки напарника в бой...»* на Хосте при входе (`MAIN_MENU -> COMBAT`) и реконнекте посреди боя (таймаут `18 с`, кнопка отмены).
-  - Вкладка «3. Разработчик» (`F8`) снова доступна Гостю для ручного `HotReload`.
-- **Проверки:** `0` предупреждений, `0` ошибок, **14 / 14** тестов ядра пройдено, подтверждён 22-минутный прогон в 2 окнах (`32 / 32 [MATCH]`, 2 боя, 3 реконнекта, Трактир, Алтарь).
+## Released Versions & Changes
+
+### `v1.3.1` (protocol `v16`, full security, netcode & stability audit)
+- **Save sandbox & archive hardening:** deferred Guest sandbox deactivation strictly to `MAIN_MENU` under `SuppressDiskSaves`, preserved protection on game exit (`OnApplicationQuit`), atomic `.staging` unpacking with size/chunk/DOS-name limits and `IsSandboxActive` guard.
+- **Host trust boundary & netcode:** random non-zero `SessionEpoch`, strict `peer == _partnerPeer` and `IsEpochAccepted` checks, rejection of unauthorized packets with `IsRequestToHost == false` and Host-only packets, authoritative hero ownership checks (Combat, Hospital, Trainer, Crossroads, Loadouts), Host-side Path change cost deduction, unified Altar arbiter keys, `SIO_UDP_CONNRESET` handling, and limits in `RadminLanDiscovery`.
+- **Combat, Road, Inn, Altar & UI:** fixed enemy AI softlock under `IsDelaySyncLockActive`, preserved Host turn cache on combat reconnect, wave key collision protection and Shrine reconnect (`SyncShrineContext`), `Finalizer` for `SpawnActorBarkMethod` and Crossroads roster mutations, Cancel button on the chapter signature overlay, `Embark` blocked while waiting for the Guest to load, HUD locked under `DelaySyncLock`, auto-retry on save archive build failures, excluded `UnityEngine.Random` from `ComputeRngHash`.
+- **Hot-Reload & code quality:** `ConcurrentDictionary` and atomic `hotreload.stamp`, reentrancy depth counters, texture/resource cleanup (`DisposeResources`), IMGUI mutations moved to `TickUi()`, explicit key mapping in `CoopInput`.
+- **Verification:** `0` errors, `0` code warnings, **20 / 20** core tests passing.
 
 ---
 
-### `v1.2.13` (галочка «Отображать логи» в `F8` с фильтрацией тостов)
-- **Локальная настройка «Отображать логи» (`PluginSettings.ShowLogToasts`, `CoopUiController`):**
-  - Во вкладку 2 `F8` (раздел «Локальные настройки интерфейса») добавлена галочка **«Отображать логи (все всплывающие уведомления; ошибки и важные статусы видны всегда)»**, по умолчанию **выключена** (`Интерфейс` → `ОтображатьЛоги`).
-  - При выключенной галочке скрываются обычные всплывающие уведомления (траты свечей, покупки, переключения вкладок/меню, синхронизация/чекпоинты, ForceSync, Hot Reload, косметика, пресеты и т.п.). При снятии галочки уже открытые обычные тосты сразу убираются.
-  - Всегда отображаются ошибки/сбои/конфликт версий/обрыв связи/таймауты, а также важные игровые статусы (подпись главы Исповеди, `AFK`, передача руля, запрос героя, подтверждение завершения похода).
+### `v1.3.0` (protocol `v16`, v2 architecture: async tabs, `SessionEpoch`, `DomainSyncService`, `CombatSkillPreview`)
+- **Async tabs & legacy v1 cleanup (`−2,072` lines vs `v1.2.13`):**
+  - Completely removed `WindowTabSyncController`, `TabSyncCoordinator`, `PingOverlayManager`, `SpendApprovalQueue`, dead `FullSyncMode` / "Ready" button branches, and obsolete DTOs (`PingMarker`, `TabSwitch*`, `HostScreenStateSync`, `SpendApproval*`, `VoteOpened`, `VoteStateUpdated`).
+  - `SessionRules.Normalize()` strictly enforces v2 rules: tabs are always independent, purchases/upgrades/intersections/global transitions are available to both players ("first wins" via `FirstWinsArbiter`).
+  - The always-on partner cursor (`PartnerCursorOverlay`) takes over the entire live pointer role.
+- **Reliable reconnect & self-healing:**
+  - `SessionEpoch` in `HelloHandshake` and all network packets (stale packets are dropped automatically; Guest waits for `epoch != 0`).
+  - Stale-peer replacement on fast reconnect instead of "Room is already full" + unified `ResetForNewSession()`.
+  - `DomainStateDigest` + `DomainSyncService`: FNV-1a hash verification across 5 domains (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) with automatic catch-up.
+  - `TransitionCoordinator` + `SceneTransitionController` for global scene transitions.
+- **Road stops, Inn, Altar & Combat (`2+2`):**
+  - Auto-entry for the Guest into a loot/dialog road stop on reconnect when the Host is already inside (`TryTriggerEnterNodeInteractNow()`).
+  - Syncing the *outcome* instead of the modal click: `CommonUiBhv.HideLoot()` fallback for `LootConfirmYes` and `EmbarkUiBhv.OnEmbark()` for `InnEmbarkConfirm`.
+  - Authoritative `HERO_UPGRADE_POINTS` debounce (`0.15 s`) on the Host for mastery points.
+  - Refresh of the open Altar "Recollection / Unlock" screen (`RefreshAltarUnlockedItemsUi()`).
+  - `CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`: the owner's selected skill is visible to both players, partner skills are locked for non-owners, and with `AFK` enabled previews work for both players.
+  - Short *"Waiting for partner to load into combat..."* overlay on the Host during entry (`MAIN_MENU -> COMBAT`) and mid-combat reconnect (`18 s` timeout, cancel button).
+  - Tab "3. Developer" (`F8`) is accessible to the Guest again for manual `HotReload`.
+- **Verification:** `0` warnings, `0` errors, **14 / 14** core tests passing, verified 22-minute run in 2 windows (`32 / 32 [MATCH]`, 2 combats, 3 reconnects, Inn, Altar).
 
 ---
 
-### `v1.2.12` (протокол `v11`, блокировка ввода «Синхронизация с компаньоном» при задержке или рассинхроне)
-- **Автоматическая блокировка ввода обоим игрокам (`PacketProtocol`, `CoopNetworkTransport`, `Dd2RadminCoopRuntime`, `CoopUiController`, `StagecoachAndRoadSyncController`):**
-  - Добавлен пакет `SyncDelayLockState` (протокол `v11`) и метрика `SecondsSinceLastPartnerSignal` в `CoopNetworkTransport`.
-  - При длительной задержке сети (пинг ≥ 600 мс дольше 2 с), отсутствии ответа от напарника (≥ 3.5 с) или рассинхроне режимов/сцен обоим игрокам показывается затемняющий оверлей **«Синхронизация с компаньоном»** с причиной и блокируется ввод мыши/клавиатуры (включая управление дилижансом).
-  - Добавлена кнопка **«Отменить ожидание»**, которая снимает блокировку сразу у обоих игроков (с защитным кулдауном 12 с).
-  - В меню `F8` (вкладка «2. Герои, Правила и Синхр.») добавлена галочка **«Блокировать ввод при задержке или рассинхроне («Синхронизация с компаньоном»)»** (`PluginSettings.LockInputOnDelayOrDesync`).
-- **Тесты:** добавлен раунд-трип тест `ProtocolV11_SyncDelayLockPacket_RoundTrip` (12/12 тестов ядра).
+### `v1.2.13` ("Show Log Toasts" checkbox in `F8` with toast filtering)
+- **Local "Show Log Toasts" setting (`PluginSettings.ShowLogToasts`, `CoopUiController`):**
+  - Added a checkbox in `F8` tab 2 (Local UI Settings) to show/hide routine log toasts, **disabled** by default (`Интерфейс` → `ОтображатьЛоги`).
+  - When disabled, routine popup notifications are hidden (candle spending, purchases, tab/menu switches, sync/checkpoints, ForceSync, Hot Reload, cosmetics, presets, etc.). Unchecking immediately clears currently open routine toasts.
+  - Errors/failures/version mismatches/disconnects/timeouts and critical gameplay statuses (Confession chapter signature, `AFK`, wheel handoff, hero request, end-run confirmation) are always displayed.
 
 ---
 
-### `v1.2.11` (перекомпоновка HUD и меню `F8`, правка текста подписи главы)
-- **Оперативное управление перенесено в мини-окно (`CoopUiController`):**
-  - В мини-окно (HUD) добавлен ряд кнопок **«⇄ Руль (F7)»** и **«AFK: отдать ход» / «✓ AFK: ВКЛ (вернуть)»** с жёлтой подсветкой активного AFK.
-  - Убрана дублирующая кнопка «Руль (F7)» из строки статуса дилижанса (`DRIVING`).
-  - Отслеживание `myAfk` и `isDriver` добавлено в кэш HUD для мгновенного обновления.
-- **Синхронизация и перезагрузка перенесены в `F8` (`CoopUiController`):**
-  - Вкладка `2` переименована в **«2. Герои, Правила и Синхр.»**.
-  - Кнопки **«⟳ Синхронизация»** и **«⟳ Перезагрузка»** перенесены в `F8` с кратким описанием того, что делает каждая кнопка и когда её использовать.
-- **Текст подписи главы Исповеди (`AltarAndCrossroadsSyncController`):**
-  - Уточнена формулировка тоста и баннера: *«поставьте Вашу подпись»*.
+### `v1.2.12` (protocol `v11`, "Syncing with Companion" input lock on delay or desync)
+- **Automatic input lock for both players (`PacketProtocol`, `CoopNetworkTransport`, `Dd2RadminCoopRuntime`, `CoopUiController`, `StagecoachAndRoadSyncController`):**
+  - Added `SyncDelayLockState` packet (protocol `v11`) and `SecondsSinceLastPartnerSignal` metric in `CoopNetworkTransport`.
+  - On prolonged network delay (ping ≥ 600 ms for > 2 s), missing partner response (≥ 3.5 s), or mode/scene desync, both players see a dimmed **"Syncing with Companion" ("Синхронизация с компаньоном")** overlay with the reason, and mouse/keyboard input (including stagecoach driving) is blocked.
+  - Added a **Cancel Wait** button that clears the lock for both players simultaneously (with a 12 s cooldown).
+  - Added the toggle **Lock input on delay or desync** (`PluginSettings.LockInputOnDelayOrDesync`) in `F8` tab 2.
+- **Tests:** added round-trip test `ProtocolV11_SyncDelayLockPacket_RoundTrip` (12/12 core tests).
 
 ---
 
-### `v1.2.10` (протокол `v10`, авто-догон экрана Хоста при подключении, фикс Госпиталя и векторный указатель)
-- **Авто-догон экрана Хоста `HostScreenStateSync` (`PacketProtocol`, `WindowTabSyncController`, `Dd2RadminCoopRuntime`, протокол `v10`):**
-  - Добавлен единый снимок текущего экрана Хоста (`HostScreenStatePacket`) и пошаговый асинхронный догонятель на Госте после `SaveTransferLoadedAck`, `ForceSync` и переподключения после hot-reload (`BroadcastHostSceneCatchupToGuest`).
-  - **Дорога (`DRIVING`):** автоматический вход в активный узел (`Hospital`, `DrivingStore`, `Story`, `Loot`, `BossSelect`) с выставлением точной вкладки и героя в Госпитале, а также fallback-перезапуск застрявшего `TileNodeBhv` и прямое открытие окна лута/выбора Исповеди.
-  - **Алтарь / Перекрёсток / Трактир / Бой:** синхронизация открытой вкладки `SubScreenCollectionBhv`, выбранного героя предпросмотра и панелей Перекрёстка, героя и панели Пути в Тренере, открытой карточки героя (+ раздел и окно сборок навыков), Инвентаря, Дилижанса и активного окна лута после боя.
-  - **Устранены слабые места подключения и Watchdog:** чекпоинт ставится в очередь, даже если Гость подключился во время `LOADING`/`UNDETERMINED` у Хоста; добавлена страховка от застревания Гостя в `MAIN_MENU` (> 8 с).
-- **Исправлен дедлок `Triggered` в `map.json` песочницы Гостя (`ProfileCheckpointCoordinator`):**
-  - При распаковке `DRIVING`-чекпоинта в песочнице Гостя все `"Triggered"` в `RowData.nodeTrig` сбрасываются в `"None"` (сейвы Хоста не затрагиваются), чтобы DD2 штатно активировал текущий дорожный узел у Гостя.
-- **Исправлены инициализация и синхронизация вкладок Госпиталя (`WindowTabSyncController`):**
-  - В `PartyBrowsePrefix` разрешён пропуск авто-инициализирующих вызовов `PartyBrowserBhv.OnBrowse` во время активного барьера синхронизации, а в обработчике `HospitalHero`/`TrainerHero` добавлена проверка готовности целевого экрана (устранены плейсхолдеры `actor_hp_value`, `minor_heal_amt`, `full_heal_cost` и чужой портрет).
-  - Добавлен `SuppressNestedHookPrefix` на `HospitalScreenBhv.InitUI` и перехват кликов мышью по вкладкам Госпиталя (`OnHealingOpen`, `OnQuirksOpen`, `OnStoreOpen` → `TabSwitchScope.HospitalSubTab`).
-- **Векторный указатель напарника (`PartnerCursorOverlay`):**
-  - ASCII-арт курсора заменён на векторную стрелку `32×32` с суперсэмплингом `4×4` (`SignedDistanceToPolygon`), выводом 1:1 с `FilterMode.Point` и тонкой светлой внешней каймой для чёткой видимости на тёмном фоне.
-- **Тесты:** добавлен раунд-трип тест `ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip` (11/11 тестов ядра).
+### `v1.2.11` (HUD & `F8` layout reorganization, chapter signature text tweak)
+- **Live controls moved to the mini-HUD (`CoopUiController`):**
+  - Added **⇄ Wheel (F7)** and **AFK** buttons (with yellow active-AFK highlight) to the mini-HUD.
+  - Removed the duplicate Wheel (F7) button from the `DRIVING` status line.
+  - Added `myAfk` and `isDriver` tracking to the HUD cache for instant updates.
+- **Sync and Reload moved to `F8` (`CoopUiController`):**
+  - Renamed tab `2` to **2. Heroes, Rules & Sync**.
+  - Moved **⟳ Sync** and **⟳ Reload** buttons into `F8` with short descriptions of what each button does and when to use it.
+- **Confession chapter signature text (`AltarAndCrossroadsSyncController`):**
+  - Refined the toast and banner phrasing for signing the chapter.
 
 ---
 
-### `v1.2.9` (протокол `v9`, свободный режим без привязки вкладок, синхронизация пресетов, лута, барков, скинов дилижанса и подтверждение «Забрать надежду»)
-- **Свободный режим (`FullSyncMode = false`) и упрощение настроек (`SessionRules`, `CoopUiController`, `WindowTabSyncController`):**
-  - Параметр `SyncInnAndCrossroadsTabs` объединён с `FullSyncMode`; устаревший барьер/кнопка «Готов» убраны (`ShouldShowReadyBarrier() == false`).
-  - В свободном режиме оба игрока независимо ходят по любым вкладкам и меню Алтаря, Перекрёстка и Трактира, совершают покупки, лечатся, улучшают навыки, выбирают решения и выезжают в путь (`CanTriggerKeyDecision` и `CanTriggerEmbark` доступны обоим).
-  - Добавлена headless-синхронизация (применение напрямую в модели данных, когда у напарника открыта другая вкладка) для покупок на Алтаре (`ApplyRemoteAltarItemPurchaseHeadless`), Лавки (`ApplyRemoteStoreBuyHeadless`), Госпиталя (`ExecuteHospitalServiceHeadless`) и коммита Тренера (`ApplyRemoteTrainerCommit`).
-  - В режиме полной синхронизации добавлена синхронизация окна сборок навыков (`ToggleSkillLoadoutScreen` / `CloseSkillLoadoutScreen`), отложенное закрытие окон при активном барьере (`FlushDeferredCloseIfReady`), синхронизация предпросмотра героя на Перекрёстке (`CrossroadsSelectPreviewHero`) и корректная обработка автозакрытия панели Пути.
-- **Синхронизация пресетов героев и отрядов (`AltarAndCrossroadsSyncController`, протокол `v9`):**
-  - Добавлена хост-авторитетная синхронизация сохранённых пресетов навыков (`ActorLoadout`) и отрядов (`PartyLoadout`) с сохранением в профиль Хоста (`loadout_<profile>.json`): создание, удаление, переименование и применение пресетов (`SyncLoadoutsSnapshot`, `LoadoutMutationRequest`), а также явная очистка визуального слота ростера при удалении героя (`ClearRosterSlotWithVisual`).
-- **Защита экипировки чужих героев, скины дилижанса и исправления инвентаря (`InnAndEconomySyncController`, `SoftJsonResyncService`):**
-  - Чужие экипированные безделушки, боевые предметы и косметика защищены от случайного изменения напарником (с учётом режима `AFK`), при этом общий рюкзак, еда/предметы Трактира, дилижанс, Лавка, Госпиталь и перестановка героев доступны обоим.
-  - Добавлена синхронизация скинов дилижанса (`SelectNextStageCoachSkin` / `SelectPreviousStageCoachSkin` → `ApplyStageCoachSkinById`) и переименования дилижанса (`SetStageCoachName`).
-  - Исправлено повреждение заблокированных слотов улучшений дилижанса и боевых слотов при мягком ресинке (исключён `MarkForRepopulate` на `InventoryItemContainerStageCoachUpgradeBhv` и `CombatInventoryItemContainerBhv`), добавлено обновление переполнения (`CheckOverfill`) и счётчика слотов (`InventorySlotCountBhv`), а при слиянии `peer-gear` патча на Хосте рассылается итоговый авторитетный снимок.
-- **Подтверждение «Забрать надежду» и синхронизация лута (`InnAndEconomySyncController`):**
-  - Добавлен диалог взаимного подтверждения для кнопки «Забрать надежду» в Трактире (`SubScreenInnEndRunBhv.OnEndRun` + `DrawCollectHopeDialogOnGui`) — завершение похода выполняется только после согласия обоих игроков.
-  - Добавлена хост-авторитетная синхронизация выпадающего лута (`CommonUiBhv.ShowLoot` → `ApplyRemoteLootWindow`) и выравнивание RNG/инвентаря перед входом в дорожные узлы.
-- **Синхронизация дорожных реплик (барков) и панелей рассказчика (`StagecoachAndRoadSyncController`, `PacketType.RoadBarkSync`, протокол `v9`):**
-  - Добавлен пакет `RoadBarkSync` для хост-авторитетной синхронизации дорожных реплик героев и точных вариантов текста бантера (`Localization.NextRandomStringsIndex`) с подавлением рассинхронных локальных барков на Госте.
-  - Добавлена синхронизация панелей рассказчика в пути (`TriggerNarrationPanelBhv.Execute`).
-- **Боевые авто-навыки на себя (`CombatAndShrineSyncController`):**
-  - Перехвачен `ActorInstance.SetSelectedSkill` для навыков с `m_IsAutoSelectSelfTarget` (например `pass_heal`) с проверкой владельца героя и исключением лишнего `EventSelectActor.Trigger` на удалённой стороне.
-- **Тесты:** обновлены тесты `SessionRules_FullSyncMode_RoundTripAndPermissions` и `ProtocolV9_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip` (11/11 тестов ядра).
+### `v1.2.10` (protocol `v10`, Host screen auto-catchup on connect, Hospital fix & vector cursor)
+- **Host screen auto-catchup `HostScreenStateSync` (`PacketProtocol`, `WindowTabSyncController`, `Dd2RadminCoopRuntime`, protocol `v10`):**
+  - Added a unified snapshot of the Host's current screen (`HostScreenStatePacket`) and step-by-step async catch-up on the Guest after `SaveTransferLoadedAck`, `ForceSync`, and hot-reload reconnect (`BroadcastHostSceneCatchupToGuest`).
+  - **Road (`DRIVING`):** auto-entry into active nodes (`Hospital`, `DrivingStore`, `Story`, `Loot`, `BossSelect`) with the exact Hospital tab and hero selected, plus fallback restart for stuck `TileNodeBhv` and direct opening of loot/Confession selection windows.
+  - **Altar / Crossroads / Inn / Combat:** syncs open `SubScreenCollectionBhv` tab, Crossroads preview hero and panels, Trainer hero and Path panel, open character sheet (+ section and skill loadout window), Inventory, Stagecoach, and active post-combat loot window.
+  - **Fixed connect & Watchdog weak spots:** checkpoints are queued even if the Guest connects during Host `LOADING`/`UNDETERMINED`; added safeguard against Guest getting stuck in `MAIN_MENU` (> 8 s).
+- **Fixed `Triggered` deadlock in Guest sandbox `map.json` (`ProfileCheckpointCoordinator`):**
+  - When unpacking a `DRIVING` checkpoint in the Guest sandbox, all `"Triggered"` entries in `RowData.nodeTrig` are reset to `"None"` (Host saves untouched) so DD2 properly activates the current road node on the Guest.
+- **Fixed Hospital init & tab sync (`WindowTabSyncController`):**
+  - Allowed skipping auto-init `PartyBrowserBhv.OnBrowse` calls in `PartyBrowsePrefix` while a sync barrier is active, and added target-screen readiness checks in `HospitalHero`/`TrainerHero` handlers (eliminated placeholders `actor_hp_value`, `minor_heal_amt`, `full_heal_cost` and wrong portraits).
+  - Added `SuppressNestedHookPrefix` on `HospitalScreenBhv.InitUI` and intercepted clicks on Hospital tabs (`OnHealingOpen`, `OnQuirksOpen`, `OnStoreOpen` → `TabSwitchScope.HospitalSubTab`).
+- **Vector partner cursor (`PartnerCursorOverlay`):**
+  - Replaced ASCII-art cursor with a `32×32` `4×4`-supersampled vector arrow (`SignedDistanceToPolygon`), rendered 1:1 with `FilterMode.Point` and a thin light outer rim for clear visibility on dark backgrounds.
+- **Tests:** added round-trip test `ProtocolV10_HostScreenStateStoryCombatRngActionAndDevPackets_RoundTrip` (11/11 core tests).
 
 ---
 
-### `v1.2.8` (протокол `v8`, готический указатель, Подпруда, двойная подпись главы, разделы карточки героя и полный аудит Перекрёстка)
-- **Указатель напарника в стиле Darkest Dungeon II (`PartnerCursorOverlay`, протокол `v8`):**
-  - Перерисован процедурный `32×32` кованый готический указатель с чернильным контуром, тенью, гранёной фаской, гардой и самоцветом (состаренная латунь для Хоста, призрачная сталь для Гостя) и тёмная пергаментная плашка с двойной рамкой и заклёпками.
-  - В телеметрию указателя (`CursorTelemetryPacket.IsWindowFocused`) добавлено отслеживание фокуса окна (`Application.isFocused`): если напарник переключился из игры, рядом с его курсором отображается `[не в окне]` (или `[не в окне · Вкладка]`).
-  - Добавлено отображение контекстов `Подпруда`, `Путь`, `Отряды`.
-- **Гибкая синхронизация вкладок Трактира, Перекрёстка и карточки героя (`WindowTabSyncController`, `CoopUiController`, `SessionRules`):**
-  - Во 2-ю вкладку `F8` добавлен переключатель **«Синхронизация вкладок Трактира и Перекрёстка»** (`SyncInnAndCrossroadsTabs`, по умолчанию вкл.).
-  - В режиме полной синхронизации добавлена синхронизация всех 5 разделов карточки героя (`CharacterSheetTabBhv.HandleButtonClick` и `CharacterSheetUiBhv.MoveToTab`: Навыки, Отношения, Черты, Воспоминания, Косметика), а также панелей Пути и Отрядов на Перекрёстке (`TogglePathSelectionPanel` / `TogglePartyLoadoutPanel`). В пути (`DRIVING`) окна остаются локальными.
-- **Синхронизация вкладки «Подпруда» в Алтаре Надежды (`AltarAndCrossroadsSyncController`):**
-  - Перехвачен `OptionsItemBhv.OnOptionsToggle` для всех 6 модификаторов группы `OptionsValue.OptionGroup.ALTAR` + автоматическая рассылка полного снимка Подпруды от Хоста при входе на Алтарь, открытии Подпруды, загрузке чекпоинта и принудительной синхронизации.
-- **Двойная подпись выбора главы Исповеди (`BossSelectWidgetBhv`):**
-  - Выбор главы (`OnBossSelect`) синхронизируется между игроками.
-  - При нажатии подписи (`OnConfirm`) первым игроком его ввод блокируется оверлеем **«Ожидание подписи компаньона»** с названием выбранной главы; у второго игрока подсвечивается выбранная глава и появляется баннер-подсказка. После подтверждения вторым игроком оба синхронно запускают анимацию подписи и выезжают в поход.
-- **Полный аудит и исправления Перекрёстка и смены Пути героя (`AltarAndCrossroadsSyncController`, `InnAndEconomySyncController`):**
-  - Исправлена смена Пути героя на Перекрёстке (`HeroSelectBhv.SetSelectedActorPath`, применение строго по `ActorGuid` с обновлением UI и пипсов позиций) и обновление открытой карточки героя при смене Пути у Тренера в Трактире.
-  - Исправлены бросок случайного имени (`HeroSelectBhv.RollNewActorName`), поле имени (`m_textInput`), синхронизация **скинов героев (`ActorSkinId`)** вместе с палитрами и оружием, кнопка сброса героя (`LibraryActors.ResetActor`), а также полная синхронизация состояния при загрузке пресетов героев и отрядов (`CrossroadsSyncHeroState`: путь, 5 навыков, имя, косметика).
-  - Убрана ложная блокировка настройки навыков/пресетов на Перекрёстке для героев, ещё не добавленных в 4 слота отряда.
-- **Очистка UI и документации:** удалены все устаревшие упоминания ПКМ-пингов.
+### `v1.2.9` (protocol `v9`, free mode without tab mirroring, loadouts, loot, barks, coach skins & Collect Hope dialog)
+- **Free mode (`FullSyncMode = false`) & simplified settings (`SessionRules`, `CoopUiController`, `WindowTabSyncController`):**
+  - Merged `SyncInnAndCrossroadsTabs` into `FullSyncMode`; removed the legacy barrier/Ready button (`ShouldShowReadyBarrier() == false`).
+  - In free mode, both players independently navigate any Altar, Crossroads, and Inn tabs, buy items, heal, upgrade skills, make choices, and embark (`CanTriggerKeyDecision` and `CanTriggerEmbark` open to both).
+  - Added headless sync (applying directly to the data model when the partner has a different tab open) for Altar purchases (`ApplyRemoteAltarItemPurchaseHeadless`), Store (`ApplyRemoteStoreBuyHeadless`), Hospital (`ExecuteHospitalServiceHeadless`), and Trainer commits (`ApplyRemoteTrainerCommit`).
+  - In full sync mode, added skill loadout window sync (`ToggleSkillLoadoutScreen` / `CloseSkillLoadoutScreen`), deferred window closing under active barrier (`FlushDeferredCloseIfReady`), Crossroads preview hero sync (`CrossroadsSelectPreviewHero`), and proper Path panel auto-close handling.
+- **Hero & party loadout sync (`AltarAndCrossroadsSyncController`, protocol `v9`):**
+  - Added Host-authoritative sync of saved skill loadouts (`ActorLoadout`) and party loadouts (`PartyLoadout`) persisted to the Host profile (`loadout_<profile>.json`): create, delete, rename, and apply (`SyncLoadoutsSnapshot`, `LoadoutMutationRequest`), plus explicit roster visual slot clearing on hero removal (`ClearRosterSlotWithVisual`).
+- **Partner gear protection, coach skins & inventory fixes (`InnAndEconomySyncController`, `SoftJsonResyncService`):**
+  - Partner-equipped trinkets, combat items, and cosmetics are protected from accidental edits (respecting `AFK`), while shared pack, Inn food/items, stagecoach, Store, Hospital, and hero reordering remain available to both.
+  - Added stagecoach skin sync (`SelectNextStageCoachSkin` / `SelectPreviousStageCoachSkin` → `ApplyStageCoachSkinById`) and stagecoach rename sync (`SetStageCoachName`).
+  - Fixed corruption of locked stagecoach upgrade slots and combat slots during soft resync (excluded `MarkForRepopulate` on `InventoryItemContainerStageCoachUpgradeBhv` and `CombatInventoryItemContainerBhv`), added overfill (`CheckOverfill`) and slot count (`InventorySlotCountBhv`) updates, and broadcast the final authoritative snapshot when merging a `peer-gear` patch on the Host.
+- **Collect Hope confirmation & loot sync (`InnAndEconomySyncController`):**
+  - Added a mutual confirmation dialog for the Inn's Collect Hope button (`SubScreenInnEndRunBhv.OnEndRun` + `DrawCollectHopeDialogOnGui`) — ending the run requires both players' agreement.
+  - Added Host-authoritative sync of dropped loot (`CommonUiBhv.ShowLoot` → `ApplyRemoteLootWindow`) and RNG/inventory alignment before entering road nodes.
+- **Road bark & narration panel sync (`StagecoachAndRoadSyncController`, `PacketType.RoadBarkSync`, protocol `v9`):**
+  - Added `RoadBarkSync` for Host-authoritative syncing of hero road barks and exact banter text variants (`Localization.NextRandomStringsIndex`), suppressing desynced local barks on the Guest.
+  - Added road narration panel sync (`TriggerNarrationPanelBhv.Execute`).
+- **Combat auto-self skills (`CombatAndShrineSyncController`):**
+  - Intercepted `ActorInstance.SetSelectedSkill` for skills with `m_IsAutoSelectSelfTarget` (e.g. `pass_heal`) with owner checks and removal of redundant `EventSelectActor.Trigger` on the remote side.
+- **Tests:** updated `SessionRules_FullSyncMode_RoundTripAndPermissions` and `ProtocolV9_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip` (11/11 core tests).
 
 ---
 
-### `v1.2.7` (протокол `v7`, исправление поломки и рассинхрона колёс и брони дилижанса)
-- **Устранено двойное списание колёс и брони у Гостя (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
-  - В `RunValuesSetValuePostfix` дебаунс отправки патча `runvalues-*` увеличен с `0.15 с` до `0.55 с`, чтобы корутина `RoadEventBhv.RunInteractionSequence` на Госте завершалась до прихода авторитетного `SetValue`, а ложная рассылка во время смены сцен (`GameModeMgr.IsChangingState()`) заблокирована.
-  - Заблокирован `RoadEventBhv.OnTriggerEnter` у пассажира (кроме развилок), чтобы физический дилижанс пассажира не накручивал `m_collisionCount` и не триггерил препятствия самостоятельно.
-  - В `OnRoadEventPacketReceived` добавлен фильтр `GetTriggerState() == TriggerState.None` и ограничение дистанции `<= 30 м` для всех дорожных событий (не только развилок).
-- **Исправлены пересчёт максимума и отображение UI колёс и брони (`SoftJsonResyncService`):**
-  - После `StageCoach.LoadFromJson` вызывается `RunValues.UpdateCachedRunStatMinMaxValues()` до применения `runValues`, чтобы предметы дилижанса на `+1` к макс. колёсам/броне не обрезались (`Clamp`) по устаревшему максимуму; для ключей используется `RunValueType.GetName()`.
-  - Исправлен вызов `StageCoachUiStatsBhv.UpdateStats(bool)` (передаётся `false` вместо `null`, что ранее молча падало и оставляло пипсы колёс/брони не обновлёнными).
+### `v1.2.8` (protocol `v8`, gothic cursor, Radiant Flame/Stygian options, dual chapter signature, character sheet tabs & full Crossroads audit)
+- **Darkest Dungeon II-styled partner cursor (`PartnerCursorOverlay`, protocol `v8`):**
+  - Redrew the procedural `32×32` forged gothic arrow with ink outline, shadow, faceted bevel, guard, and gem (aged brass for Host, ghostly steel for Guest) and a dark parchment badge with double border and rivets.
+  - Added window focus tracking (`Application.isFocused`) to `CursorTelemetryPacket.IsWindowFocused`: when the partner alt-tabs out, `[unfocused]` is shown next to their cursor.
+  - Added context badges for Girth/Flame options, Path, and Party Loadouts.
+- **Flexible Inn, Crossroads & character sheet tab sync (`WindowTabSyncController`, `CoopUiController`, `SessionRules`):**
+  - Added the `SyncInnAndCrossroadsTabs` toggle in `F8` tab 2 (enabled by default).
+  - In full sync mode, synced all 5 character sheet sections (`CharacterSheetTabBhv.HandleButtonClick` and `CharacterSheetUiBhv.MoveToTab`: Skills, Relationships, Quirks, Memories, Cosmetics), plus Crossroads Path and Party Loadout panels (`TogglePathSelectionPanel` / `TogglePartyLoadoutPanel`). On the road (`DRIVING`), windows remain local.
+- **Altar Options tab sync (`AltarAndCrossroadsSyncController`):**
+  - Intercepted `OptionsItemBhv.OnOptionsToggle` for all 6 modifiers in `OptionsValue.OptionGroup.ALTAR`, plus automatic full-snapshot broadcast from the Host when entering the Altar, opening the tab, loading a checkpoint, or forcing sync.
+- **Dual-signature Confession chapter selection (`BossSelectWidgetBhv`):**
+  - Chapter selection (`OnBossSelect`) is synced between players.
+  - When the first player signs (`OnConfirm`), their input is locked by a **"Waiting for companion's signature"** overlay naming the chosen chapter; the second player sees the highlighted chapter and a banner prompt. Once signed by both, both synchronously play the signature animation and embark.
+- **Full Crossroads & hero Path change audit/fixes (`AltarAndCrossroadsSyncController`, `InnAndEconomySyncController`):**
+  - Fixed hero Path switching at the Crossroads (`HeroSelectBhv.SetSelectedActorPath`, applied strictly by `ActorGuid` with UI and rank pips refresh) and open character sheet refresh when changing Path at the Inn Trainer.
+  - Fixed random name roll (`HeroSelectBhv.RollNewActorName`), name input (`m_textInput`), **hero skin (`ActorSkinId`)** sync along with palettes and weapons, hero reset button (`LibraryActors.ResetActor`), and full state sync when loading hero/party loadouts (`CrossroadsSyncHeroState`: path, 5 skills, name, cosmetics).
+  - Removed false locking of skill/loadout editing at the Crossroads for heroes not yet placed in the 4 party slots.
+- **UI & docs cleanup:** removed all outdated references to RMB pings.
 
 ---
 
-### `v1.2.6` (протокол `v7`, усиленные кнопки «⟳ Синхронизация» и «⟳ Перезагрузка»)
-- **Улучшенная кнопка «⟳ Синхронизация» (мягкий ресинк без загрузки):**
-  - Принудительное снятие зависших барьеров вкладок (`WindowTabSyncController.ForceUnstickAndReleaseBarrier`) и боевых таймеров ожидания на Госте (`CombatAndShrineSyncController.ClearStuckWaitBarriers`) при нажатии любым игроком.
-  - Принудительная синхронизация порядка героев в строю (`PartyOrderSync`) и мгновенный хард-снап дилижанса (`ForceCoachSyncAndSnap`: немедленная отправка координат от водителя, гашение фантомной скорости и точный снап `m_body` + `ResetWagon()` у пассажира).
-  - Сбор **всех активных** `RunValues` из `RunValues.m_Values` (вместо 6 зашитых ключей) и расширенная перерисовка открытых UI после применения патча: Госпиталь (`HospitalScreenBhv`), Лавка (`StoreUiBhv`) и боевой HUD (`BattleInfoUiBhv.RefreshActorInfos` / `QueryTurnOrder` / `RefreshTurnOrderPortraits`).
-- **Улучшенная кнопка «⟳ Перезагрузка» (быстрая перезагрузка Гостя со всеми защитами):**
-  - Принудительный сброс зависших состояний передачи (`RequestHostCheckpointTransfer(..., force: true)`), барьеров вкладок, арбитра и очередей перед отправкой свежего сейва Хоста.
-  - Надёжный выход Гостя в главное меню через `CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic` (закрытие `StoryBhv`, очистка `ScreenStackBhv`, остановка `NarrationMgr`, `MapMgrBhv.ClearGame()`) — открытые модалки, лут и диалоги больше не блокируют переход.
-  - Добавлены защитные таймауты (20 с на подготовку сохранения Хоста, 28 с на загрузку чекпоинта Гостем) и полный авто-догон после `SaveTransferLoadedAck` (снятие барьера вкладок, `SessionRules`, владение `2 + 2`, `PartyOrderSync`, мягкий JSON-патч и контекст текущей сцены, включая снап дилижанса).
+### `v1.2.7` (protocol `v7`, fix for stagecoach wheels & armor desync)
+- **Eliminated double deduction of wheels and armor on the Guest (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
+  - Increased the `runvalues-*` patch send debounce in `RunValuesSetValuePostfix` from `0.15 s` to `0.55 s` so the Guest's `RoadEventBhv.RunInteractionSequence` coroutine finishes before the authoritative `SetValue` arrives; blocked spurious broadcasts during scene transitions (`GameModeMgr.IsChangingState()`).
+  - Blocked `RoadEventBhv.OnTriggerEnter` on the passenger (except intersections) so the passenger's physical stagecoach doesn't increment `m_collisionCount` or self-trigger obstacles.
+  - Added `GetTriggerState() == TriggerState.None` filter and `<= 30 m` distance limit in `OnRoadEventPacketReceived` for all road events (not just intersections).
+- **Fixed max recalculation & UI display for wheels and armor (`SoftJsonResyncService`):**
+  - After `StageCoach.LoadFromJson`, `RunValues.UpdateCachedRunStatMinMaxValues()` is called before applying `runValues` so stagecoach items giving `+1` max wheels/armor aren't clamped to a stale maximum; keys now use `RunValueType.GetName()`.
+  - Fixed the `StageCoachUiStatsBhv.UpdateStats(bool)` call (passes `false` instead of `null`, which previously failed silently and left wheel/armor pips stale).
 
 ---
 
-### `v1.2.5` (протокол `v7`, устранение боевых рассинхронов, синхронизация ИИ врагов и многоволновых боёв)
-- **Точные барьеры `BattleStateMachine` ДО `SetState(...)` (`CombatAndShrineSyncController`):**
-  - В `BsmUpdatePrefix` на Госте барьеры теперь проверяют `m_NextStateQueue.Peek()` до вызова `SetState` / `OnEnterState` / `EventBattleStateChanged.Trigger`:
-    - Перед `BEFORE_TURN` (начало нового раунда) Гость ждёт `CombatTurnOrderSync` для `round + 1`, чтобы `BattleTurnOrder` и RNG Хоста применялись до `EventBattleStartRound.Trigger`.
-    - Перед `START_TURN` Гость применяет `CombatTurnRngSync` Хоста до тиков DoT, квирков, токенов, тринкетов и баффов начала хода.
-- **Авторитетная синхронизация каждого действия боя (`PacketType.CombatActionSync`, протокол `v7`):**
-  - Перед `IN_TURN_CALCULATE` (`PreCalculate`) Хост отправляет Гостю точные `SkillId`, `TargetGuid`, `NextActorGuid`, индекс действия в ходе (поддержка свободных действий / Combat Items) и снимок `RandomContainer` + `UnityEngine.Random.state`. Если локальный ИИ врага на Госте выбрал другой скилл или цель, выбор принудительно приводится к выбору Хоста.
-  - Перед `IN_TURN_PERFORM` (`PrePerform`) Хост отправляет финальный снимок RNG и `NextActorGuid` прямо перед `ApplySkillStartEffects()` и `FinalizeResults()` — урон, криты, уклонения, сопротивления, токены и призывы совпадают 1:1.
-  - Добавлена защита от зависания ИИ врага на Госте в `IN_TURN_SELECT` (> 0.35 с ожидания при уже полученном `PreCalculate`).
-- **Надёжный детектор волн в Логовах (`CombatAndShrineSyncController`):**
-  - Смена волны теперь определяется по сбросу раунда или полной замене состава врагов (0 пересечений GUID) вместо `min(enemyGuid)`, что исключило ложные сбросы при смерти отдельных врагов/трупов.
-  - При реальной смене волны корректно сбрасывается `_lastAppliedTurnOrderRound` (сохраняя уже пришедшие пакеты новой волны), а тег боевого дайджеста переведён на стабильный `combat-w{waveIndex}-r{round}-t{turn}`.
-- **Тесты:** обновлён тест протокола `ProtocolV7_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip` (11/11 тестов ядра).
+### `v1.2.6` (protocol `v7`, enhanced "⟳ Sync" and "⟳ Reload" buttons)
+- **Enhanced "⟳ Sync" button (soft resync without loading):**
+  - Force-releases stuck tab barriers (`WindowTabSyncController.ForceUnstickAndReleaseBarrier`) and Guest combat wait timers (`CombatAndShrineSyncController.ClearStuckWaitBarriers`) when clicked by either player.
+  - Forces party order sync (`PartyOrderSync`) and instant stagecoach hard-snap (`ForceCoachSyncAndSnap`: immediate coordinate send from driver, phantom velocity zeroing, and exact `m_body` + `ResetWagon()` snap on passenger).
+  - Collects **all active** `RunValues` from `RunValues.m_Values` (instead of 6 hardcoded keys) and expands open UI refreshes after applying the patch: Hospital (`HospitalScreenBhv`), Store (`StoreUiBhv`), and combat HUD (`BattleInfoUiBhv.RefreshActorInfos` / `QueryTurnOrder` / `RefreshTurnOrderPortraits`).
+- **Enhanced "⟳ Reload" button (fast Guest reload with full safeguards):**
+  - Force-resets stuck transfer states (`RequestHostCheckpointTransfer(..., force: true)`), tab barriers, arbiter, and queues before sending a fresh Host save.
+  - Reliable Guest return to main menu via `CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic` (closes `StoryBhv`, clears `ScreenStackBhv`, stops `NarrationMgr`, `MapMgrBhv.ClearGame()`) — open modals, loot, and dialogs no longer block the transition.
+  - Added protective timeouts (20 s for Host save prep, 28 s for Guest checkpoint load) and full auto-catchup after `SaveTransferLoadedAck` (releases tab barrier, `SessionRules`, `2 + 2` ownership, `PartyOrderSync`, soft JSON patch, and current scene context including coach snap).
 
 ---
 
-### `v1.2.4` (протокол `v6`, переработка выбора управляемых героев 2 + 2 по `ActorGuid`)
-- **Авторитетное распределение героев строго 2 + 2 по `ActorGuid` (`HeroOwnershipRegistry`, `Dd2RadminCoopRuntime`):**
-  - Вместо привязки к номерам слотов введена сверка `ReconcileWithParty`: владелец сохраняется за конкретным персонажем при любых перестановках в строю, отправке чекпоинтов и перезагрузках.
-  - При гибели героя и приходе замены в Трактире новый герой автоматически отдаётся тому игроку, у кого остался 1 герой (восстанавливая баланс 2 + 2).
-  - Добавлена строгая валидация 2 + 2 (`TrySetGuestHeroes`), быстрый обмен парами (`TrySwapAllOwners`) и сохранение привязки в конфиге (`НазначениеГероев`) между перезапусками игры.
-- **Панель выбора героев с портретами в `F8` (`HeroPortraitCache`, `CoopUiController`):**
-  - Во вкладке **«2. Герои, Правила и AFK»** отображается список текущих героев отряда (Перекрёсток, дорога, Трактир, бой) с аватарками из `ResourceDatabaseActors`, локализованным названием класса, именем и позицией.
-  - **У Хоста:** переключение любых героев между Хостом и Гостем (с черновиком и мгновенным применением при выборе ровно 2 героев для Гостя) + кнопка **«⇄ Поменять пары»**.
-  - **У Гостя:** просмотр текущего распределения и кнопка **«Попросить героя»** с уведомлением Хосту.
-  - Старые пресеты слотов (`Гостю: 3 и 4` и т.д.) и вывод номеров слотов в HUD убраны.
-- **Свободный Перекрёсток через Хоста (`AltarAndCrossroadsSyncController`):**
-  - Сняты жёсткие блокировки слотов на Перекрёстке: герои свободно добавляются, удаляются, перемешиваются (`OnRandomCompositionButton`), применяются из пресетов (`SetPartyLoadout`) и переставляются. Все изменения от Гостя авторитетно проходят через Хоста.
-  - Убраны вызовы `AssignFromPartyOrder` в `ProfileCheckpointCoordinator`, `CombatAndShrineSyncController` и `InnAndEconomySyncController`, которые ранее затирали привязку по `ActorGuid`.
-- **Тесты:** добавлен юнит-тест `HeroOwnershipRegistry_StrictTwoPlusTwo_SurvivesReorderingDeathsAndReplacements` (11/11 тестов ядра).
+### `v1.2.5` (protocol `v7`, combat desync fixes, enemy AI sync & multi-wave fights)
+- **Exact `BattleStateMachine` barriers BEFORE `SetState(...)` (`CombatAndShrineSyncController`):**
+  - In Guest `BsmUpdatePrefix`, barriers now check `m_NextStateQueue.Peek()` before calling `SetState` / `OnEnterState` / `EventBattleStateChanged.Trigger`:
+    - Before `BEFORE_TURN` (start of a new round), the Guest waits for `CombatTurnOrderSync` for `round + 1` so Host `BattleTurnOrder` and RNG apply before `EventBattleStartRound.Trigger`.
+    - Before `START_TURN`, the Guest applies Host `CombatTurnRngSync` before start-of-turn DoT, quirk, token, trinket, and buff ticks.
+- **Authoritative sync of every combat action (`PacketType.CombatActionSync`, protocol `v7`):**
+  - Before `IN_TURN_CALCULATE` (`PreCalculate`), the Host sends the exact `SkillId`, `TargetGuid`, `NextActorGuid`, turn action index (supporting free actions / Combat Items), and a `RandomContainer` + `UnityEngine.Random.state` snapshot. If local enemy AI on the Guest picked a different skill or target, it is forced to match the Host.
+  - Before `IN_TURN_PERFORM` (`PrePerform`), the Host sends the final RNG snapshot and `NextActorGuid` right before `ApplySkillStartEffects()` and `FinalizeResults()` — damage, crits, dodges, resists, tokens, and summons match 1:1.
+  - Added protection against enemy AI stalling on the Guest in `IN_TURN_SELECT` (> 0.35 s wait when `PreCalculate` has already arrived).
+- **Reliable Lair wave detector (`CombatAndShrineSyncController`):**
+  - Wave changes are now detected by round reset or complete enemy roster replacement (0 overlapping GUIDs) instead of `min(enemyGuid)`, eliminating false resets when individual enemies/corpses die.
+  - On an actual wave change, `_lastAppliedTurnOrderRound` is properly reset (keeping already-arrived packets for the new wave), and the combat digest tag is now a stable `combat-w{waveIndex}-r{round}-t{turn}`.
+- **Tests:** updated `ProtocolV7_StoryChoicesCombatRngActionSyncAndDevPackets_RoundTrip` (11/11 core tests).
 
 ---
 
-### `v1.2.3` (протокол `v6`, крупный пакет исправлений синхронизации кампании, боя, Трактира и HUD)
-Комплексное устранение рассинхронов по итогам полного прохождения экспедиции до босса Горы и разбора парных логов Хоста/Гостя:
-
-- **Бой, многоволновое Логово и защита RNG (`CombatAndShrineSyncController`, `SoftJsonResyncService`):**
-  - В тег боевого дайджеста добавлена сигнатура текущей волны врагов (`combat-e{enemySig}-r{round}-t{turn}`), что устраняет ложные срабатывания дайджестов из прошлых боёв/волн; при смене волны в Логове сбрасывается счётчик `_lastAppliedTurnOrderRound` с сохранением уже пришедших пакетов новой волны.
-  - Боевые мягкие патчи (`combat-*`) больше не перезаписывают `RandomContainer` вне фазы `BattleState.IN_TURN_SELECT` (исправлен рассинхрон выбора скилла ИИ врагов на входе в `START_TURN`).
-  - Исправлено обновление полосы очерёдности ходов (`BattleInfoUiBhv.QueryTurnOrder` + `RefreshTurnOrderPortraits`) и хэш инвентаря (`ItemInstance.GetItemDefinition()?.m_id` и `GetQty()` — убраны стартовые предупреждения HarmonyX).
-- **Еда в Трактире и устранение бага с ростом Max HP (`SoftJsonResyncService`, `InnAndEconomySyncController`):**
-  - Исправлено дублирование статов экипировки дилижанса/безделушек/воспоминаний при повторном `LoadFromJson` (очистка `m_DataContainer` перед `PostLoadFromJson` и сохранение `m_Hp`/`m_PreviousHpMax` после `RefreshStats()`, добавлен `BuffContainer` в дайджест).
-  - Добавлена авторитетная синхронизация предметов отдыха и еды в Трактире (`RestWidgetBhv.LockStagedItem`) с передачей pre-RNG от Хоста.
-- **Навыки, Тренер (Школа закалки), Пути и владение героями (`AltarAndCrossroadsSyncController`, `InnAndEconomySyncController`):**
-  - Заблокировано изменение навыков, сборок (loadout), Путей и улучшений у чужих героев во всех режимах; исправлена двусторонняя синхронизация экипировки навыков Гостя на Хоста и обновление UI кнопок.
-  - Синхронизированы трата очков мастерства (`UpgradeSkillButton.UpgradeSkill`), кнопка «Сбросить» (`InnUpgradeSkillsBhv.OnResetPressed`) и смена Пути (`PurchasePathChange`).
-- **Отношения, прочность колёс/брони, имена и косметика (`InnAndEconomySyncController`, `SoftJsonResyncService`):**
-  - Добавлена синхронизация `AffinityManager`, отправка `pre-embark-sync` перед выездом из Трактира и синхронизация кнопок отношений (`EmbarkRelationshipBtnBhv.OnRelationshipButtonPressed`).
-  - Исправлены ключи `TrackedRunValueKeys` (`stage_coach_wheels`, `stage_coach_armor`, `hero_upgrade_points`, `torch`, `doom`, `escalation`) и добавлена синхронизация починки колёс/брони (`RunValueTransactionButtonBhv.OnClick`) и изменений `RunValues.SetValue`.
-  - Добавлена синхронизация переименования героев (`EventHeroNameChanged`), дилижанса (`StageCoachConfigUiBhv.OnEditNameComplete`) и косметики героев (палитры и наборы оружия через `EventActorChangedCosmetics`).
-- **Победа над боссом Горы, подсчёт свечей и развилки дорог (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
-  - Синхронизированы кнопка «Продолжить» после победы над боссом Горы и при подсчёте свечей (`GameOverScreenWidgetBhv`, `DoomResetScreenWidgetBhv`, `TorchCompletionWidgetBhv`), пропуск финального ролика (`VideoPlayerControllerBhv.OnEndCinematic`) и завершение экспедиции (`AbandonRun`).
-  - Исправлена синхронизация развилок дорог (`TriggerIntersectionBhv`, постановка выбора развилки в очередь до появления иконок и догон активной развилки).
-- **Барьер вкладок и интерфейс (`WindowTabSyncController`, `CoopUiController`, `PluginSettings`):**
-  - Устранены ложные `TAB_DROP_BARRIER` при автовыборе первого героя во время открытия экрана Трактира и при автозакрытии окон на выезде (`InnEmbarkConfirm`).
-  - Вкладка «Разработчик» полностью скрыта и заблокирована для Гостя.
-  - Мини-HUD стал перетаскиваемым и сворачиваемым с сохранением позиции и состояния в конфиге (`HudCollapsed`, `HudPosX`, `HudPosY`).
+### `v1.2.4` (protocol `v6`, reworked 2 + 2 hero ownership by `ActorGuid`)
+- **Authoritative strict 2 + 2 hero assignment by `ActorGuid` (`HeroOwnershipRegistry`, `Dd2RadminCoopRuntime`):**
+  - Replaced slot-number binding with `ReconcileWithParty`: ownership stays attached to the specific hero across any rank swaps, checkpoint transfers, and reloads.
+  - When a hero dies and a replacement arrives at the Inn, the new hero is automatically assigned to whichever player is down to 1 hero (restoring 2 + 2 balance).
+  - Added strict 2 + 2 validation (`TrySetGuestHeroes`), quick pair swap (`TrySwapAllOwners`), and config persistence (`НазначениеГероев`) across restarts.
+- **Hero selector panel with portraits in `F8` (`HeroPortraitCache`, `CoopUiController`):**
+  - Tab **2. Heroes, Rules & AFK** shows the current party heroes (Crossroads, road, Inn, combat) with avatars from `ResourceDatabaseActors`, localized class name, hero name, and rank.
+  - **Host:** reassign any heroes between Host and Guest (with a draft state applied instantly when exactly 2 heroes are selected for the Guest) + **⇄ Swap Pairs** button.
+  - **Guest:** view current assignment and click **Request Hero** to notify the Host.
+  - Removed old slot presets and slot numbers from the HUD.
+- **Free Crossroads routed through the Host (`AltarAndCrossroadsSyncController`):**
+  - Removed rigid Crossroads slot locks: heroes can be freely added, removed, randomized (`OnRandomCompositionButton`), loaded from presets (`SetPartyLoadout`), and reordered. All Guest mutations go authoritatively through the Host.
+  - Removed `AssignFromPartyOrder` calls in `ProfileCheckpointCoordinator`, `CombatAndShrineSyncController`, and `InnAndEconomySyncController` that previously overwrote `ActorGuid` bindings.
+- **Tests:** added unit test `HeroOwnershipRegistry_StrictTwoPlusTwo_SurvivesReorderingDeathsAndReplacements` (11/11 core tests).
 
 ---
 
-### `v1.2.2` (протокол `v6`, крупная оптимизация FPS, памяти и устранение фризов)
-Глубокая оптимизация производительности рантайма, сетевого ядра и IMGUI-интерфейса (без изменения сетевого протокола и игровой логики):
+### `v1.2.3` (protocol `v6`, major campaign, combat, Inn & HUD sync fix pack)
+Comprehensive desync fixes following a full Expedition run to the Mountain boss and paired Host/Guest log analysis:
 
-- **Устранены постоянные полные сканы сцены (`FindObjectOfType`) в реальном времени:**
-  - В `PartnerCursorOverlay.DetectLocalUiContext()` окна `CharacterSheet`, `Inventory` и `StageCoach` теперь читаются за `O(1)` через синглтон `CommonUiBhv.Instance`; остальные экраны кешируются по ссылке с кулдауном повторного поиска (вместо 11–13 вызовов `FindObjectOfType` каждые 160 мс); текст бейджа напарника кешируется.
-  - В `StagecoachAndRoadSyncController.Tick()` закешированы ссылки на `StageCoachVehicleControlBhv` и `DrivingSimulationBhv` (убраны 2 покадровых `FindObjectOfType` в самой тяжёлой 3D-сцене дороги).
-  - В `InnAndEconomySyncController.IsStoryCurrentlyRunning()` закешированы `Type`, `MethodInfo` и инстанс `StoryBhv`, а проверка в `Tick()` затроттлена до 4 Гц (убран покадровый обход всех сборок `AppDomain` во время дорожных событий).
-- **Переработан угловой HUD (`CoopUiController.DrawHudCorner`):** убран `GUILayout` из постоянно видимого HUD (переход на фиксированные `GUI.Box`/`GUI.Label`/`GUI.Button`), добавлено кеширование строк (обновление ≤ 4 Гц или при смене состояния) и пропуск неиспользуемых `OnGUI`-событий (`Layout`/ввод без клика).
-- **Устранены периодические Win32-микрофризы и лишний поллинг:**
-  - Обновление IP Radmin (`NetworkInterface.GetAllNetworkInterfaces()`) теперь выполняется только при открытой вкладке подключения в меню `F8`, а broadcast-адреса в `RadminLanDiscovery` кешируются на 25 с.
-  - `RadminLanDiscovery.Poll()` отключён во время активной кооп-сессии (`IsPartnerConnected`) и больше не аллоцирует `_rooms.ToArray()` каждый кадр.
-- **Снижено GC-давление и оверхед рефлексии:**
-  - `CoopNetworkTransport` переиспользует буферы `NetDataWriter`/`NetDataReader` и использует очередь структур вместо замыканий-делегатов на каждый пакет (~38 пак/с); `OnNetworkLatencyUpdate` обновляет `volatile int` напрямую.
-  - В `CoopInput.WasKeyPressedThisFrame()` добавлен кеш `KeyCode → Key` (убран покадровый `ToString()` + `Enum.TryParse`).
-  - В `SoftJsonResyncService` закешированы `FieldRefAccess`, `MethodInfo` и `FieldInfo` (`GameTypeMgr`, `CombatBhv`, `RandomContainer`, `UnityEngine.Random.State`, `ItemInstance`); в `CombatAndShrineSyncController` убраны покадровые строковые ключи `round:turn`.
-  - Подробное диагностическое логирование `CoopDiagLog` (повторная сериализация RNG, пополевой JSON-diff и `AutoFlush` на диск) теперь активно **только при включённом «Режиме разработчика»** в `F8` (0 накладных расходов для обычной игры).
-  - Оптимизирован `HotReloadLoader.ReadCurrentStampSignature()` (проверка mtime без повторного чтения файла).
-- **Устранены утечки памяти и ресурсов:** удалена пустая не отписывающаяся подписка `EventManager.AddListener<EventIntersectionCalculatedChoices>` в `StagecoachAndRoadSyncController`; добавлено освобождение `Texture2D` в `PartnerCursorOverlay.DisposeResources()` и `WindowTabSyncController.DisposeResources()` при Hot Reload / выходе.
-
----
-
-### `v1.2.1` (протокол `v4`, релиз исправлений по итогам 2-оконного тестирования)
-Пакет критических исправлений синхронизации боя, событий в пути, Перекрёстка, загрузки сейвов и физики дилижанса:
-
-- **Защита от бесконечной загрузки (`LoadingSafetyPatch`):** перехват `DoomMeterWidgetBhv.Init / UpdateMaxDoomObjects` устраняет ванильный краш переполнения `float.MaxValue → int.MinValue` при загрузке сохранений из вступительной долины (`ValleyIntro`, где нет `doom_manager.json`); отправка `SaveTransferLoadedAck` перенесена на момент фактического завершения загрузки сцены Гостя.
-- **Побитовая синхронизация RNG в бою:** исправлена сериализация `RandomContainer` — теперь сбрасывается `SaveCurrentState()` и синхронизируются **оба** контейнера (`s_Saved` и `s_Unsaved` через `PerFieldToJson`/`PerFieldApplyTo`, без затирания `m_randomMap`) плюс `UnityEngine.Random.state`. К каждому `CombatCommandPacket` прикладывается pre-skill RNG; перед каждым ходом врага отправляется `CombatTurnRngSync`; барьер `BattleTurnOrder` отрабатывает в `BEFORE_TURN || START_TURN` (устраняет рассинхрон урона, убийств, дебаффов, ИИ монстров и порядка ходов во 2+ раунде).
-- **Перекрёсток (`HeroSelectBhv`):** перехвачены `SwapActorGuidsAtRosterIndexes`, `AddToFirstPossibleSlot`, `ClearRosterIndex` и `ClearRosterSlotWithActorGuid` — заблокирован перенос/удаление в чужих слотах и добавлен полный 4-слотовый снимок `CrossroadsFullRosterSync`.
-- **События в пути / Страждущие (`StoryChoicesSync`):** Хост рассылает точный словарь `StoryCalculation.m_StoryChoices` + RNG, Гость ждёт его в `StoryState.START` до открытия UI выбора; выбор варианта сопоставляется по `ActorGuid` с очередью ожидания.
-- **Дилижанс (`StageCoachVehicleControlBhv`):** сохранён кинематический режим корневого `m_body` (исправлено проваливание лошадей/камеры под землю и невозможность ехать у водителя), ввод пассажира блокируется через `get_IsPlayerInputEnabled` + обнуление внутренней скорости `m_state`, а `FixedUpdate()` остаётся активным с синхронизацией `m_body`, `VehicleRigidbody` и анимаций галопа/поворота лошадей (`HorseBhv.SetSpeedRatio` / `SetTurnSpdRatio`) в `Postfix`.
-- **Принудительная синхронизация в HUD и безопасный ресинк боя:** добавлены кнопки **`⟳ Синхр.`** и **`⟳ Ресинк сейва`** прямо в HUD (работают у Хоста и Гостя), исправлен `SetCombatScenarioPrefix` (`if (isLoad) return true;`, устранён краш при загрузке боевого чекпоинта), добавлен троттлинг `ReturnToMainMenu` и закрытие `StoryBhv.EndStory()`.
-- **Указатель и локальный тест:** исправлено определение `AcademicViewUiBhv.IsActive` (убран залипающий бейдж `[Осмотр]` в бою); добавлен [tools/launch_local_test.ps1](tools/launch_local_test.ps1) для запуска 2 окон DD2 рядом на одном ПК.
+- **Combat, multi-wave Lair & RNG protection (`CombatAndShrineSyncController`, `SoftJsonResyncService`):**
+  - Added enemy wave signature to combat digest tags (`combat-e{enemySig}-r{round}-t{turn}`), eliminating false digest hits from prior fights/waves; wave changes reset `_lastAppliedTurnOrderRound` while preserving queued packets for the new wave.
+  - Combat soft patches (`combat-*`) no longer overwrite `RandomContainer` outside `BattleState.IN_TURN_SELECT` (fixed enemy AI skill selection drift entering `START_TURN`).
+  - Fixed turn order bar refresh (`BattleInfoUiBhv.QueryTurnOrder` + `RefreshTurnOrderPortraits`) and inventory hash (`ItemInstance.GetItemDefinition()?.m_id` and `GetQty()` — cleared startup HarmonyX warnings).
+- **Inn food & Max HP growth bug fix (`SoftJsonResyncService`, `InnAndEconomySyncController`):**
+  - Fixed duplicated stagecoach/trinket/memory equipment stats on repeated `LoadFromJson` (cleared `m_DataContainer` before `PostLoadFromJson` and preserved `m_Hp`/`m_PreviousHpMax` after `RefreshStats()`, added `BuffContainer` to digest).
+  - Added authoritative sync of Inn rest/food items (`RestWidgetBhv.LockStagedItem`) with pre-RNG from the Host.
+- **Skills, Trainer, Paths & hero ownership (`AltarAndCrossroadsSyncController`, `InnAndEconomySyncController`):**
+  - Blocked modifying skills, loadouts, Paths, and upgrades on partner heroes across all modes; fixed bidirectional Guest→Host skill equip sync and button UI updates.
+  - Synced mastery point spending (`UpgradeSkillButton.UpgradeSkill`), Reset button (`InnUpgradeSkillsBhv.OnResetPressed`), and Path changes (`PurchasePathChange`).
+- **Relationships, wheel/armor durability, names & cosmetics (`InnAndEconomySyncController`, `SoftJsonResyncService`):**
+  - Added `AffinityManager` sync, `pre-embark-sync` before leaving the Inn, and relationship button sync (`EmbarkRelationshipBtnBhv.OnRelationshipButtonPressed`).
+  - Fixed `TrackedRunValueKeys` (`stage_coach_wheels`, `stage_coach_armor`, `hero_upgrade_points`, `torch`, `doom`, `escalation`) and added wheel/armor repair sync (`RunValueTransactionButtonBhv.OnClick`) plus `RunValues.SetValue` tracking.
+  - Added hero rename (`EventHeroNameChanged`), stagecoach rename (`StageCoachConfigUiBhv.OnEditNameComplete`), and hero cosmetics (palettes and weapon kits via `EventActorChangedCosmetics`) sync.
+- **Mountain boss victory, candle tally & road intersections (`InnAndEconomySyncController`, `StagecoachAndRoadSyncController`):**
+  - Synced the Continue button after defeating the Mountain boss and during candle tallying (`GameOverScreenWidgetBhv`, `DoomResetScreenWidgetBhv`, `TorchCompletionWidgetBhv`), skipping the ending cinematic (`VideoPlayerControllerBhv.OnEndCinematic`), and abandoning a run (`AbandonRun`).
+  - Fixed road intersection sync (`TriggerIntersectionBhv`, queuing choices until icons spawn, and active-intersection catchup).
+- **Tab barrier & UI (`WindowTabSyncController`, `CoopUiController`, `PluginSettings`):**
+  - Eliminated false `TAB_DROP_BARRIER` events on auto-selecting the first hero when opening an Inn screen and on auto-closing windows during embark (`InnEmbarkConfirm`).
+  - Completely hid and locked the Developer tab for the Guest.
+  - Made the mini-HUD draggable and collapsible with saved position/state (`HudCollapsed`, `HudPosX`, `HudPosY`).
 
 ---
 
-### `v1.2.0` (протокол `v3`, коммит `3b60173`)
-Крупное обновление синхронизации интерфейса, трекинга указателя и отключения паузы:
+### `v1.2.2` (protocol `v6`, major FPS, memory & micro-freeze optimization)
+Deep performance optimization of runtime, networking core, and IMGUI interface (no protocol or gameplay logic changes):
 
-- **Режим полной синхронизации (`FullSyncMode`, включён по умолчанию, переключается Хостом в `F8`):**
-  - Двусторонняя синхронизация вкладок Алтаря Надежды и Трактира (`SubScreenCollectionBhv`, `StoreUiBhv`, `HospitalScreenBhv`, `InnUpgradeSkillsBhv`), подвкладок Госпиталя и перелистывания героев (`PartyBrowserBhv.OnBrowse`) через барьер загрузки (`TabSyncCoordinator`: `tabSeq` + ACK от напарника, победа Хоста при одновременной гонке, защитный таймаут `3.0 с`).
-  - Полный отказ от всплывающих голосований и обязательной кнопки «Готов» в пользу мгновенной фоновой арбитрации `first wins` через Хоста (`FirstWinsArbiter`): оба игрока совершают покупки, лечатся в Госпитале, принимают решения в событиях/логовах/развилках и нажимают «Отправиться» (`Embark`).
-  - **При отключении `FullSyncMode` в `F8`:** вкладки становятся независимыми (без барьера загрузки), ключевые выборы и `Embark` переходят Хосту, при этом покупки и выбор дороги на развилках остаются доступны обоим (`first wins`).
-  - В пути (`DRIVING`) локальные окна (Карта `M`, Герой `C`, Инвентарь `I`, Дилижанс `Q`) **не зеркалируются**, но все мутации данных синхронизируются.
-- **Трекинг указателя напарника (`PartnerCursorOverlay`):**
-  - Выделенный 4-й UDP-канал `ChannelCursorSequenced` (`~18 Гц`), нормализация координат под разные разрешения (`2560×1440` ↔ `1920×1080`), процедурная стрелка с именем и бейджем открытой вкладки рядом с указателем.
-  - В локальных окнах поездки (`M`/`C`/`I`/`Q`) и меню (`Esc`/`F8`) стрелка остаётся видимой полупрозрачной с иконкой открытой вкладки; локальный тумблер показа указателя вынесен в `F8`.
-- **Отключение паузы по `Esc` (`PauseSuppressionPatch`):**
-  - Перехват `GameSpeedMgr.SetPauseActive(bool)` — меню `Esc` в кооперативе больше не останавливает время, дилижанс и бой.
-- **Свободная перестановка героев, Госпиталь и экипировка:**
-  - В пути (`DRIVING`) и в Трактире менять порядок героев в отряде (`HeroRibbonContainerBhv` → `PartyOrderSync`) может любой игрок; в бою управление остаётся строго `2 + 2`.
-  - Добавлена синхронизация всех услуг Госпиталя (`HospitalScreenBhv`: малое/полное лечение, снятие болезней, закрепление и удаление черт) и двусторонняя синхронизация экипировки Гостя (`BroadcastPeerGearPatch`).
-
----
-
-### `v1.1.0` (протокол `v2`, коммит `db135f6`)
-Крупный пакет исправлений по итогам первого живого теста в Radmin VPN:
-
-- **Бой и RNG:** добавлена авторитетная синхронизация состава врагов (`CombatScenarioSync` через `GameTypeMgr.SetCombatScenario`) и очерёдности ходов (`CombatTurnOrderSync` через `BattleTurnOrder.RollTurnOrder`); исправлен `DeterministicRngPatch` (`identifierContainer.GetIdentifier()` + `ForceSetNextActorGuid`).
-- **Дилижанс и руль `F7`:** переработан перехват `StageCoachVehicleControlBhv.FixedUpdate` и передача руля через `SessionRules.DriverPeerId`.
-- **Алтарь Надежды и автодогон:** добавлена синхронизация выезда с Алтаря (`AltarOfHopeUiBhv.OnEmbark` / `ExitAltar` → `AltarConfirmEmbark`) и 5-секундный Watchdog (`ModeAndSceneStatus`), автоматически отправляющий чекпоинт при застревании Гостя на предыдущей сцене.
-- **UI и ввод (коммиты `50f8206`, `b070647`):** переход на `Unity.InputSystem` (`CoopInput`), защита от уничтожения `BepInEx_Manager` через `ReferenceEquals(CorePlugin, null)`, плотные фоны `IMGUI`.
+- **Eliminated continuous full-scene scans (`FindObjectOfType`):**
+  - In `PartnerCursorOverlay.DetectLocalUiContext()`, `CharacterSheet`, `Inventory`, and `StageCoach` are now read in `O(1)` via `CommonUiBhv.Instance`; remaining screens are reference-cached with a retry cooldown (instead of 11–13 `FindObjectOfType` calls every 160 ms); partner badge text is cached.
+  - Cached `StageCoachVehicleControlBhv` and `DrivingSimulationBhv` in `StagecoachAndRoadSyncController.Tick()` (removed 2 per-frame `FindObjectOfType` calls in the heaviest 3D road scene).
+  - Cached `Type`, `MethodInfo`, and `StoryBhv` instance in `InnAndEconomySyncController.IsStoryCurrentlyRunning()`, throttled to 4 Hz in `Tick()` (eliminated per-frame `AppDomain` assembly scanning during road events).
+- **Reworked corner HUD (`CoopUiController.DrawHudCorner`):** removed `GUILayout` from the always-visible HUD (switched to fixed `GUI.Box`/`GUI.Label`/`GUI.Button`), added string caching (≤ 4 Hz or on state change), and skipped unused `OnGUI` events.
+- **Eliminated periodic Win32 micro-freezes & redundant polling:**
+  - Radmin IP refresh (`NetworkInterface.GetAllNetworkInterfaces()`) now runs only while the connection tab in `F8` is open, and broadcast addresses in `RadminLanDiscovery` are cached for 25 s.
+  - Disabled `RadminLanDiscovery.Poll()` during an active session (`IsPartnerConnected`) and stopped allocating `_rooms.ToArray()` every frame.
+- **Reduced GC pressure & reflection overhead:**
+  - `CoopNetworkTransport` reuses `NetDataWriter`/`NetDataReader` buffers and queues structs instead of per-packet delegate closures (~38 pkt/s); `OnNetworkLatencyUpdate` updates `volatile int` directly.
+  - Added `KeyCode → Key` cache in `CoopInput.WasKeyPressedThisFrame()` (removed per-frame `ToString()` + `Enum.TryParse`).
+  - Cached `FieldRefAccess`, `MethodInfo`, and `FieldInfo` in `SoftJsonResyncService`; removed per-frame `round:turn` string keys in `CombatAndShrineSyncController`.
+  - Verbose `CoopDiagLog` diagnostics (re-serializing RNG, per-field JSON diffs, disk `AutoFlush`) are now active **only when Developer Mode is enabled** in `F8` (zero overhead during normal play).
+  - Optimized `HotReloadLoader.ReadCurrentStampSignature()` (checks mtime before re-reading the file).
+- **Fixed memory & resource leaks:** removed an unused unsubscribed `EventManager.AddListener<EventIntersectionCalculatedChoices>` in `StagecoachAndRoadSyncController`; added `Texture2D` cleanup in `PartnerCursorOverlay.DisposeResources()` and `WindowTabSyncController.DisposeResources()` on Hot Reload / exit.
 
 ---
 
-### `v1.0.0` (протокол `v1`, коммит `d91cf7b`)
-Первая полная реализация **DD2 Radmin Co-op** с нуля (полная замена устаревшего `Dd2Coop 0.1.0` с Nexus #286):
+### `v1.2.1` (protocol `v4`, 2-window testing fix release)
+Critical fixes for combat sync, road events, Crossroads, save loading, and stagecoach physics:
 
-- Чистое ядро `Dd2RadminCoop.Core` (`netstandard2.1`, встроенный `LiteNetLib`, `xUnit`-тесты с UDP loopback и имитацией лага/потерь).
-- Автопоиск комнат в подсети Radmin VPN (`26.x.x.x`, UDP `26953`) и ручное подключение по IP (UDP `26952`).
-- Изолированная песочница сохранений Гостя (`SaveSandboxPatch`) с автоматическим восстановлением личного профиля.
-- Совместный Алтарь Надежды, Перекрёсток (`2 + 2` героя по `ActorGuid`), вождение дилижанса (`20 Гц`) с отключением дрейфа бантера у пассажира, бой, Святилища Размышлений, режим `AFK`, Трактир/Лавка/Тренер, мягкий JSON-ресинк без выхода в меню, универсальные ПКМ-пинги и русскоязычный интерфейс `F8`.
+- **Infinite loading screen protection (`LoadingSafetyPatch`):** intercepted `DoomMeterWidgetBhv.Init / UpdateMaxDoomObjects` to fix the vanilla `float.MaxValue → int.MinValue` overflow when loading saves from `ValleyIntro` (where `doom_manager.json` is missing); moved `SaveTransferLoadedAck` sending until the Guest scene actually finishes loading.
+- **Bit-exact combat RNG sync:** fixed `RandomContainer` serialization — now calls `SaveCurrentState()` and syncs **both** containers (`s_Saved` and `s_Unsaved` via `PerFieldToJson`/`PerFieldApplyTo` without wiping `m_randomMap`) plus `UnityEngine.Random.state`. Every `CombatCommandPacket` carries pre-skill RNG; `CombatTurnRngSync` is sent before each enemy turn; the `BattleTurnOrder` barrier fires on `BEFORE_TURN || START_TURN`.
+- **Crossroads (`HeroSelectBhv`):** intercepted `SwapActorGuidsAtRosterIndexes`, `AddToFirstPossibleSlot`, `ClearRosterIndex`, and `ClearRosterSlotWithActorGuid` — blocked moving/removing in partner slots and added the full 4-slot `CrossroadsFullRosterSync` snapshot.
+- **Road events / Assistance encounters (`StoryChoicesSync`):** Host broadcasts the exact `StoryCalculation.m_StoryChoices` dictionary + RNG; Guest waits for it in `StoryState.START` before opening the choice UI; choices are matched by `ActorGuid` with a pending queue.
+- **Stagecoach (`StageCoachVehicleControlBhv`):** preserved kinematic mode on root `m_body` (fixed horses/camera falling through the ground and driver getting stuck), blocked passenger input via `get_IsPlayerInputEnabled` + zeroing `m_state` speed, and kept `FixedUpdate()` active while syncing `m_body`, `VehicleRigidbody`, and horse animations (`HorseBhv.SetSpeedRatio` / `SetTurnSpdRatio`) in `Postfix`.
+- **HUD force-sync & safe combat resync:** added **⟳ Sync** and **⟳ Save Resync** buttons directly in the HUD (Host and Guest), fixed `SetCombatScenarioPrefix` (`if (isLoad) return true;`, eliminated crash loading combat checkpoints), added `ReturnToMainMenu` throttling and `StoryBhv.EndStory()` closing.
+- **Cursor & local test:** fixed `AcademicViewUiBhv.IsActive` detection (removed stuck `[Inspect]` badge in combat); added [tools/launch_local_test.ps1](tools/launch_local_test.ps1) for running 2 DD2 windows side-by-side on one PC.
 
 ---
 
-## Запланированное
+### `v1.2.0` (protocol `v3`, commit `3b60173`)
+Major UI sync, cursor tracking, and pause suppression update:
 
-1. Утилита для теста качества и стабильности соединения для режима полной синхронизации.
-2. Доработать функцию готовности для другого режима (`FullSyncMode = ВЫКЛ`).
-3. Доработать другие режимы игры (помимо базовых Экспедиций / Confessions).
-4. Доработать интерфейс выбора управляемых героев (Перекрёсток / перераспределение слотов).
-5. Доработать движение дилижанса (дополнительное сглаживание поворотов, синхронизация дорожного мусора и визуальных эффектов).
-6. Альтернативный режим в Трактире/Тренере/Госпитале: независимое перелистывание просматриваемого героя и независимые вкладки (каждый игрок параллельно смотрит и настраивает своих 2 героев без принудительного зеркалирования экрана).
-7. keybindings на все модовые кнопки
+- **Full Sync Mode (`FullSyncMode`, on by default, toggled by Host in `F8`):**
+  - Bidirectional sync of Altar of Hope and Inn tabs (`SubScreenCollectionBhv`, `StoreUiBhv`, `HospitalScreenBhv`, `InnUpgradeSkillsBhv`), Hospital subtabs, and hero browsing (`PartyBrowserBhv.OnBrowse`) via load barrier (`TabSyncCoordinator`: `tabSeq` + partner ACK, Host wins ties, `3.0 s` safety timeout).
+  - Replaced popup voting and mandatory Ready buttons with instant background `first wins` arbitration via the Host (`FirstWinsArbiter`): both players buy items, heal at the Hospital, decide events/lairs/intersections, and click Embark.
+  - **When `FullSyncMode` is disabled in `F8`:** tabs become independent (no load barrier), key decisions and `Embark` revert to the Host, while purchases and intersection routing remain open to both (`first wins`).
+  - On the road (`DRIVING`), local windows (Map `M`, Hero `C`, Inventory `I`, Stagecoach `Q`) are **not mirrored**, while all data mutations sync.
+- **Partner cursor tracking (`PartnerCursorOverlay`):**
+  - Dedicated 4th UDP channel `ChannelCursorSequenced` (`~18 Hz`), coordinate normalization across resolutions (`2560×1440` ↔ `1920×1080`), procedural arrow with player name and open-tab badge.
+  - Remains semi-transparent with an open-tab icon over local road windows (`M`/`C`/`I`/`Q`) and menus (`Esc`/`F8`); local visibility toggle in `F8`.
+- **Disabled `Esc` pause (`PauseSuppressionPatch`):**
+  - Intercepts `GameSpeedMgr.SetPauseActive(bool)` — the `Esc` menu no longer freezes time, stagecoach, or combat in co-op.
+- **Free hero reordering, Hospital & gear:**
+  - On the road (`DRIVING`) and in the Inn, either player can reorder heroes (`HeroRibbonContainerBhv` → `PartyOrderSync`); combat control stays strictly `2 + 2`.
+  - Added sync for all Hospital services (`HospitalScreenBhv`: minor/full heal, disease cure, quirk lock/remove) and bidirectional Guest gear sync (`BroadcastPeerGearPatch`).
+
+---
+
+### `v1.1.0` (protocol `v2`, commit `db135f6`)
+Major fix pack following the first live Radmin VPN test:
+
+- **Combat & RNG:** added authoritative sync for enemy compositions (`CombatScenarioSync` via `GameTypeMgr.SetCombatScenario`) and turn order (`CombatTurnOrderSync` via `BattleTurnOrder.RollTurnOrder`); fixed `DeterministicRngPatch` (`identifierContainer.GetIdentifier()` + `ForceSetNextActorGuid`).
+- **Stagecoach & wheel `F7`:** reworked `StageCoachVehicleControlBhv.FixedUpdate` interception and wheel handoff via `SessionRules.DriverPeerId`.
+- **Altar of Hope & auto-catchup:** added Altar exit sync (`AltarOfHopeUiBhv.OnEmbark` / `ExitAltar` → `AltarConfirmEmbark`) and a 5-second Watchdog (`ModeAndSceneStatus`) that automatically sends a checkpoint if the Guest gets stuck on the previous scene.
+- **UI & Input (commits `50f8206`, `b070647`):** migrated to `Unity.InputSystem` (`CoopInput`), guarded against `BepInEx_Manager` destruction via `ReferenceEquals(CorePlugin, null)`, opaque `IMGUI` backgrounds.
+
+---
+
+### `v1.0.0` (protocol `v1`, commit `d91cf7b`)
+First complete from-scratch implementation of **DD2 Radmin Co-op** (full replacement for legacy `Dd2Coop 0.1.0` from Nexus #286):
+
+- Pure `Dd2RadminCoop.Core` (`netstandard2.1`, vendored `LiteNetLib`, `xUnit` tests with UDP loopback and lag/loss simulation).
+- Radmin VPN subnet auto-discovery (`26.x.x.x`, UDP `26953`) and manual IP connect (UDP `26952`).
+- Isolated Guest save sandbox (`SaveSandboxPatch`) with automatic personal profile restoration.
+- Shared Altar of Hope, Crossroads (`2 + 2` heroes by `ActorGuid`), stagecoach driving (`20 Hz`) with passenger banter drift disabled, combat, Shrines of Reflection, `AFK` mode, Inn/Store/Trainer, in-place soft JSON resync, universal RMB pings, and Russian `F8` UI.
+
+---
+
+## Planned
+
+1. Connection quality and stability test utility for full sync mode.
+2. Refine the ready-check feature for the alternate mode (`FullSyncMode = OFF`).
+3. Support additional game modes (beyond base Confessions / Expeditions).
+4. Improve the hero ownership selection UI (Crossroads / slot reassignment).
+5. Improve stagecoach movement (smoother turns, road debris and visual effects sync).
+6. Alternate mode in Inn/Trainer/Hospital: independent hero browsing and independent tabs (each player concurrently views and configures their 2 heroes without forced screen mirroring).
+7. Customizable keybindings for all mod buttons.

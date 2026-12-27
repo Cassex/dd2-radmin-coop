@@ -1,177 +1,178 @@
-# AGENTS.md — Руководство для ИИ-агентов по репозиторию `dd2-radmin-coop`
+# AGENTS.md — AI Agent Guide for the `dd2-radmin-coop` Repository
 
-Этот файл описывает архитектуру, команды сборки/тестирования, критические инварианты и проверенные технические особенности проекта **DD2 Radmin Co-op** — кооперативного мода на 2 игроков (2 + 2 героя) для **Darkest Dungeon II (`v2.04.85095`, Windows x64, Unity Mono)** на базе **BepInEx 5**, **HarmonyX** и **LiteNetLib**.
+This file describes the architecture, build/test commands, critical invariants, and verified technical details of **DD2 Radmin Co-op** — a 2-player (2 + 2 heroes) cooperative mod for **Darkest Dungeon II (`v2.04.85095`, Windows x64, Unity Mono)** built on **BepInEx 5**, **HarmonyX**, and **LiteNetLib**.
 
 ---
 
-## 1. Карта проекта
+## 1. Project Map
 
 ```text
 dd2-radmin-coop/
 ├── Dd2RadminCoop.sln
-├── Directory.Build.props                      # Общие свойства MSBuild + DD2GameDir по умолчанию
-├── patches.md                                 # История версий (v1.0.0..v1.2.0+) и блок «Запланированное»
+├── Directory.Build.props                      # Shared MSBuild properties + default DD2GameDir
+├── patches.md                                 # Version history (v1.0.0..v1.3.1+) and "Planned" section
 ├── src/
-│   ├── Dd2RadminCoop.Core/                    # .NET Standard 2.1 — чистое ядро БЕЗ ссылок на Unity/BepInEx/игру
-│   │   ├── Domain/                            # SessionRules (v2 инварианты), FirstWinsArbiter, TransitionCoordinator,
+│   ├── Dd2RadminCoop.Core/                    # .NET Standard 2.1 — pure core with NO Unity/BepInEx/game references
+│   │   ├── Domain/                            # SessionRules (v2 invariants), FirstWinsArbiter, TransitionCoordinator,
 │   │   │                                      # DomainStateDigest, HeroOwnershipRegistry, ReadyBarrier
-│   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала, SessionEpoch), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v16, PacketType, DTO)
+│   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 channels, SessionEpoch), RadminLanDiscovery
+│   │   ├── Protocol/                          # PacketProtocol.cs (binary protocol v16, PacketType, DTOs)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
-│   │   └── Voting/                            # VoteCoordinator (исторический/DTO VoteResolution для развилок)
-│   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — тонкий статический Bootstrapper BepInEx 5
-│   │   ├── Dd2RadminCoopPlugin.cs             # Загрузчик поколений, BootstrapperDriver, авто-watch hotreload.stamp
-│   │   └── HotReloadLoader.cs                 # Загрузка Core+Runtime из byte[] и переименование через Mono.Cecil
-│   └── Dd2RadminCoop.Runtime/                 # .NET Standard 2.1 — перезагружаемый рантайм и HarmonyX-патчи IronCrown.dll
-│       ├── RuntimeEntryPoint.cs               # Точка входа для Bootstrapper (делегаты + carryover)
-│       ├── Dd2RadminCoopRuntime.cs            # Оркестратор, жизненный цикл, маршрутизация пакетов, Watchdog, ForceSync, HotReload
-│       ├── Config/PluginSettings.cs           # Конфиг BepInEx (com.dd2radmincoop.mod.cfg, вкл. РежимРазработчика)
+│   │   └── Voting/                            # VoteCoordinator (historical/DTO VoteResolution for intersections)
+│   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — thin static BepInEx 5 Bootstrapper
+│   │   ├── Dd2RadminCoopPlugin.cs             # Generation loader, BootstrapperDriver, hotreload.stamp auto-watcher
+│   │   └── HotReloadLoader.cs                 # Loads Core+Runtime from byte[] and renames assemblies via Mono.Cecil
+│   └── Dd2RadminCoop.Runtime/                 # .NET Standard 2.1 — reloadable runtime and IronCrown.dll HarmonyX patches
+│       ├── RuntimeEntryPoint.cs               # Entry point for Bootstrapper (delegates + carryover)
+│       ├── Dd2RadminCoopRuntime.cs            # Orchestrator, lifecycle, packet routing, Watchdog, ForceSync, HotReload
+│       ├── Config/PluginSettings.cs           # BepInEx config (com.dd2radmincoop.mod.cfg, incl. DeveloperMode)
 │       ├── Sync/Core/                         # SaveSandboxPatch, DeterministicRngPatch, PauseSuppressionPatch,
 │       │                                      # LoadingSafetyPatch, CleanSaveReloadController, DevQuickScenarioController,
 │       │                                      # ProfileCheckpointCoordinator, SoftJsonResyncService, DomainSyncService, SceneTransitionController
-│       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Алтарь + RefreshAltarUnlockedItemsUi, Перекрёсток)
-│       ├── Sync/Road/                         # StagecoachAndRoadSyncController (дилижанс m_body+m_coachRigidbody, F7, PartyOrderSync)
-│       ├── Sync/Combat/                       # CombatAndShrineSyncController (бой 2+2, RNG, TurnOrder, CombatSkillPreview, Святилище)
-│       ├── Sync/Inn/                          # InnAndEconomySyncController (Трактир, Лавка, Тренер, Госпиталь, StoryChoicesSync, Embark fallback)
-│       └── UI/                                # CoopUiController (F8/HUD/вкладка Разработчик для Хоста и Гостя), PartnerCursorOverlay, CoopInput
+│       ├── Sync/Campaign/                     # AltarAndCrossroadsSyncController (Altar + RefreshAltarUnlockedItemsUi, Crossroads)
+│       ├── Sync/Road/                         # StagecoachAndRoadSyncController (stagecoach m_body+m_coachRigidbody, F7, PartyOrderSync)
+│       ├── Sync/Combat/                       # CombatAndShrineSyncController (2+2 combat, RNG, TurnOrder, CombatSkillPreview, Shrine)
+│       ├── Sync/Inn/                          # InnAndEconomySyncController (Inn, Store, Trainer, Hospital, StoryChoicesSync, Embark fallback)
+│       └── UI/                                # CoopUiController (F8/HUD/Developer tab for Host and Guest), PartnerCursorOverlay, CoopInput
 ├── tests/
-│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — юнит- и UDP loopback-тесты ядра (14 тестов)
+│   └── Dd2RadminCoop.Core.Tests/              # .NET 8.0 + xUnit — core unit and UDP loopback tests
 ├── third_party/
-│   └── LiteNetLib/                            # Встроенные исходники LiteNetLib (MIT)
+│   └── LiteNetLib/                            # Vendored LiteNetLib source (MIT)
 └── tools/
-    ├── deploy.ps1                             # Сборка Release + тесты + деплой Bootstrapper и runtime\ (-HotReload для горячей перезагрузки)
-    └── launch_local_test.ps1                  # Локальный тест 2 окон рядом на 1 ПК (отключает single-instance в boot.config)
+    ├── deploy.ps1                             # Release build + tests + deploy Bootstrapper and runtime\ (-HotReload for hot reload)
+    └── launch_local_test.ps1                  # Local 2-window side-by-side test on 1 PC (disables single-instance in boot.config)
 ```
 
 ---
 
-## 2. Команды сборки, тестирования и деплоя (Windows PowerShell)
+## 2. Build, Test, and Deploy Commands (Windows PowerShell)
 
-Целевая среда разработки: **Windows PowerShell 5.1**, `.NET 8 SDK` (`C:\Program Files\dotnet\dotnet.exe`).
+Target development environment: **Windows PowerShell 5.1**, `.NET 8 SDK` (`C:\Program Files\dotnet\dotnet.exe`).
 
 ```powershell
-# Если dotnet не в PATH текущей сессии:
+# If dotnet is not in the current session PATH:
 $env:PATH = "C:\Program Files\dotnet;" + $env:PATH
 
-# 1. Прогнать автотесты ядра (работает даже без установленной игры DD2):
+# 1. Run core automated tests (works even without DD2 installed):
 dotnet test .\tests\Dd2RadminCoop.Core.Tests\Dd2RadminCoop.Core.Tests.csproj -c Release
 
-# 2. Собрать всё решение (Core + Plugin + Tests), указав путь к Darkest Dungeon II v2.04.85095:
-dotnet build .\Dd2RadminCoop.sln -c Release -p:DD2GameDir="<ПУТЬ_К_ИГРЕ>"
+# 2. Build the entire solution (Core + Plugin + Tests), pointing to Darkest Dungeon II v2.04.85095:
+dotnet build .\Dd2RadminCoop.sln -c Release -p:DD2GameDir="<PATH_TO_GAME>"
 
-# 3. Полный цикл: сборка Release + xUnit-тесты + перенос старого Dd2Coop + копирование Bootstrapper и runtime\ в BepInEx\plugins\Dd2RadminCoop:
-powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -GameDir "<ПУТЬ_К_ИГРЕ>"
+# 3. Full cycle: Release build + xUnit tests + archive legacy Dd2Coop + copy Bootstrapper and runtime\ to BepInEx\plugins\Dd2RadminCoop:
+powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -GameDir "<PATH_TO_GAME>"
 
-# 3b. Горячая перезагрузка (при запущенных окнах DD2 и включённом Режиме разработчика в F8):
-powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -HotReload -GameDir "<ПУТЬ_К_ИГРЕ>"
+# 3b. Hot reload (while DD2 windows are running with Developer Mode enabled in F8):
+powershell -ExecutionPolicy Bypass -File .\tools\deploy.ps1 -HotReload -GameDir "<PATH_TO_GAME>"
 
-# 4. Локальный тест 2 окон рядом (960x540) на одном ПК (бэкапит boot.config и убирает single-instance=):
+# 4. Local 2-window side-by-side test (960x540) on one PC (backs up boot.config and removes single-instance=):
 powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1
-# Вернуть оригинальный boot.config (single-instance):
+# Restore original boot.config (single-instance):
 powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreSingleInstance
 ```
 
-**Важно:**
-- В `Directory.Build.props` прописан локальный путь `DD2GameDir` по умолчанию (`D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II`). При сборке на другой машине всегда передавайте `-p:DD2GameDir="..."`.
-- **Кодировка `.ps1` скриптов:** ВСЕ PowerShell-скрипты с русским текстом (`tools/*.ps1`) **обязательно сохраняйте в UTF-8 с BOM** (`UTF8Encoding($true)`), иначе Windows PowerShell 5.1 читает их как `Windows-1251` и падает с `ParserError / MissingEndCurlyBrace`.
-- Не копируйте DLL поверх запущенного `Darkest Dungeon II.exe` (вызовет `IOException` блокировки файла) и никогда не принудительно не убивайте процесс игры пользователя без явного согласия.
-- Не оставляйте старый мод `BepInEx\plugins\Dd2Coop` рядом с `Dd2RadminCoop` (конфликт Harmony-патчей, порта `26952` и клавиши `F8`).
-- После изменений в `Core` обязательно запускайте `dotnet test`. После изменений в `Plugin` обязательно проверяйте сборку `Dd2RadminCoop.sln` (`0 warnings, 0 errors`).
+**Important:**
+- `Directory.Build.props` specifies a local default `DD2GameDir` (`D:\g\Darkest Dungeon II (2023)\Darkest Dungeon II`). Always pass `-p:DD2GameDir="..."` when building on another machine.
+- **`.ps1` script encoding:** ALL PowerShell scripts containing Russian text (`tools/*.ps1`) **must be saved in UTF-8 with BOM** (`UTF8Encoding($true)`), otherwise Windows PowerShell 5.1 reads them as `Windows-1251` and fails with `ParserError / MissingEndCurlyBrace`.
+- Do not copy DLLs over a running `Darkest Dungeon II.exe` (causes a file-lock `IOException`), and never force-kill the user's game process without explicit consent.
+- Do not leave the legacy `BepInEx\plugins\Dd2Coop` mod next to `Dd2RadminCoop` (conflicts on Harmony patches, port `26952`, and hotkey `F8`).
+- After changes in `Core`, always run `dotnet test`. After changes in `Plugin`, always verify `Dd2RadminCoop.sln` builds with `0 warnings, 0 errors`.
 
 ---
 
-## 3. Архитектурные правила и критические инварианты
+## 3. Architectural Rules & Critical Invariants
 
-### Разделение `Core` и `Plugin`
-- **`Dd2RadminCoop.Core` НЕ ДОЛЖЕН ссылаться на `UnityEngine`, `BepInEx`, `0Harmony` или `IronCrown`.** Всю чистую логику (протокол, сериализацию, правила сессии, `FirstWinsArbiter`, `TabSyncCoordinator`, владение героями, сеть) держите в `Core`, чтобы её можно было покрывать `xUnit`-тестами на `.NET 8`.
-- **`third_party/LiteNetLib`** компилируется напрямую в `Dd2RadminCoop.Core` (с `SIMULATE_NETWORK;LITENETLIB_UNSAFE` и `AllowUnsafeBlocks=true`). Не модифицируйте файлы внутри `third_party/LiteNetLib` без крайней необходимости.
+### Separation of `Core` and `Plugin`
+- **`Dd2RadminCoop.Core` MUST NOT reference `UnityEngine`, `BepInEx`, `0Harmony`, or `IronCrown`.** Keep all pure logic (protocol, serialization, session rules, `FirstWinsArbiter`, hero ownership, networking) in `Core` so it can be covered by `xUnit` tests on `.NET 8`.
+- **`third_party/LiteNetLib`** is compiled directly into `Dd2RadminCoop.Core` (with `SIMULATE_NETWORK;LITENETLIB_UNSAFE` and `AllowUnsafeBlocks=true`). Do not modify files inside `third_party/LiteNetLib` unless strictly necessary.
 
-### Жизненный цикл Unity, Bootstrapper и уничтожение `BepInEx_Manager`
-- **Darkest Dungeon II уничтожает объект `BepInEx_Manager` при смене сцен.** Из-за перегрузки `UnityEngine.Object.operator ==` проверка `CorePlugin == null` начинает возвращать `true`, хотя управляемый C#-объект жив.
-- **Всегда используйте `ReferenceEquals(..., null)`** при проверках Unity-объектов (см. `BootstrapperDriver`, `CoopUiController.cs`, `PauseSuppressionPatch.cs`).
-- Покадровый тик (`DriverUpdate()`) и `OnGUI()` ведёт `BootstrapperDriver` в тонком `Dd2RadminCoop.Plugin.dll` на отдельном `GameObject("Dd2RadminCoop_Driver")` с `DontDestroyOnLoad` и `HideFlags.HideAndDontSave`, пересоздаваемом через `EnsureDriver()` на `SceneManager.sceneLoaded`.
-- **`Dd2RadminCoop.Plugin` не должен ссылаться на `Core` или `Runtime`:** обе DLL (`runtime\Dd2RadminCoop.Core.dll` и `runtime\Dd2RadminCoop.Runtime.dll`) загружаются из `byte[]` через `HotReloadLoader` с переименованием сборок через `Mono.Cecil` (`_hr{N}`). При hot-reload `HarmonyInstance.UnpatchSelf()` снимает все патчи, а состояние сессии и активная песочница Гостя переносятся через `carryover`-словарь.
+### Unity Lifecycle, Bootstrapper, and `BepInEx_Manager` Destruction
+- **Darkest Dungeon II destroys the `BepInEx_Manager` object on scene transitions.** Due to `UnityEngine.Object.operator ==` overloading, `CorePlugin == null` starts returning `true` even though the managed C# object is still alive.
+- **Always use `ReferenceEquals(..., null)`** when checking Unity objects (see `BootstrapperDriver`, `CoopUiController.cs`, `PauseSuppressionPatch.cs`).
+- Per-frame ticking (`DriverUpdate()`) and `OnGUI()` are driven by `BootstrapperDriver` in the thin `Dd2RadminCoop.Plugin.dll` on a dedicated `GameObject("Dd2RadminCoop_Driver")` with `DontDestroyOnLoad` and `HideFlags.HideAndDontSave`, recreated via `EnsureDriver()` on `SceneManager.sceneLoaded`.
+- **`Dd2RadminCoop.Plugin` must not reference `Core` or `Runtime`:** both DLLs (`runtime\Dd2RadminCoop.Core.dll` and `runtime\Dd2RadminCoop.Runtime.dll`) are loaded from `byte[]` via `HotReloadLoader` with assembly renaming via `Mono.Cecil` (`_hr{N}`). On hot reload, `HarmonyInstance.UnpatchSelf()` removes all patches, and session state plus the active Guest sandbox are carried over via the `carryover` dictionary.
 
-### Ввод, Пауза и определение UI-контекста
-- **Используйте только `CoopInput` (`UI/CoopInput.cs`)** (`Unity.InputSystem`), никогда legacy `UnityEngine.Input`.
-- **Пауза `Esc` отключена в коопе:** `PauseSuppressionPatch` перехватывает `Assets.Code.Presentation.GameSpeedMgr.SetPauseActive(bool)` и блокирует `active = true`, когда `Net.IsPartnerConnected`.
-- **Ложные срабатывания видимости UI:** `AcademicViewUiBhv` в бою всегда остаётся `activeInHierarchy == true` — проверяйте именно свойство `academic.IsActive`, а не `FindObjectOfType` + `activeInHierarchy`.
-- Текущую сцену/режим игры определяйте через `ProfileCheckpointCoordinator.GetCurrentGameMode()`.
+### Input, Pause, and UI Context Detection
+- **Use only `CoopInput` (`UI/CoopInput.cs`)** (`Unity.InputSystem`), never legacy `UnityEngine.Input`.
+- **`Esc` pause is disabled in co-op:** `PauseSuppressionPatch` intercepts `Assets.Code.Presentation.GameSpeedMgr.SetPauseActive(bool)` and blocks `active = true` when `Net.IsPartnerConnected`.
+- **False-positive UI visibility:** `AcademicViewUiBhv` always stays `activeInHierarchy == true` in combat — check the `academic.IsActive` property specifically, not `FindObjectOfType` + `activeInHierarchy`.
+- Determine the current scene/game mode via `ProfileCheckpointCoordinator.GetCurrentGameMode()`.
 
-### Безопасность песочницы сохранений Гостя и защита загрузки (НЕ НАРУШАТЬ)
-- `SaveSandboxPatch` перехватывает `SaveUtils.SAVE_PARENT_DIR` и перенаправляет `RunSaveLocation.DEFAULT` / `BACKUP` в `<Application.persistentDataPath>/Dd2RadminCoop/guest`.
-- **Запрещено** распаковывать чекпоинты Хоста, если песочница Гостя (`SaveSandboxPatch.IsSandboxActive`) не активна. При любом выходе/обрыве у Гостя обязательно вызывается `SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile()`.
-- **Ванильный баг `ValleyIntro` (`LoadingSafetyPatch`):** при загрузке сохранений из вступительной долины (где нет `doom_manager.json`) `RunValues.GetMaxValue(RunValueType.DOOM)` возвращает `float.MaxValue`, что при `RoundToInt` переполняется в `-2147483648` и роняет `DoomMeterWidgetBhv.UpdateMaxDoomObjects()` с `ArgumentOutOfRangeException` → бесконечная загрузка. Не удаляйте `LoadingSafetyPatch`!
-- **Тайминг `SaveTransferLoadedAck` и троттлинг `ReturnToMainMenu`:**
-  - Гость отправляет `SaveTransferLoadedAck` только **после** фактической загрузки в игровую сцену (`IsInPlayableCampaignMode(mode)`), а не в момент вызова `OnContinueGameType`.
-  - В `ProfileCheckpointCoordinator` вызов `ReturnToMainMenuCleanly()` обязан быть затроттлен (`>= 3 с`) и должен закрывать активный `StoryBhv.EndStory()` (класс `Assets.Code.Story.StoryBhv` — `internal`, обращайтесь через `AccessTools.TypeByName` + `Traverse`).
+### Guest Save Sandbox Safety & Loading Protection (DO NOT VIOLATE)
+- `SaveSandboxPatch` intercepts `SaveUtils.SAVE_PARENT_DIR` and redirects `RunSaveLocation.DEFAULT` / `BACKUP` to `<Application.persistentDataPath>/Dd2RadminCoop/guest`.
+- **Never** unpack Host checkpoints unless the Guest sandbox (`SaveSandboxPatch.IsSandboxActive`) is active. On any disconnect/exit, the Guest must call `SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile()`.
+- **Vanilla `ValleyIntro` bug (`LoadingSafetyPatch`):** when loading saves from the intro valley (where `doom_manager.json` is absent), `RunValues.GetMaxValue(RunValueType.DOOM)` returns `float.MaxValue`, which overflows to `-2147483648` on `RoundToInt` and crashes `DoomMeterWidgetBhv.UpdateMaxDoomObjects()` with `ArgumentOutOfRangeException` → infinite loading screen. Do not remove `LoadingSafetyPatch`!
+- **`SaveTransferLoadedAck` timing and `ReturnToMainMenu` throttling:**
+  - The Guest sends `SaveTransferLoadedAck` only **after** actually loading into a playable scene (`IsInPlayableCampaignMode(mode)`), not when `OnContinueGameType` is invoked.
+  - In `ProfileCheckpointCoordinator`, `ReturnToMainMenuCleanly()` must be throttled (`>= 3 s`) and must close any active `StoryBhv.EndStory()` (class `Assets.Code.Story.StoryBhv` is `internal`; access via `AccessTools.TypeByName` + `Traverse`).
 
-### Архитектура v2 (действует в `main`, протокол `v16`) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
-- **Вкладки и UI-окна всегда асинхронны:** `WindowTabSyncController`, `TabSyncCoordinator`, `SpendApprovalQueue`, `PingOverlayManager` и чекбокс `FullSyncMode` **удалены**. `SessionRules.Normalize()` принудительно закрепляет асинхронный режим. Синхронизируются только **значения** через `Intent → Host validates (FirstWinsArbiter) → StateSlice / RunValues`.
-- **Пинги удалены:** роль живого указателя выполняет **постоянно отображаемый курсор напарника** (`PartnerCursorOverlay`).
-- **Визуально в реальном времени синхронизируются:**
-  1. Поездка на дилижансе (поток `20 Гц`, кинематический `m_body`) и сбитый дорожный мусор.
-  2. Переходы сцен и дорожные остановки (`SceneTransitionController` / `TransitionCoordinator`); глобальные переходы (`Embark`, выбор главы, выход из Алтаря/Перекрёстка) может запускать **любой игрок** («первый успел»). Если Хост уже внутри остановки (лут/диалог), Гость после реконнекта автоматически входит в узел (`TryTriggerEnterNodeInteractNow()`).
-  3. Бой (`2+2` по `ActorGuid` + `AFK`-делегация): все анимации, статусы, токены, порядок ходов; **выбранный навык** персонажа владельца отображается у обоих (`CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`). Не-владелец не может выбирать навыки чужого героя; при включённом `AFK` превью работает для обоих игроков.
-- **Свободные траты и выборы:**
-  - Валюты и очки мастерства (`HERO_UPGRADE_POINTS` с дебаунсом `0.15 с` на Хосте) тратят **оба свободно** («первый успел»).
-  - Развилки и дорожные события: **первый клик решает**; при одновременном клике побеждает Хост.
-  - Святилище Размышлений: играет **только владелец героя** (или AFK-напарник), второй наблюдает.
-- **Самовосстановление и реконнект:**
-  - На каждое подключение Хост выдаёт новый `SessionEpoch` в `HelloHandshake` (Гость не отправляет пакеты и не триггерит `PartnerConnected` до получения `epoch != 0`).
-  - Замещение подвисшего пира при быстром реконнекте (совпадает имя/IP либо старый пир молчит `>= 2 с`) вместо «Комната уже занята».
-  - Единый `ResetForNewSession()` сбрасывает все координаторы, арбитр, очереди и `DelayLock`.
-  - При входе/реконнекте Гостя в `COMBAT` (в т.ч. `MAIN_MENU -> COMBAT`) на Хосте включается замок *«Ожидание загрузки напарника в бой...»* (таймаут `18 с`, кнопка отмены).
-  - Сверка FNV-1a хешей 5 доменов (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) в `DomainSyncService` (используйте `ReadCurrentRunSeed()`, а не `ActiveRunSeed`, для `MapAndRoadState`).
-- **Проверенные паттерны кооп-моддинга Unity (Nitrox / RimWorld MP / HKMP):**
-  1. **Тонкие Harmony-адаптеры:** патчи переводят «метод игры → сетевое намерение/событие», не смешивая логику сети с UI.
-  2. **Никаких оптимистичных локальных списаний валют/очков мастерства на Госте:** мутирует только Хост, затем рассылается авторитетное значение (`RunValues` / `StateSlice`).
-  3. **Синхронизировать *итог*, а не клик по модалке:** если подтверждающее окно «Вы уверены?» не открыто у получателя, закрывать/выполнять базовое действие напрямую (`CommonUiBhv.HideLoot()`, `EmbarkUiBhv.OnEmbark()`), а не тихо пропускать команду.
-- **Вкладка «3. Разработчик» (`F8`):** доступна и Хосту, и Гостю (для ручного `HotReload`); хостовые dev-сценарии/сейвы внутри вкладки скрыты для Гостя.
-- **Непроверенные и рискованные места:** см. [plan.md](plan.md).
+### v2 Architecture (active in `main`, protocol `v16`) — MANDATORY RULES
+- **Tabs and UI windows are always asynchronous:** `WindowTabSyncController`, `TabSyncCoordinator`, `SpendApprovalQueue`, `PingOverlayManager`, and the `FullSyncMode` checkbox have been **removed**. `SessionRules.Normalize()` enforces async mode. Only **values** are synchronized via `Intent → Host validates (FirstWinsArbiter) → StateSlice / RunValues`.
+- **Pings are removed:** the role of live pointer is fulfilled by the **always-on partner cursor** (`PartnerCursorOverlay`).
+- **Visually synchronized in real time:**
+  1. Stagecoach driving (`20 Hz` stream, kinematic `m_body`) and hit road debris.
+  2. Scene transitions and road stops (`SceneTransitionController` / `TransitionCoordinator`); global transitions (`Embark`, chapter selection, leaving Altar/Crossroads) can be triggered by **either player** ("first wins"). If the Host is already inside a stop (loot/dialog), the Guest automatically enters the node on reconnect (`TryTriggerEnterNodeInteractNow()`).
+  3. Combat (`2+2` by `ActorGuid` + `AFK` delegation): all animations, statuses, tokens, turn order; the owner's **selected skill** is displayed to both players (`CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`). A non-owner cannot select skills on the partner's hero; with `AFK` enabled, previews work for both players.
+- **Free spending and choices:**
+  - Currencies and mastery points (`HERO_UPGRADE_POINTS` with a `0.15 s` debounce on the Host) are spent **freely by both players** ("first wins").
+  - Intersections and road events: **first click wins**; on a tie, the Host wins.
+  - Shrine of Reflection: played **only by the hero's owner** (or AFK partner); the other observes.
+- **Self-healing and reconnect:**
+  - On every connection the Host issues a new `SessionEpoch` in `HelloHandshake` (the Guest does not send packets or trigger `PartnerConnected` until receiving `epoch != 0`).
+  - Stale-peer replacement on fast reconnect (same name/IP or old peer silent `>= 2 s`) instead of "Room is already full".
+  - Unified `ResetForNewSession()` resets all coordinators, arbiter, queues, and `DelayLock`.
+  - When the Guest enters/reconnects into `COMBAT` (including `MAIN_MENU -> COMBAT`), the Host enables the lock *"Waiting for partner to load into combat..."* (`18 s` timeout, cancel button).
+  - FNV-1a hash verification across 5 domains (`RngState`, `PartyState`, `EconomyAndInventory`, `MapAndRoadState`, `CombatState`) in `DomainSyncService` (use `ReadCurrentRunSeed()`, not `ActiveRunSeed`, for `MapAndRoadState`).
+- **Proven Unity co-op modding patterns (Nitrox / RimWorld MP / HKMP):**
+  1. **Thin Harmony adapters:** patches translate "game method → network intent/event" without mixing networking logic into UI.
+  2. **No optimistic local currency/mastery deductions on the Guest:** only the Host mutates, then broadcasts the authoritative value (`RunValues` / `StateSlice`).
+  3. **Sync the *outcome*, not the modal click:** if an "Are you sure?" dialog is not open on the receiver, close/execute the underlying action directly (`CommonUiBhv.HideLoot()`, `EmbarkUiBhv.OnEmbark()`) rather than silently dropping the command.
+- **Tab "3. Developer" (`F8`):** accessible to both Host and Guest (for manual `HotReload`); Host-only dev scenarios/saves inside the tab are hidden from the Guest.
+- **Unverified and risky areas:** see [plan.md](plan.md).
 
-### Критические тонкости `IronCrown.dll` (`v2.04.85095`) — проверенные грабли
-1. **`RandomContainer` (`s_Saved` и `s_Unsaved`):**
-   - `RandomContainer.SaveToJson()` — **статический** метод, который сохраняет **ТОЛЬКО `s_Saved`** (игнорируя `s_Unsaved`, используемый в боевых расчётах!).
-   - `RandomContainer.LoadFromJson(jObj, true)` (`copyInitialMapToRandom = true`) **затирает `m_randomMap` пустым `m_initialRandomMap`** (`[DontSerializeToJsonAttribute]`)!
-   - **Правильный способ** (см. `SoftJsonResyncService.CaptureRandomContainersJson` / `ApplyRandomContainersJson`): вызвать `SaveCurrentState()` на `s_Saved` и `s_Unsaved`, сериализовать **оба** через `JsonSerializationUtils.PerFieldToJson`, применить через `JsonSerializationUtils.PerFieldApplyTo`, сбросить `m_currentStateIdentifierContainer = null` и синхронизировать поля `s0..s3` структуры `UnityEngine.Random.state`.
-2. **Бой (`CombatAndShrineSyncController`):**
-   - **`SetCombatScenarioPrefix` ОБЯЗАН проверять `if (isLoad) return true;`** — при загрузке боевого чекпоинта сценарий уже лежит в сейве; его откладывание вызывает `NullReferenceException` в `GameTypeMgr.OnGameModeEnterStart` и ломает сцену Гостя.
-   - Прикрепляйте `RngBundleCompressed` в **Prefix** `EventSkillTargetSelected.Trigger` (ДО расчёта урона/крита/дебаффов), рассылайте `CombatTurnRngSync` на входе в `START_TURN` и ставьте барьер ожидания `BattleTurnOrder` у Гостя на `(cur == BattleState.BEFORE_TURN || cur == BattleState.START_TURN)`.
-3. **Дилижанс (`StageCoachVehicleControlBhv`):**
-   - В DD2 два `Rigidbody`: `m_body` (корень `StageCoachVehicleControlBhv.transform` — **лошади + якорь камеры**, **строго `isKinematic = true`**!) и `m_coachRigidbody` (доступно через ленивый геттер `vehicle.VehicleRigidbody` — **динамическая повозка сзади**, связанная Joint'ом).
-   - **НИКОГДА не выставляйте `m_body.isKinematic = false`!** У `m_body` нет коллайдера опоры под землю — при отключении кинематики гравитация мгновенно роняет лошадей и камеру сквозь пол (~640 м → `Horses are too far away from coach, resetting coach`), и дилижанс перестаёт ехать.
-   - `SetInputBlockingControlReason(string)` задаёт **только текст тултипа** (`m_noInputReasonLocKey`) и не отключает управление. Реально ввод пассажира блокируется Postfix-патчем на `StageCoachVehicleControlBhv.get_IsPlayerInputEnabled` (`__result = false`) + обнулением `m_state.SetSpeed(0f) / SetTurnSpeed(0f)` в `FixedUpdate` Prefix.
-   - **Нельзя возвращать `false` из `FixedUpdate()` у пассажира** (иначе замирают наклон лошадей и расчёт камеры вдоль дороги). Оставляйте `FixedUpdate()` работать, двигайте кинематический `m_body` (и при телепорте/дрейфе `vehicle.VehicleRigidbody`) в `Postfix`, и передавайте `GetSpeedRatio()` / `GetTurnSpeedRatio()` в `HorseBhv.SetSpeedRatio` / `SetTurnSpdRatio`.
-4. **Перекрёсток (`HeroSelectBhv`):**
-   - Помимо `SetHeroSelection` обязательно перехватывайте `SwapActorGuidsAtRosterIndexes` (перетаскивание), `AddToFirstPossibleSlot`, `ClearRosterIndex` и `ClearRosterSlotWithActorGuid`, рассылая полный 4-слотовый снимок `CrossroadsFullRosterSync`.
-5. **События в пути (`StoryCalculation` / `StoryStateMachine`):**
-   - `StoryCalculation.GenerateStoryChoices` имеет 2 перегрузки — патчите явно `Type.EmptyTypes` (`GenerateStoryChoices()`).
-   - Синхронизируйте словарь `m_StoryChoices` (`LibraryStoryChoice.LibraryStoryChoiceInstance.TryGetLibraryElement(id, out def)`) через `StoryChoicesSync` до выхода Гостя из `StoryState.START`, чтобы на обоих экранах были одинаковые герои/выборы (`Hoverable == true`).
-6. **HarmonyX-патчи и рекурсия:**
-   - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
+### Critical `IronCrown.dll` (`v2.04.85095`) Gotchas — Verified Pitfalls
+1. **`RandomContainer` (`s_Saved` and `s_Unsaved`):**
+   - `RandomContainer.SaveToJson()` is a **static** method that saves **ONLY `s_Saved`** (ignoring `s_Unsaved`, which is used in combat calculations!).
+   - `RandomContainer.LoadFromJson(jObj, true)` (`copyInitialMapToRandom = true`) **overwrites `m_randomMap` with an empty `m_initialRandomMap`** (`[DontSerializeToJsonAttribute]`)!
+   - **Correct approach** (see `SoftJsonResyncService.CaptureRandomContainersJson` / `ApplyRandomContainersJson`): call `SaveCurrentState()` on both `s_Saved` and `s_Unsaved`, serialize **both** via `JsonSerializationUtils.PerFieldToJson`, apply via `JsonSerializationUtils.PerFieldApplyTo`, reset `m_currentStateIdentifierContainer = null`, and sync fields `s0..s3` of `UnityEngine.Random.state`.
+2. **Combat (`CombatAndShrineSyncController`):**
+   - **`SetCombatScenarioPrefix` MUST check `if (isLoad) return true;`** — when loading a combat checkpoint, the scenario is already in the save; deferring it causes a `NullReferenceException` in `GameTypeMgr.OnGameModeEnterStart` and breaks the Guest's scene.
+   - Attach `RngBundleCompressed` in the **Prefix** of `EventSkillTargetSelected.Trigger` (BEFORE damage/crit/debuff calculation), broadcast `CombatTurnRngSync` on entry to `START_TURN`, and place the Guest's `BattleTurnOrder` wait barrier on `(cur == BattleState.BEFORE_TURN || cur == BattleState.START_TURN)`.
+3. **Stagecoach (`StageCoachVehicleControlBhv`):**
+   - DD2 has two `Rigidbody` components: `m_body` (root `StageCoachVehicleControlBhv.transform` — **horses + camera anchor**, **strictly `isKinematic = true`**!) and `m_coachRigidbody` (accessed via lazy getter `vehicle.VehicleRigidbody` — **dynamic wagon behind**, connected by a Joint).
+   - **NEVER set `m_body.isKinematic = false`!** `m_body` has no ground support collider — disabling kinematics causes gravity to immediately drop the horses and camera through the floor (~640 m → `Horses are too far away from coach, resetting coach`), halting the stagecoach.
+   - `SetInputBlockingControlReason(string)` sets **only the tooltip text** (`m_noInputReasonLocKey`) and does not disable controls. Passenger input is actually blocked via a Postfix patch on `StageCoachVehicleControlBhv.get_IsPlayerInputEnabled` (`__result = false`) + zeroing `m_state.SetSpeed(0f) / SetTurnSpeed(0f)` in `FixedUpdate` Prefix.
+   - **Do not return `false` from `FixedUpdate()` on the passenger** (otherwise horse tilt and road-following camera calculations freeze). Let `FixedUpdate()` run, move the kinematic `m_body` (and on teleport/drift `vehicle.VehicleRigidbody`) in `Postfix`, and forward `GetSpeedRatio()` / `GetTurnSpeedRatio()` to `HorseBhv.SetSpeedRatio` / `SetTurnSpdRatio`.
+4. **Crossroads (`HeroSelectBhv`):**
+   - Besides `SetHeroSelection`, always intercept `SwapActorGuidsAtRosterIndexes` (drag-and-drop), `AddToFirstPossibleSlot`, `ClearRosterIndex`, and `ClearRosterSlotWithActorGuid`, broadcasting a full 4-slot `CrossroadsFullRosterSync` snapshot.
+5. **Road Events (`StoryCalculation` / `StoryStateMachine`):**
+   - `StoryCalculation.GenerateStoryChoices` has 2 overloads — patch explicitly with `Type.EmptyTypes` (`GenerateStoryChoices()`).
+   - Sync the `m_StoryChoices` dictionary (`LibraryStoryChoice.LibraryStoryChoiceInstance.TryGetLibraryElement(id, out def)`) via `StoryChoicesSync` before the Guest leaves `StoryState.START`, so both screens show identical heroes/choices (`Hoverable == true`).
+6. **HarmonyX Patches & Recursion:**
+   - Always use guard flags (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` in `try / finally`) and `AccessTools.FieldRefAccess<T, F>` for hot fields. Never guess names in `IronCrown.dll` — verify them with `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 16`)
-- Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
-  - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `SceneTransition*`, `DomainDigestReport` / `DomainResyncRequest`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `SyncDelayLockState`, `DevCleanReloadNotice`, `DevTriggerEvent`.
-  - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
-  - `2` (`ChannelBulkAndPings`) — чанки архивов чекпоинтов профиля и `CombatSkillPreview` (визуал выбранного навыка в бою).
-  - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).
-- Все пакеты (кроме `HelloHandshake`) автоматически несут `SessionEpoch` в `CoopNetworkTransport.SendInternal`.
-- При изменении формата пакетов соблюдайте строгую симметрию `Write`/`Read`, поднимайте `ProtocolConstants.ProtocolVersion`, обрабатывайте новый `PacketType` в `Dd2RadminCoopRuntime.OnPacketReceived` и добавляйте тест в `CoreCoopMechanicsTests.cs`.
+### Network Protocol (`PacketProtocol.cs`, `ProtocolVersion = 16`)
+- LiteNetLib channels (`ProtocolConstants.TotalChannels = 4`):
+  - `0` (`ChannelReliableOrdered`) — gameplay commands, `SessionRules`, `SceneTransition*`, `DomainDigestReport` / `DomainResyncRequest`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, soft JSON resync, `ForceSyncRequest`, `SyncDelayLockState`, `DevCleanReloadNotice`, `DevTriggerEvent`.
+  - `1` (`ChannelCoachSequenced`) — stagecoach coordinates (`CoachTransformStream`, `20 Hz`).
+  - `2` (`ChannelBulkAndPings`) — profile checkpoint archive chunks and `CombatSkillPreview` (visual of the selected combat skill).
+  - `3` (`ChannelCursorSequenced`) — partner pointer telemetry (`CursorTelemetry`, `~18 Hz`, separate `Sequenced` channel so it does not drop stagecoach packets).
+- All packets (except `HelloHandshake`) automatically carry `SessionEpoch` in `CoopNetworkTransport.SendInternal`.
+- When changing packet formats, maintain strict `Write`/`Read` symmetry, bump `ProtocolConstants.ProtocolVersion`, handle the new `PacketType` in `Dd2RadminCoopRuntime.OnPacketReceived`, and add a test in `CoreCoopMechanicsTests.cs`.
 
 ---
 
-## 4. Соглашения по коду, версиям и локализации
+## 4. Code, Versioning, and Localization Conventions
 
-- **Свойства C#:** `LangVersion: latest`, `Nullable: disable`, `ImplicitUsings: disable`, `Deterministic: true`.
-- **Язык:**
-  - Имена типов, методов, переменных, пространств имён и технические комментарии в коде — на **английском**.
-  - Пользовательский интерфейс (`CoopUiController`, `PartnerCursorOverlay`), тосты, описания настроек `PluginSettings`, ключевые логи, `README.md` и `patches.md` — на **русском**.
-- **Синхронизация версий:** при релизе новой версии обновляйте номер версии синхронно в:
+- **C# properties:** `LangVersion: latest`, `Nullable: disable`, `ImplicitUsings: disable`, `Deterministic: true`.
+- **Language:**
+  - Type, method, variable, and namespace names plus technical code comments — in **English**.
+  - User interface (`CoopUiController`, `PartnerCursorOverlay`), toasts, `PluginSettings` descriptions, key logs — in **Russian**.
+  - Documentation files: English versions without suffix (`README.md`, `AGENTS.md`, `patches.md`, `plan.md`); Russian versions with `_ru` suffix (`README_ru.md`, `AGENTS_ru.md`, `patches_ru.md`, `plan_ru.md`).
+- **Version synchronization:** when releasing a new version, update the version number synchronously in:
   1. `src/Dd2RadminCoop.Core/Dd2RadminCoop.Core.csproj` (`<Version>`)
   2. `src/Dd2RadminCoop.Plugin/Dd2RadminCoop.Plugin.csproj` (`<Version>`)
   3. `src/Dd2RadminCoop.Runtime/Dd2RadminCoop.Runtime.csproj` (`<Version>`)
-  4. `src/Dd2RadminCoop.Plugin/Dd2RadminCoopPlugin.cs` и `src/Dd2RadminCoop.Runtime/Dd2RadminCoopRuntime.cs` (`PluginVersion`)
-  5. `README.md` и `patches.md`
-- **Конфиг и порты по умолчанию:** `BepInEx\config\com.dd2radmincoop.mod.cfg`, UDP `26952` (игра) и UDP `26953` (автопоиск Radmin `26.x.x.x`). Не меняйте `PluginGuid` (`com.dd2radmincoop.mod`) и порты по умолчанию без веской причины.
+  4. `src/Dd2RadminCoop.Plugin/Dd2RadminCoopPlugin.cs` and `src/Dd2RadminCoop.Runtime/Dd2RadminCoopRuntime.cs` (`PluginVersion`)
+  5. `README.md`, `README_ru.md`, `patches.md`, and `patches_ru.md`
+- **Default config and ports:** `BepInEx\config\com.dd2radmincoop.mod.cfg`, UDP `26952` (game) and UDP `26953` (Radmin `26.x.x.x` auto-discovery). Do not change `PluginGuid` (`com.dd2radmincoop.mod`) or default ports without a strong reason.
