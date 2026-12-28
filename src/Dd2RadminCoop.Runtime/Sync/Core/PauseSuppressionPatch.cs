@@ -4,6 +4,7 @@ using Assets.Code.Presentation;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
 {
@@ -22,16 +23,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (setPause != null)
                 {
                     harmony.Patch(setPause, prefix: new HarmonyMethod(typeof(PauseSuppressionPatch), nameof(SetPauseActivePrefix)));
-                    log.LogInfo("[PausePatch] Отключение паузы по Esc в кооперативе установлено (GameSpeedMgr.SetPauseActive).");
+                    log.LogInfo(ModLoc.T(
+                        "[PausePatch] Esc pause suppression enabled for co-op (GameSpeedMgr.SetPauseActive).",
+                        "[PausePatch] Отключение паузы по Esc в кооперативе установлено (GameSpeedMgr.SetPauseActive)."));
                 }
                 else
                 {
-                    log.LogWarning("[PausePatch] Метод GameSpeedMgr.SetPauseActive(bool) не найден.");
+                    log.LogWarning(ModLoc.T(
+                        "[PausePatch] Method GameSpeedMgr.SetPauseActive(bool) not found.",
+                        "[PausePatch] Метод GameSpeedMgr.SetPauseActive(bool) не найден."));
                 }
             }
             catch (Exception ex)
             {
-                log.LogWarning($"[PausePatch] Не удалось установить патч паузы: {ex.Message}");
+                log.LogWarning(ModLoc.T(
+                    $"[PausePatch] Failed to install pause patch: {ex.Message}",
+                    $"[PausePatch] Не удалось установить патч паузы: {ex.Message}"));
             }
         }
 

@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Protocol;
 
 namespace Dd2RadminCoop.Core.Network
@@ -167,9 +168,9 @@ namespace Dd2RadminCoop.Core.Network
         public void BroadcastHostBeacon(string hostName, int gamePort, string gameVersion, string stageLabel)
         {
             if (_udp == null) return;
-            string safeName = SanitizePipe(hostName, "Хост");
+            string safeName = SanitizePipe(hostName, ModLoc.T("Host", "Хост"));
             string safeVer = SanitizePipe(gameVersion, "2.04.85095");
-            string safeStage = SanitizePipe(stageLabel, "В меню");
+            string safeStage = SanitizePipe(stageLabel, ModLoc.T("In Menu", "В меню"));
             byte[] payload = Encoding.UTF8.GetBytes($"{BeaconPrefix}{safeName}|{gamePort}|{safeVer}|{safeStage}");
 
             foreach (IPEndPoint ep in GetCachedBroadcastTargets())
@@ -219,9 +220,9 @@ namespace Dd2RadminCoop.Core.Network
                     {
                         if (isHosting && CanSendProbeReply(remote.Address))
                         {
-                            string safeName = SanitizePipe(hostName, "Хост");
+                            string safeName = SanitizePipe(hostName, ModLoc.T("Host", "Хост"));
                             string safeVer = SanitizePipe(gameVersion, "2.04.85095");
-                            string safeStage = SanitizePipe(stageLabel, "В меню");
+                            string safeStage = SanitizePipe(stageLabel, ModLoc.T("In Menu", "В меню"));
                             byte[] reply = Encoding.UTF8.GetBytes($"{BeaconPrefix}{safeName}|{hostGamePort}|{safeVer}|{safeStage}");
                             _udp.Send(reply, reply.Length, remote);
                         }
@@ -276,7 +277,7 @@ namespace Dd2RadminCoop.Core.Network
 
             room = new DiscoveredLanRoom
             {
-                HostName = SanitizePipe(parts[0], "Хост"),
+                HostName = SanitizePipe(parts[0], ModLoc.T("Host", "Хост")),
                 HostAddress = senderIp.ToString(),
                 GamePort = port,
                 GameVersion = SanitizePipe(parts[2], string.Empty),

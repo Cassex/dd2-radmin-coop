@@ -8,6 +8,7 @@ using Assets.Code.Utils;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
 {
@@ -48,11 +49,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         prefix: new HarmonyMethod(typeof(LoadingSafetyPatch), nameof(UpdateDoomEnsureNotchesPrefix)));
                 }
 
-                log.LogInfo("[LoadingSafety] Установлена защита от переполнения DoomMeterWidgetBhv при загрузке сейвов ValleyIntro (с сохранением Init/AddEventListeners).");
+                log.LogInfo(ModLoc.T(
+                    "[LoadingSafety] Installed DoomMeterWidgetBhv overflow guard for ValleyIntro saves (preserving Init/AddEventListeners).",
+                    "[LoadingSafety] Установлена защита от переполнения DoomMeterWidgetBhv при загрузке сейвов ValleyIntro (с сохранением Init/AddEventListeners)."));
             }
             catch (Exception ex)
             {
-                log.LogWarning($"[LoadingSafety] Не удалось установить патч DoomMeterWidgetBhv: {ex.Message}");
+                log.LogWarning(ModLoc.T(
+                    $"[LoadingSafety] Failed to install DoomMeterWidgetBhv patch: {ex.Message}",
+                    $"[LoadingSafety] Не удалось установить патч DoomMeterWidgetBhv: {ex.Message}"));
             }
         }
 

@@ -11,6 +11,7 @@ using LiteNetLib.Utils;
 using UnityEngine;
 using UnityEngine.EventSystems;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Voting;
@@ -135,6 +136,7 @@ namespace Dd2RadminCoop.Plugin
                 }
 
                 Settings = new PluginSettings(Config);
+                ModLoc.Current = ModLoc.ParseOrDefault(Settings.Language.Value, ModLanguage.En);
                 CoopDiagLog.Initialize(HotReloadGeneration, "OFFLINE", Settings.DeveloperMode.Value);
                 Rules = Settings.CreateInitialRules();
                 Ownership = new HeroOwnershipRegistry();
@@ -196,7 +198,9 @@ namespace Dd2RadminCoop.Plugin
                     RestoreFromCarryover(carryover);
                 }
 
-                Logger.LogInfo($"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion} (поколение #{HotReloadGeneration}). Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op.");
+                Logger.LogInfo(ModLoc.T(
+                    $"[Dd2RadminCoop] Loaded {PluginName} v{PluginVersion} (generation #{HotReloadGeneration}). Press {Settings.MenuHotkey.Value} in-game to open the Radmin Co-op menu.",
+                    $"[Dd2RadminCoop] Загружен {PluginName} v{PluginVersion} (поколение #{HotReloadGeneration}). Нажмите {Settings.MenuHotkey.Value} в игре для открытия меню Radmin Co-op."));
             }
             catch
             {
@@ -216,10 +220,12 @@ namespace Dd2RadminCoop.Plugin
         {
             if (_requestHotReload == null)
             {
-                Ui.PushToast("Hot Reload недоступен (рантайм запущен без Bootstrapper).");
+                Ui.PushToast(ModLoc.T(
+                    "Hot Reload unavailable (runtime started without Bootstrapper).",
+                    "Hot Reload недоступен (рантайм запущен без Bootstrapper)."));
                 return;
             }
-            Ui.PushToast("Запускаю Hot Reload кода...");
+            Ui.PushToast(ModLoc.T("Starting code Hot Reload...", "Запускаю Hot Reload кода..."));
             _requestHotReload(reason);
         }
 
@@ -300,7 +306,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger.LogWarning($"[HotReload] Предупреждение при сохранении carryover-состояния: {ex.Message}");
+                Logger.LogWarning(ModLoc.T(
+                    $"[HotReload] Warning exporting carryover state: {ex.Message}",
+                    $"[HotReload] Предупреждение при сохранении carryover-состояния: {ex.Message}"));
             }
 
             try
@@ -324,7 +332,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger.LogError($"[HotReload] Ошибка при остановке старого поколения: {ex}");
+                Logger.LogError(ModLoc.T(
+                    $"[HotReload] Error shutting down previous generation: {ex}",
+                    $"[HotReload] Ошибка при остановке старого поколения: {ex}"));
             }
 
             return bag;
@@ -394,7 +404,9 @@ namespace Dd2RadminCoop.Plugin
                         _hotReloadSkipCheckpointUntil = Time.unscaledTime + 25f;
                         _hotReloadExpectedMode = savedMode;
                     }
-                    Ui.PushToast($"Hot Reload #{HotReloadGeneration} выполнен — комната Хоста переоткрыта (порт {port}).");
+                    Ui.PushToast(ModLoc.T(
+                        $"Hot Reload #{HotReloadGeneration} complete — Host room reopened (port {port}).",
+                        $"Hot Reload #{HotReloadGeneration} выполнен — комната Хоста переоткрыта (порт {port})."));
                 }
                 else if (role == "Guest" && !string.IsNullOrWhiteSpace(hostIp))
                 {
@@ -402,16 +414,22 @@ namespace Dd2RadminCoop.Plugin
                     _hotReloadGuestReconnectPort = port;
                     _hotReloadGuestReconnectAt = Time.unscaledTime + 0.25f;
                     _hotReloadGuestReconnectAttempts = 0;
-                    Ui.PushToast($"Hot Reload #{HotReloadGeneration} выполнен — авто-переподключение к {hostIp}:{port}...");
+                    Ui.PushToast(ModLoc.T(
+                        $"Hot Reload #{HotReloadGeneration} complete — auto-reconnecting to {hostIp}:{port}...",
+                        $"Hot Reload #{HotReloadGeneration} выполнен — авто-переподключение к {hostIp}:{port}..."));
                 }
                 else
                 {
-                    Ui.PushToast($"Hot Reload #{HotReloadGeneration} выполнен!");
+                    Ui.PushToast(ModLoc.T(
+                        $"Hot Reload #{HotReloadGeneration} complete!",
+                        $"Hot Reload #{HotReloadGeneration} выполнен!"));
                 }
             }
             catch (Exception ex)
             {
-                Logger.LogError($"[HotReload] Ошибка восстановления состояния после hot-reload: {ex}");
+                Logger.LogError(ModLoc.T(
+                    $"[HotReload] Error restoring state after hot-reload: {ex}",
+                    $"[HotReload] Ошибка восстановления состояния после hot-reload: {ex}"));
             }
         }
 
@@ -426,12 +444,16 @@ namespace Dd2RadminCoop.Plugin
                 DeterministicRngPatch.IsCoopDeterministicActive = true;
                 if (!silentToast)
                 {
-                    Ui.PushToast($"Комната Хоста открыта (порт {port}). Друг уже видит вас в Radmin VPN!");
+                    Ui.PushToast(ModLoc.T(
+                        $"Host room opened (port {port}). Your partner can now see you in Radmin VPN!",
+                        $"Комната Хоста открыта (порт {port}). Друг уже видит вас в Radmin VPN!"));
                 }
             }
             else
             {
-                Ui.PushToast($"Ошибка открытия порта {port} (проверьте, не запущена ли вторая копия Хоста)");
+                Ui.PushToast(ModLoc.T(
+                    $"Error opening port {port} (check if another Host instance is already running)",
+                    $"Ошибка открытия порта {port} (проверьте, не запущена ли вторая копия Хоста)"));
             }
         }
 
@@ -449,7 +471,9 @@ namespace Dd2RadminCoop.Plugin
                 DeterministicRngPatch.IsCoopDeterministicActive = true;
                 if (!silentToast)
                 {
-                    Ui.PushToast($"Подключение к {hostIp}:{port} (песочница сохранений включена)...");
+                    Ui.PushToast(ModLoc.T(
+                        $"Connecting to {hostIp}:{port} (save sandbox active)...",
+                        $"Подключение к {hostIp}:{port} (песочница сохранений включена)..."));
                 }
             }
             else if (ProfileCheckpointCoordinator.GetCurrentGameMode() == GameModeType.MAIN_MENU)
@@ -460,7 +484,7 @@ namespace Dd2RadminCoop.Plugin
 
         public void LeaveSession()
         {
-            LeaveSessionInternal("Игрок покинул сессию", silentToast: false);
+            LeaveSessionInternal(ModLoc.T("Player left the session", "Игрок покинул сессию"), silentToast: false);
         }
 
         public void LeaveSessionSilent(string reason)
@@ -504,7 +528,9 @@ namespace Dd2RadminCoop.Plugin
             }
             if (!silentToast)
             {
-                Ui.PushToast("Вы отключились от кооперативной сессии");
+                Ui.PushToast(ModLoc.T(
+                    "You disconnected from the co-op session",
+                    "Вы отключились от кооперативной сессии"));
             }
         }
 
@@ -566,7 +592,9 @@ namespace Dd2RadminCoop.Plugin
             }
             _lastGuestForcedMenuReturnAt = Time.unscaledTime;
 
-            Logger.LogInfo($"[Disconnect] Гость возвращается в главное меню (режим={mode}, причина={reason}).");
+            Logger.LogInfo(ModLoc.T(
+                $"[Disconnect] Guest returning to main menu (mode={mode}, reason={reason}).",
+                $"[Disconnect] Гость возвращается в главное меню (режим={mode}, причина={reason})."));
             CoopDiagLog.Write("GUEST_EXIT_MENU", $"mode={mode} reason={reason}");
             CleanSaveReloadController.ExitToMainMenuWithoutSavingStatic(Logger);
         }
@@ -678,8 +706,8 @@ namespace Dd2RadminCoop.Plugin
 
             string summary = FormatGuestHeroesSummary(mode);
             Ui.PushToast(string.IsNullOrEmpty(summary)
-                ? "Распределение героев обновлено"
-                : $"Герои Гостя: {summary}");
+                ? ModLoc.T("Hero assignment updated", "Распределение героев обновлено")
+                : ModLoc.T($"Guest heroes: {summary}", $"Герои Гостя: {summary}"));
             return true;
         }
 
@@ -706,8 +734,8 @@ namespace Dd2RadminCoop.Plugin
 
             string summary = FormatGuestHeroesSummary(mode);
             Ui.PushToast(string.IsNullOrEmpty(summary)
-                ? "Пары героев поменяны местами"
-                : $"Пары поменяны! Герои Гостя: {summary}");
+                ? ModLoc.T("Hero pairs swapped", "Пары героев поменяны местами")
+                : ModLoc.T($"Pairs swapped! Guest heroes: {summary}", $"Пары поменяны! Герои Гостя: {summary}"));
             return true;
         }
 
@@ -716,14 +744,20 @@ namespace Dd2RadminCoop.Plugin
             if (!Net.IsGuest || !Net.IsPartnerConnected || hero == null) return;
             if (Time.unscaledTime - _lastHeroRequestToastAt < 2.5f)
             {
-                Ui.PushToast("Запрос уже отправлен — подождите пару секунд");
+                Ui.PushToast(ModLoc.T(
+                    "Request already sent — please wait a few seconds",
+                    "Запрос уже отправлен — подождите пару секунд"));
                 return;
             }
 
             _lastHeroRequestToastAt = Time.unscaledTime;
             string heroName = hero.DisplayLabel;
-            Net.SendReliable(PacketType.ToastNotice, w => w.Put($"{Net.LocalPlayerName} просит передать героя: {heroName} (F8)"));
-            Ui.PushToast($"Запрос на героя «{heroName}» отправлен Хосту");
+            Net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                $"{Net.LocalPlayerName} is requesting hero: {heroName} (F8)",
+                $"{Net.LocalPlayerName} просит передать героя: {heroName} (F8)")));
+            Ui.PushToast(ModLoc.T(
+                $"Hero request for '{heroName}' sent to Host",
+                $"Запрос на героя «{heroName}» отправлен Хосту"));
         }
 
         public string FormatGuestHeroesSummary(GameModeType mode)
@@ -781,8 +815,8 @@ namespace Dd2RadminCoop.Plugin
 
                 Net.SendReliable(PacketType.ForceSyncRequest, w => w.Put(fullCheckpoint));
                 Ui.PushToast(fullCheckpoint
-                    ? "Запрос перезагрузки сейва от Хоста отправлен..."
-                    : "Запрос синхронизации отправлен Хосту...");
+                    ? ModLoc.T("Requested full save reload from Host...", "Запрос перезагрузки сейва от Хоста отправлен...")
+                    : ModLoc.T("Requested state sync from Host...", "Запрос синхронизации отправлен Хосту..."));
                 return;
             }
 
@@ -803,12 +837,16 @@ namespace Dd2RadminCoop.Plugin
                     _hostWaitingGuestLoadUntil = Time.unscaledTime + 18.0f;
                 }
                 Checkpoints.RequestHostCheckpointTransfer("force-sync-hud", force: true);
-                Ui.PushToast("Перезагрузка Гостя: отправляю свежий сейв Хоста...");
+                Ui.PushToast(ModLoc.T(
+                    "Reloading Guest: sending fresh Host save...",
+                    "Перезагрузка Гостя: отправляю свежий сейв Хоста..."));
                 return;
             }
 
             BroadcastHostSceneCatchupToGuest("force-sync-hud");
-            Ui.PushToast("Синхронизация состояния отправлена напарнику!");
+            Ui.PushToast(ModLoc.T(
+                "State sync sent to partner!",
+                "Синхронизация состояния отправлена напарнику!"));
         }
 
         private void BroadcastHostSceneCatchupToGuest(string contextTag)
@@ -860,16 +898,16 @@ namespace Dd2RadminCoop.Plugin
                 Rules.HostAfkDelegated = !Rules.HostAfkDelegated;
                 BroadcastSessionRules();
                 Ui.PushToast(Rules.HostAfkDelegated
-                    ? "AFK включён: Гость может временно ходить за ваших героев"
-                    : "AFK выключен: вы сами управляете своими героями");
+                    ? ModLoc.T("AFK enabled: Guest can temporarily play your heroes", "AFK включён: Гость может временно ходить за ваших героев")
+                    : ModLoc.T("AFK disabled: you control your heroes again", "AFK выключен: вы сами управляете своими героями"));
             }
             else if (Net.IsGuest)
             {
                 Rules.GuestAfkDelegated = !Rules.GuestAfkDelegated;
                 Net.SendReliable(PacketType.SessionRulesSync, Rules.Write);
                 Ui.PushToast(Rules.GuestAfkDelegated
-                    ? "AFK включён: Хост может временно ходить за ваших героев"
-                    : "AFK выключен: вы сами управляете своими героями");
+                    ? ModLoc.T("AFK enabled: Host can temporarily play your heroes", "AFK включён: Хост может временно ходить за ваших героев")
+                    : ModLoc.T("AFK disabled: you control your heroes again", "AFK выключен: вы сами управляете своими героями"));
             }
         }
 
@@ -932,7 +970,7 @@ namespace Dd2RadminCoop.Plugin
 
             if (!Net.IsPartnerConnected)
             {
-                string stageLabel = FormatRussianStage(mode);
+                string stageLabel = FormatStageLabel(mode);
                 bool waitingAsHost = Net.IsHost;
                 Discovery.Poll(waitingAsHost, Settings.PlayerName.Value, Settings.GamePort.Value, Application.version, stageLabel);
 
@@ -973,7 +1011,9 @@ namespace Dd2RadminCoop.Plugin
                     {
                         _lastAutoCatchupAt = Time.unscaledTime;
                         _modeMismatchSince = -1f;
-                        Logger.LogWarning($"[Watchdog] Гость застрял в режиме '{_partnerModeName}', а Хост уже в '{hostModeStr}' -> авто-пересылка чекпоинта.");
+                        Logger.LogWarning(ModLoc.T(
+                            $"[Watchdog] Guest stuck in '{_partnerModeName}' while Host is in '{hostModeStr}' -> auto-sending checkpoint.",
+                            $"[Watchdog] Гость застрял в режиме '{_partnerModeName}', а Хост уже в '{hostModeStr}' -> авто-пересылка чекпоинта."));
                         Checkpoints.RequestHostCheckpointTransfer($"catchup-{hostModeStr}");
                     }
                 }
@@ -993,7 +1033,9 @@ namespace Dd2RadminCoop.Plugin
                     {
                         _lastAutoCatchupAt = Time.unscaledTime;
                         _guestInMenuSince = -1f;
-                        Logger.LogWarning($"[Watchdog] Гость застрял в MAIN_MENU пока Хост в '{hostModeStr}' -> авто-пересылка чекпоинта.");
+                        Logger.LogWarning(ModLoc.T(
+                            $"[Watchdog] Guest stranded in MAIN_MENU while Host is in '{hostModeStr}' -> auto-sending checkpoint.",
+                            $"[Watchdog] Гость застрял в MAIN_MENU пока Хост в '{hostModeStr}' -> авто-пересылка чекпоинта."));
                         Checkpoints.RequestHostCheckpointTransfer($"catchup-menu-{hostModeStr}");
                     }
                 }
@@ -1045,11 +1087,15 @@ namespace Dd2RadminCoop.Plugin
             {
                 _hotReloadGuestReconnectIp = string.Empty;
                 _hotReloadGuestReconnectAt = -1f;
-                Ui.PushToast("Авто-переподключение после Hot Reload не удалось — подключитесь в F8.");
+                Ui.PushToast(ModLoc.T(
+                    "Auto-reconnect after Hot Reload failed — please reconnect in F8.",
+                    "Авто-переподключение после Hot Reload не удалось — подключитесь в F8."));
                 return;
             }
 
-            Logger.LogInfo($"[HotReload] Гость авто-переподключается к {_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort} (попытка #{_hotReloadGuestReconnectAttempts})...");
+            Logger.LogInfo(ModLoc.T(
+                $"[HotReload] Guest auto-reconnecting to {_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort} (attempt #{_hotReloadGuestReconnectAttempts})...",
+                $"[HotReload] Гость авто-переподключается к {_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort} (попытка #{_hotReloadGuestReconnectAttempts})..."));
             CoopDiagLog.Write("HOTRELOAD_RECONNECT", $"attempt={_hotReloadGuestReconnectAttempts} target={_hotReloadGuestReconnectIp}:{_hotReloadGuestReconnectPort}");
             JoinHostSession(_hotReloadGuestReconnectIp, _hotReloadGuestReconnectPort, silentToast: true);
             _hotReloadGuestReconnectAt = Time.unscaledTime + 0.6f;
@@ -1057,7 +1103,7 @@ namespace Dd2RadminCoop.Plugin
 
         private void OnGameModeChanged(GameModeType prev, GameModeType next)
         {
-            Logger.LogInfo($"[Mode] Переход режима: {prev} -> {next}");
+            Logger.LogInfo(ModLoc.T($"[Mode] Mode transition: {prev} -> {next}", $"[Mode] Переход режима: {prev} -> {next}"));
             CoopDiagLog.Write("MODE", $"{prev} -> {next} (runInBg={Application.runInBackground}, timeScale={Time.timeScale:F2})");
             Arbiter.Reset();
             Votes.Cancel();
@@ -1096,7 +1142,7 @@ namespace Dd2RadminCoop.Plugin
             CoopDiagLog.Write("NET", $"PartnerConnected name='{Net.PartnerName}' gameVer='{Net.PartnerGameVersion}' ping={Net.PartnerPingMs}ms epoch={Net.SessionEpoch}");
             _hotReloadGuestReconnectIp = string.Empty;
             _hotReloadGuestReconnectAt = -1f;
-            Ui.PushToast($"Подключён игрок: {Net.PartnerName}!");
+            Ui.PushToast(ModLoc.T($"Player connected: {Net.PartnerName}!", $"Подключён игрок: {Net.PartnerName}!"));
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             Net.SendReliable(PacketType.ModeAndSceneStatus, w => w.Put(mode != null ? mode.ToString() : string.Empty));
@@ -1108,14 +1154,18 @@ namespace Dd2RadminCoop.Plugin
 
                 if (IsHostDevTransitionActive)
                 {
-                    Logger.LogInfo("[DevScenario] Гость переподключился во время dev-перехода Хоста — чекпоинт будет отправлен по завершении.");
+                    Logger.LogInfo(ModLoc.T(
+                        "[DevScenario] Guest reconnected during Host dev transition — checkpoint will be sent once finished.",
+                        "[DevScenario] Гость переподключился во время dev-перехода Хоста — чекпоинт будет отправлен по завершении."));
                     return;
                 }
 
                 if (_hotReloadSkipCheckpointUntil > 0f && Time.unscaledTime < _hotReloadSkipCheckpointUntil
                     && mode != null && mode.ToString() == _hotReloadExpectedMode)
                 {
-                    Logger.LogInfo($"[HotReload] Гость переподключился после hot-reload в той же сцене ({mode}) — пропускаю полную перезаливку сейва, делаю мягкий синк.");
+                    Logger.LogInfo(ModLoc.T(
+                        $"[HotReload] Guest reconnected after hot-reload in same scene ({mode}) — skipping full save transfer, doing soft sync.",
+                        $"[HotReload] Гость переподключился после hot-reload в той же сцене ({mode}) — пропускаю полную перезаливку сейва, делаю мягкий синк."));
                     BroadcastHostSceneCatchupToGuest("post-hot-reload");
                     return;
                 }
@@ -1149,7 +1199,7 @@ namespace Dd2RadminCoop.Plugin
                 _lastSentDelayLockReason = string.Empty;
             }
 
-            Ui.PushToast("Ожидание синхронизации отменено.");
+            Ui.PushToast(ModLoc.T("Sync wait cancelled.", "Ожидание синхронизации отменено."));
         }
 
         public void ClearDelaySyncLockLocalAndNotify()
@@ -1237,7 +1287,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger?.LogWarning($"[DelayLock] Ошибка переключения блокировки ввода/времени ({locked}): {ex.Message}");
+                Logger?.LogWarning(ModLoc.T(
+                    $"[DelayLock] Failed to toggle input/time lock ({locked}): {ex.Message}",
+                    $"[DelayLock] Ошибка переключения блокировки ввода/времени ({locked}): {ex.Message}"));
             }
         }
 
@@ -1273,8 +1325,10 @@ namespace Dd2RadminCoop.Plugin
 
             if (silenceSec >= 3.5)
             {
-                localReason = $"Нет ответа от напарника ({silenceSec:0.0} с)";
-                wireReason = "Нет ответа от напарника";
+                localReason = ModLoc.T(
+                    $"No response from partner ({silenceSec:0.0} s)",
+                    $"Нет ответа от напарника ({silenceSec:0.0} с)");
+                wireReason = ModLoc.T("No response from partner", "Нет ответа от напарника");
                 mirrorToPartner = true;
             }
             else if (pingMs >= 600)
@@ -1282,8 +1336,10 @@ namespace Dd2RadminCoop.Plugin
                 if (_highLatencySince < 0f) _highLatencySince = now;
                 if (now - _highLatencySince >= 2.0f)
                 {
-                    localReason = $"Высокая задержка сети ({pingMs} мс)";
-                    wireReason = "Высокая задержка сети";
+                    localReason = ModLoc.T(
+                        $"High network latency ({pingMs} ms)",
+                        $"Высокая задержка сети ({pingMs} мс)");
+                    wireReason = ModLoc.T("High network latency", "Высокая задержка сети");
                     mirrorToPartner = true;
                 }
             }
@@ -1304,8 +1360,8 @@ namespace Dd2RadminCoop.Plugin
                         && !ProfileCheckpointCoordinator.IsSafeHubMode(mode))
                     {
                         localReason = mode == GameModeType.COMBAT
-                            ? "Ожидание загрузки напарника в бой..."
-                            : "Ожидание загрузки напарника...";
+                            ? ModLoc.T("Waiting for partner to load into combat...", "Ожидание загрузки напарника в бой...")
+                            : ModLoc.T("Waiting for partner to load...", "Ожидание загрузки напарника...");
                     }
                 }
                 else
@@ -1322,11 +1378,11 @@ namespace Dd2RadminCoop.Plugin
             {
                 if (_modeMismatchSince >= 0f && now - _modeMismatchSince >= 2.5f)
                 {
-                    localReason = "Обнаружен рассинхрон сцен";
+                    localReason = ModLoc.T("Scene desync detected", "Обнаружен рассинхрон сцен");
                 }
                 else if (_guestInMenuSince >= 0f && now - _guestInMenuSince >= 4.0f)
                 {
-                    localReason = "Напарник ещё в главном меню";
+                    localReason = ModLoc.T("Partner is still in main menu", "Напарник ещё в главном меню");
                 }
             }
 
@@ -1362,7 +1418,9 @@ namespace Dd2RadminCoop.Plugin
             {
                 if (!IsHostDevTransitionActive)
                 {
-                    Ui.PushToast($"Гость отключился ({reason}). Вы временно управляете всеми 4 героями до его возвращения.");
+                    Ui.PushToast(ModLoc.T(
+                        $"Guest disconnected ({reason}). You temporarily control all 4 heroes until they return.",
+                        $"Гость отключился ({reason}). Вы временно управляете всеми 4 героями до его возвращения."));
                 }
             }
             else
@@ -1407,7 +1465,9 @@ namespace Dd2RadminCoop.Plugin
         private void FinalizeGuestDisconnect(string reason)
         {
             DeterministicRngPatch.IsCoopDeterministicActive = false;
-            Ui.PushToast($"Связь с Хостом потеряна ({reason}). Возвращаемся в меню...");
+            Ui.PushToast(ModLoc.T(
+                $"Connection to Host lost ({reason}). Returning to main menu...",
+                $"Связь с Хостом потеряна ({reason}). Возвращаемся в меню..."));
             DeactivateGuestSandboxSafely(reason);
         }
 
@@ -1423,8 +1483,12 @@ namespace Dd2RadminCoop.Plugin
                         Rules.GuestAfkDelegated = incoming.GuestAfkDelegated;
                         BroadcastSessionRules();
                         Ui.PushToast(Rules.GuestAfkDelegated
-                            ? $"{Net.PartnerName} включил AFK и доверил вам своих героев"
-                            : $"{Net.PartnerName} вернул управление своими героями");
+                            ? ModLoc.T(
+                                $"{Net.PartnerName} enabled AFK and delegated their heroes to you",
+                                $"{Net.PartnerName} включил AFK и доверил вам своих героев")
+                            : ModLoc.T(
+                                $"{Net.PartnerName} reclaimed control of their heroes",
+                                $"{Net.PartnerName} вернул управление своими героями"));
                     }
                     else
                     {
@@ -1434,8 +1498,12 @@ namespace Dd2RadminCoop.Plugin
                         if (prevDriver != Rules.DriverPeerId)
                         {
                             RoadSync.OnDriverChangedLocally();
-                            string who = Rules.DriverPeerId == SessionRules.GuestPeerId ? "Вы за рулём!" : $"Рулит {Net.PartnerName}";
-                            Ui.PushToast($"Смена водителя дилижанса: {who}");
+                            string who = Rules.DriverPeerId == SessionRules.GuestPeerId
+                                ? ModLoc.T("You are driving!", "Вы за рулём!")
+                                : ModLoc.T($"{Net.PartnerName} is driving", $"Рулит {Net.PartnerName}");
+                            Ui.PushToast(ModLoc.T(
+                                $"Stagecoach driver changed: {who}",
+                                $"Смена водителя дилижанса: {who}"));
                         }
                     }
                     break;
@@ -1452,7 +1520,9 @@ namespace Dd2RadminCoop.Plugin
                         if (!string.IsNullOrEmpty(_partnerModeName) && _partnerModeName != hostModeStr
                             && ProfileCheckpointCoordinator.IsInPlayableCampaignMode(cur) && !IsHostDevTransitionActive)
                         {
-                            Logger.LogInfo($"[HotReload] После реконнекта режим Гостя '{_partnerModeName}' != '{hostModeStr}' -> отправляю чекпоинт.");
+                            Logger.LogInfo(ModLoc.T(
+                                $"[HotReload] After reconnect Guest mode '{_partnerModeName}' != '{hostModeStr}' -> sending checkpoint.",
+                                $"[HotReload] После реконнекта режим Гостя '{_partnerModeName}' != '{hostModeStr}' -> отправляю чекпоинт."));
                             Checkpoints.RequestHostCheckpointTransfer("post-hot-reload-mismatch");
                         }
                     }
@@ -1468,8 +1538,8 @@ namespace Dd2RadminCoop.Plugin
                     {
                         string summary = FormatGuestHeroesSummary(ProfileCheckpointCoordinator.GetCurrentGameMode());
                         Ui.PushToast(string.IsNullOrEmpty(summary)
-                            ? "Хост обновил распределение героев"
-                            : $"Хост назначил ваших героев: {summary}");
+                            ? ModLoc.T("Host updated hero assignment", "Хост обновил распределение героев")
+                            : ModLoc.T($"Host assigned your heroes: {summary}", $"Хост назначил ваших героев: {summary}"));
                     }
                     break;
                 }
@@ -1481,7 +1551,7 @@ namespace Dd2RadminCoop.Plugin
                     bool ready = reader.GetBool();
                     if (Barrier.CurrentStage == BarrierStage.None) Barrier.BeginStage(stage);
                     Barrier.SetReady(peerId, ready);
-                    if (ready) Ui.PushToast($"{Net.PartnerName} подтвердил готовность!");
+                    if (ready) Ui.PushToast(ModLoc.T($"{Net.PartnerName} is ready!", $"{Net.PartnerName} подтвердил готовность!"));
                     break;
                 }
 
@@ -1492,7 +1562,9 @@ namespace Dd2RadminCoop.Plugin
                 case PacketType.GracefulLeave:
                 {
                     string why = reader.GetString();
-                    Ui.PushToast($"{Net.PartnerName} вышел из сессии ({why})");
+                    Ui.PushToast(ModLoc.T(
+                        $"{Net.PartnerName} left the session ({why})",
+                        $"{Net.PartnerName} вышел из сессии ({why})"));
                     break;
                 }
 
@@ -1501,7 +1573,9 @@ namespace Dd2RadminCoop.Plugin
                     int cp = reader.GetInt();
                     _hostWaitingGuestLoadUntil = -1f;
                     Checkpoints.NotifyGuestCheckpointAck(cp);
-                    Ui.PushToast($"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!");
+                    Ui.PushToast(ModLoc.T(
+                        $"{Net.PartnerName} loaded checkpoint #{cp} — running state catch-up!",
+                        $"{Net.PartnerName} загрузил чекпоинт #{cp} — выполняю авто-догон состояния!"));
                     if (Net.IsHost)
                     {
                         BroadcastHostSceneCatchupToGuest($"post-cp-{cp}-rng");
@@ -1540,11 +1614,15 @@ namespace Dd2RadminCoop.Plugin
                     {
                         if (Time.unscaledTime - _lastHostForceSyncRequestAt < 5.0f)
                         {
-                            Logger.LogInfo("[Net] Повторный ForceSyncRequest от Гостя проигнорирован (rate-limit 5 с).");
+                            Logger.LogInfo(ModLoc.T(
+                                "[Net] Duplicate ForceSyncRequest from Guest ignored (5s rate-limit).",
+                                "[Net] Повторный ForceSyncRequest от Гостя проигнорирован (rate-limit 5 с)."));
                             break;
                         }
                         _lastHostForceSyncRequestAt = Time.unscaledTime;
-                        Ui.PushToast($"{Net.PartnerName} запросил принудительную синхронизацию");
+                        Ui.PushToast(ModLoc.T(
+                            $"{Net.PartnerName} requested a force sync",
+                            $"{Net.PartnerName} запросил принудительную синхронизацию"));
                         ExecuteForceSyncOnHost(fullCp);
                     }
                     break;
@@ -1557,7 +1635,9 @@ namespace Dd2RadminCoop.Plugin
                     {
                         _delayLockSuppressedUntil = Time.unscaledTime + 12.0f;
                         ResetDelaySyncLock();
-                        Ui.PushToast($"{Net.PartnerName} отменил ожидание синхронизации.");
+                        Ui.PushToast(ModLoc.T(
+                            $"{Net.PartnerName} cancelled sync wait.",
+                            $"{Net.PartnerName} отменил ожидание синхронизации."));
                     }
                     else
                     {
@@ -1700,17 +1780,17 @@ namespace Dd2RadminCoop.Plugin
             }
         }
 
-        private static string FormatRussianStage(GameModeType mode)
+        private static string FormatStageLabel(GameModeType mode)
         {
-            if (mode == null) return "Загрузка";
-            if (mode == GameModeType.MAIN_MENU) return "Главное меню";
-            if (mode == GameModeType.ALTAR_OF_HOPE) return "Алтарь Надежды";
-            if (mode == GameModeType.HERO_SELECT) return "Перекрёсток";
-            if (mode == GameModeType.DRIVING) return "В пути (дилижанс)";
-            if (mode == GameModeType.COMBAT) return "Бой";
-            if (mode == GameModeType.INN) return "Трактир";
-            if (mode == GameModeType.EMBARK) return "Выезд из Трактира";
-            if (mode == GameModeType.HERO_STORY_INTRO) return "Святилище Размышлений";
+            if (mode == null) return ModLoc.T("Loading", "Загрузка");
+            if (mode == GameModeType.MAIN_MENU) return ModLoc.T("Main Menu", "Главное меню");
+            if (mode == GameModeType.ALTAR_OF_HOPE) return ModLoc.T("Altar of Hope", "Алтарь Надежды");
+            if (mode == GameModeType.HERO_SELECT) return ModLoc.T("Crossroads", "Перекрёсток");
+            if (mode == GameModeType.DRIVING) return ModLoc.T("On the Road (Stagecoach)", "В пути (дилижанс)");
+            if (mode == GameModeType.COMBAT) return ModLoc.T("Combat", "Бой");
+            if (mode == GameModeType.INN) return ModLoc.T("Inn", "Трактир");
+            if (mode == GameModeType.EMBARK) return ModLoc.T("Embarking from Inn", "Выезд из Трактира");
+            if (mode == GameModeType.HERO_STORY_INTRO) return ModLoc.T("Shrine of Reflection", "Святилище Размышлений");
             return mode.ToString();
         }
     }

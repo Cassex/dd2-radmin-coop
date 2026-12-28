@@ -31,6 +31,7 @@ namespace Dd2RadminCoop.Plugin
 
         private readonly string _pluginDirectory;
         private readonly ManualLogSource _log;
+        private readonly Func<bool> _isRussian;
         private readonly ConcurrentDictionary<string, Assembly> _loadedBySimpleName = new ConcurrentDictionary<string, Assembly>(StringComparer.OrdinalIgnoreCase);
         private bool _resolverInstalled;
         private long _lastStampTicks = -1L;
@@ -38,16 +39,19 @@ namespace Dd2RadminCoop.Plugin
 
         public string RuntimeDirectory { get; }
 
-        public HotReloadLoader(string pluginDirectory, ManualLogSource log)
+        public HotReloadLoader(string pluginDirectory, ManualLogSource log, Func<bool> isRussian = null)
         {
             _pluginDirectory = pluginDirectory;
             _log = log;
+            _isRussian = isRussian;
 
             string candidateSubdir = Path.Combine(pluginDirectory, "runtime");
             RuntimeDirectory = Directory.Exists(candidateSubdir) || !File.Exists(Path.Combine(pluginDirectory, RuntimeBaseName + ".dll"))
                 ? candidateSubdir
                 : pluginDirectory;
         }
+
+        private string T(string en, string ru) => _isRussian != null && _isRussian() ? ru : en;
 
         public string ResolveRuntimeDirectory()
         {
@@ -113,11 +117,15 @@ namespace Dd2RadminCoop.Plugin
 
             if (!File.Exists(corePath))
             {
-                throw new FileNotFoundException($"Не найден файл ядра для загрузки: {corePath}", corePath);
+                throw new FileNotFoundException(T(
+                    $"Core assembly not found for loading: {corePath}",
+                    $"Не найден файл ядра для загрузки: {corePath}"), corePath);
             }
             if (!File.Exists(runtimePath))
             {
-                throw new FileNotFoundException($"Не найден файл рантайма для загрузки: {runtimePath}", runtimePath);
+                throw new FileNotFoundException(T(
+                    $"Runtime assembly not found for loading: {runtimePath}",
+                    $"Не найден файл рантайма для загрузки: {runtimePath}"), runtimePath);
             }
 
             byte[] coreRaw = ReadAllBytesWithRetry(corePath);
@@ -137,7 +145,9 @@ namespace Dd2RadminCoop.Plugin
             _loadedBySimpleName[newRuntimeName] = runtimeAsm;
 
             string stampSig = ReadCurrentStampSignature();
-            _log?.LogInfo($"[HotReload] Загружено поколение #{generation}: {newCoreName} ({patchedCore.Length / 1024} КБ) + {newRuntimeName} ({patchedRuntime.Length / 1024} КБ).");
+            _log?.LogInfo(T(
+                $"[HotReload] Loaded generation #{generation}: {newCoreName} ({patchedCore.Length / 1024} KB) + {newRuntimeName} ({patchedRuntime.Length / 1024} KB).",
+                $"[HotReload] Загружено поколение #{generation}: {newCoreName} ({patchedCore.Length / 1024} КБ) + {newRuntimeName} ({patchedRuntime.Length / 1024} КБ)."));
 
             return new LoadedRuntimeBundle
             {
@@ -172,7 +182,7 @@ namespace Dd2RadminCoop.Plugin
             return null;
         }
 
-        private static byte[] ReadAllBytesWithRetry(string path)
+        private byte[] ReadAllBytesWithRetry(string path)
         {
             Exception lastEx = null;
             for (int attempt = 0; attempt < 8; attempt++)
@@ -192,7 +202,9 @@ namespace Dd2RadminCoop.Plugin
                     Thread.Sleep(60);
                 }
             }
-            throw new IOException($"Не удалось прочитать сборку {path} после повторных попыток.", lastEx);
+            throw new IOException(T(
+                $"Failed to read assembly {path} after retries.",
+                $"Не удалось прочитать сборку {path} после повторных попыток."), lastEx);
         }
 
         private static byte[] RenameAssemblyInMemory(byte[] rawBytes, string newAssemblyName, string oldRefName, string newRefName)

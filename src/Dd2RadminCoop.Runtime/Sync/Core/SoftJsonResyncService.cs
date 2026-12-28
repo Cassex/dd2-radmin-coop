@@ -28,6 +28,7 @@ using Assets.Code.UI.Items;
 using Assets.Code.UI.Managers;
 using Assets.Code.UI.Screens;
 using Assets.Code.UI.Widgets;
+using Dd2RadminCoop.Core.Localization;
 using Assets.Code.Utils;
 using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
@@ -493,7 +494,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 _net.SendReliable(PacketType.SoftJsonStatePatch, pkt.Write);
                 _lastSoftPatchTime = UnityEngine.Time.unscaledTime;
-                _log.LogInfo($"[SoftResync] Отправлен мягкий JSON-патч состояния '{reasonTag}' ({compressed.Length} байт, без выхода в меню).");
+                _log.LogInfo(ModLoc.T(
+                    $"[SoftResync] Sent soft JSON state patch '{reasonTag}' ({compressed.Length} bytes, in-place).",
+                    $"[SoftResync] Отправлен мягкий JSON-патч состояния '{reasonTag}' ({compressed.Length} байт, без выхода в меню)."));
                 if (CoopDiagLog.IsEnabled)
                 {
                     CoopDiagLog.Write("PATCH_OUT", $"ctx={reasonTag} bytes={compressed.Length} postHash={postHash} isPeerGear={!includeRngAndRunValues} {CoopDiagLog.BuildRngSummary()}");
@@ -501,7 +504,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[SoftResync] Ошибка формирования JSON-патча: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[SoftResync] Error building JSON patch: {ex}",
+                    $"[SoftResync] Ошибка формирования JSON-патча: {ex}"));
             }
         }
 
@@ -529,7 +534,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     && CombatBhv.Instance.CurrentBattleState != BattleState.IN_TURN_SELECT)
                 {
                     _deferredCombatPatch = packet;
-                    _log.LogInfo($"[SoftResync] Боевой патч '{packet.ContextTag}' отложен до IN_TURN_SELECT (текущее состояние={CombatBhv.Instance.CurrentBattleState}).");
+                    _log.LogInfo(ModLoc.T(
+                        $"[SoftResync] Combat patch '{packet.ContextTag}' deferred until IN_TURN_SELECT (current state={CombatBhv.Instance.CurrentBattleState}).",
+                        $"[SoftResync] Боевой патч '{packet.ContextTag}' отложен до IN_TURN_SELECT (текущее состояние={CombatBhv.Instance.CurrentBattleState})."));
                     return;
                 }
 
@@ -667,7 +674,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                             }
                             catch (Exception ex)
                             {
-                                _log.LogWarning($"[SoftResync] Предупреждение при синхронизации отношений: {ex.Message}");
+                                _log.LogWarning(ModLoc.T(
+                                    $"[SoftResync] Warning syncing relationships: {ex.Message}",
+                                    $"[SoftResync] Предупреждение при синхронизации отношений: {ex.Message}"));
                             }
                         }
                     }
@@ -685,7 +694,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         }
                         catch (Exception ex)
                         {
-                            _log.LogWarning($"[SoftResync] Предупреждение при синхронизации Лавки: {ex.Message}");
+                            _log.LogWarning(ModLoc.T(
+                                $"[SoftResync] Warning syncing Store: {ex.Message}",
+                                $"[SoftResync] Предупреждение при синхронизации Лавки: {ex.Message}"));
                         }
                     }
                 }
@@ -713,7 +724,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 RefreshAllOpenInventoryAndHeroUis(updatedActors, loadedHpByActor, updatedInv);
 
                 SoftResyncsApplied++;
-                _log.LogInfo($"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied}).");
+                _log.LogInfo(ModLoc.T(
+                    $"[SoftResync] Applied soft patch '{packet.ContextTag}' in-place (total corrections: {SoftResyncsApplied}).",
+                    $"[SoftResync] Применён мягкий патч '{packet.ContextTag}' на лету (всего коррекций: {SoftResyncsApplied})."));
 
                 // If Host merged a Guest peer-gear patch while preserving Host's own heroes, broadcast merged authoritative state if hashes diverged
                 if (isPeerGearPatch && _net.IsHost && skippedProtectedHostActor)
@@ -728,7 +741,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[SoftResync] Не удалось применить мягкий патч: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[SoftResync] Failed to apply soft patch: {ex}",
+                    $"[SoftResync] Не удалось применить мягкий патч: {ex}"));
             }
             finally
             {
@@ -781,7 +796,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         {
                             minimap.ShowMinimap();
                         }
-                        _log.LogInfo("[SoftResync] Миникарта полностью пересинхронизирована с Хостом (убраны лишние открытые точки/пути).");
+                        _log.LogInfo(ModLoc.T(
+                            "[SoftResync] Minimap fully resynced with Host (removed extra revealed nodes/paths).",
+                            "[SoftResync] Миникарта полностью пересинхронизирована с Хостом (убраны лишние открытые точки/пути)."));
                         CoopDiagLog.Write("MINIMAP_SYNC", "mode=full-reload (false-positive-reveal)");
                         return;
                     }
@@ -802,7 +819,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         {
                             minimap.ShowMinimap();
                         }
-                        _log.LogInfo("[SoftResync] Миникарта пересобрана с Хостом (новые регионы).");
+                        _log.LogInfo(ModLoc.T(
+                            "[SoftResync] Minimap rebuilt from Host (new regions).",
+                            "[SoftResync] Миникарта пересобрана с Хостом (новые регионы)."));
                         CoopDiagLog.Write("MINIMAP_SYNC", "mode=full-reload (host-more-biomes)");
                         return;
                     }
@@ -825,12 +844,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                 }
 
-                _log.LogInfo("[SoftResync] Известные/неизвестные точки и пути на миникарте синхронизированы с Хостом.");
+                _log.LogInfo(ModLoc.T(
+                    "[SoftResync] Minimap scouted/unscouted nodes and paths synced with Host.",
+                    "[SoftResync] Известные/неизвестные точки и пути на миникарте синхронизированы с Хостом."));
                 CoopDiagLog.Write("MINIMAP_SYNC", "mode=in-place");
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[SoftResync] Предупреждение при синхронизации миникарты: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[SoftResync] Warning syncing minimap: {ex.Message}",
+                    $"[SoftResync] Предупреждение при синхронизации миникарты: {ex.Message}"));
             }
         }
 
@@ -1165,7 +1188,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (!string.Equals(mine, theirs, StringComparison.OrdinalIgnoreCase))
             {
-                _log.LogWarning($"[SoftResync] Обнаружено расхождение в '{contextTag}' (мой={mine}, напарник={theirs}).");
+                _log.LogWarning(ModLoc.T(
+                    $"[SoftResync] State mismatch in '{contextTag}' (mine={mine}, partner={theirs}).",
+                    $"[SoftResync] Обнаружено расхождение в '{contextTag}' (мой={mine}, напарник={theirs})."));
                 CoopDiagLog.Write("MISMATCH", $"ctx={contextTag} mine={mine} partner={theirs}");
                 if (_net.IsHost && UnityEngine.Time.unscaledTime - _lastSoftPatchTime > 1.0f)
                 {

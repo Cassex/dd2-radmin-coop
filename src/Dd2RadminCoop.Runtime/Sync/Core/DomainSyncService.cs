@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -80,7 +81,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             string diffNames = DomainDigestPacket.FormatDomains(diff);
             CoopDiagLog.Write("DOMAIN_MISMATCH", $"ctx={remote.ContextTag} domains=[{diffNames}] local=[{local.FormatCompact()}] remote=[{remote.FormatCompact()}]");
-            _logger.LogWarning($"[DomainSync] Расхождение доменов '{remote.ContextTag}': [{diffNames}]");
+            _logger.LogWarning(ModLoc.T(
+                $"[DomainSync] Domain mismatch in '{remote.ContextTag}': [{diffNames}]",
+                $"[DomainSync] Расхождение доменов '{remote.ContextTag}': [{diffNames}]"));
 
             if (!_net.IsHost)
             {
@@ -103,7 +106,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (!_net.IsHost || req == null) return;
             string diffNames = DomainDigestPacket.FormatDomains(req.Domains);
             CoopDiagLog.Write("DOMAIN_RESYNC_OUT", $"ctx={req.ContextTag} domains=[{diffNames}]");
-            _logger.LogInfo($"[DomainSync] Авто-догон доменов [{diffNames}] для Гостя (ctx='{req.ContextTag}').");
+            _logger.LogInfo(ModLoc.T(
+                $"[DomainSync] Auto-catching up domains [{diffNames}] for Guest (ctx='{req.ContextTag}').",
+                $"[DomainSync] Авто-догон доменов [{diffNames}] для Гостя (ctx='{req.ContextTag}')."));
             _softResync.BroadcastAuthoritativeSoftPatch($"domain-{req.ContextTag}");
         }
 

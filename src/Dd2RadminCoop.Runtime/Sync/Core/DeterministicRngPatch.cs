@@ -7,6 +7,7 @@ using Assets.Code.Math;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Serialization;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
@@ -34,7 +35,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (loadState != null)
             {
                 harmony.Patch(loadState, prefix: new HarmonyMethod(typeof(DeterministicRngPatch), nameof(LoadStatePrefix)));
-                log?.LogInfo("[RNG] Установлен детерминированный синхронизатор потоков RandomContainer.");
+                log?.LogInfo(ModLoc.T(
+                    "[RNG] Installed deterministic RandomContainer stream synchronizer.",
+                    "[RNG] Установлен детерминированный синхронизатор потоков RandomContainer."));
             }
         }
 
@@ -54,7 +57,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 uint prev = current;
                 current = hostNextGuid;
-                log?.LogInfo($"[RNG] Счётчик ActorGuid синхронизирован: {prev} -> {current}");
+                log?.LogInfo(ModLoc.T(
+                    $"[RNG] Synchronized ActorGuid counter: {prev} -> {current}",
+                    $"[RNG] Счётчик ActorGuid синхронизирован: {prev} -> {current}"));
             }
         }
 
@@ -68,7 +73,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 uint prev = current;
                 current = exactGuid;
-                log?.LogInfo($"[RNG] Принудительно выставлен ActorGuid Хоста перед боем: {prev} -> {current}");
+                log?.LogInfo(ModLoc.T(
+                    $"[RNG] Forced Host ActorGuid before combat: {prev} -> {current}",
+                    $"[RNG] Принудительно выставлен ActorGuid Хоста перед боем: {prev} -> {current}"));
             }
         }
 

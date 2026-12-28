@@ -29,6 +29,7 @@ namespace Dd2RadminCoop.Plugin
         private BootstrapperDriver _driver;
         private ConfigEntry<bool> _devModeConfig;
         private ConfigEntry<bool> _autoReloadConfig;
+        private ConfigEntry<string> _languageConfig;
 
         private Action _runtimeTickFrame;
         private Action _runtimeOnGui;
@@ -40,21 +41,31 @@ namespace Dd2RadminCoop.Plugin
         private string _lastLoadedStamp = string.Empty;
         private string _loadedAtText = string.Empty;
         private string _lastReloadError = string.Empty;
-        private string _reloadStatus = "Инициализация...";
+        private string _reloadStatus = "Initializing...";
         private string _pendingReloadReason;
         private float _nextStampPollTime;
         private float _pendingAutoReloadAt = -1f;
         private string _pendingAutoStamp = string.Empty;
         private Dictionary<string, object> _lastCarryover;
 
+        private bool IsRussian =>
+            _languageConfig != null
+            && string.Equals((_languageConfig.Value ?? string.Empty).Trim(), "RU", StringComparison.OrdinalIgnoreCase);
+
+        private string T(string en, string ru) => IsRussian ? ru : en;
+
         private void Awake()
         {
             Application.runInBackground = true;
 
+            _languageConfig = Config.Bind("Interface", "Language", "EN",
+                "Mod UI language: EN (English, default) or RU (Russian). Can also be switched in-game in the F8 menu.");
             _devModeConfig = Config.Bind("Разработчик", "РежимРазработчика", false,
-                "Включает вкладку «3. Разработчик» в окне F8 (hot-reload кода и аккуратная перезагрузка сейва у Хоста).");
+                "Enables the '3. Developer' tab in the F8 window (code hot-reload and clean save reload for Host).");
             _autoReloadConfig = Config.Bind("Разработчик", "АвтоHotReloadПриСборке", true,
-                "При включённом режиме разработчика автоматически перезагружает код после запуска deploy.ps1 -HotReload.");
+                "When Developer Mode is enabled, automatically reloads code after running deploy.ps1 -HotReload.");
+
+            _reloadStatus = T("Initializing...", "Инициализация...");
 
             string pluginDir = Path.GetDirectoryName(Info.Location);
             if (string.IsNullOrEmpty(pluginDir))
@@ -62,7 +73,7 @@ namespace Dd2RadminCoop.Plugin
                 pluginDir = Paths.PluginPath;
             }
 
-            _loader = new HotReloadLoader(pluginDir, Logger);
+            _loader = new HotReloadLoader(pluginDir, Logger, () => IsRussian);
 
             EnsureDriver();
             SceneManager.sceneLoaded += OnSceneLoaded;
@@ -90,7 +101,9 @@ namespace Dd2RadminCoop.Plugin
             if (string.IsNullOrEmpty(_pendingReloadReason))
             {
                 _pendingReloadReason = string.IsNullOrWhiteSpace(reason) ? "manual" : reason;
-                _reloadStatus = $"Запланирован hot-reload ({_pendingReloadReason})...";
+                _reloadStatus = T(
+                    $"Scheduled hot-reload ({_pendingReloadReason})...",
+                    $"Запланирован hot-reload ({_pendingReloadReason})...");
             }
         }
 
@@ -111,7 +124,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger.LogError($"[Bootstrap] Ошибка в DriverUpdate: {ex}");
+                Logger.LogError(T(
+                    $"[Bootstrap] Error in DriverUpdate: {ex}",
+                    $"[Bootstrap] Ошибка в DriverUpdate: {ex}"));
             }
         }
 
@@ -130,7 +145,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger.LogError($"[Bootstrap] Ошибка в DriverOnGui: {ex}");
+                Logger.LogError(T(
+                    $"[Bootstrap] Error in DriverOnGui: {ex}",
+                    $"[Bootstrap] Ошибка в DriverOnGui: {ex}"));
             }
         }
 
@@ -138,11 +155,13 @@ namespace Dd2RadminCoop.Plugin
         {
             try
             {
-                _runtimeOnApplicationQuit?.Invoke("Закрытие игры");
+                _runtimeOnApplicationQuit?.Invoke(T("Game closing", "Закрытие игры"));
             }
             catch (Exception ex)
             {
-                Logger.LogWarning($"[Bootstrap] Предупреждение при завершении: {ex.Message}");
+                Logger.LogWarning(T(
+                    $"[Bootstrap] Warning on quit: {ex.Message}",
+                    $"[Bootstrap] Предупреждение при завершении: {ex.Message}"));
             }
         }
 
@@ -173,14 +192,18 @@ namespace Dd2RadminCoop.Plugin
                 {
                     _pendingAutoStamp = stamp;
                     _pendingAutoReloadAt = now + 0.18f;
-                    Logger.LogInfo("[HotReload] Обнаружено обновление DLL (deploy.ps1 -HotReload) -> запуск перезагрузки...");
+                    Logger.LogInfo(T(
+                        "[HotReload] Detected DLL update (deploy.ps1 -HotReload) -> triggering reload...",
+                        "[HotReload] Обнаружено обновление DLL (deploy.ps1 -HotReload) -> запуск перезагрузки..."));
                 }
             }
         }
 
         private void PerformHotReload(string reason)
         {
-            Logger.LogInfo($"[HotReload] ===== Начинаю hot-reload ({reason}) =====");
+            Logger.LogInfo(T(
+                $"[HotReload] ===== Starting hot-reload ({reason}) =====",
+                $"[HotReload] ===== Начинаю hot-reload ({reason}) ====="));
 
             if (_runtimeShutdownForHotReload != null)
             {
@@ -190,7 +213,9 @@ namespace Dd2RadminCoop.Plugin
                 }
                 catch (Exception ex)
                 {
-                    Logger.LogError($"[HotReload] Ошибка при выгрузке предыдущего поколения #{_generation}: {ex}");
+                    Logger.LogError(T(
+                        $"[HotReload] Error unloading previous generation #{_generation}: {ex}",
+                        $"[HotReload] Ошибка при выгрузке предыдущего поколения #{_generation}: {ex}"));
                 }
             }
 
@@ -205,7 +230,9 @@ namespace Dd2RadminCoop.Plugin
             }
             catch (Exception ex)
             {
-                Logger.LogWarning($"[HotReload] Не удалось перечитать .cfg: {ex.Message}");
+                Logger.LogWarning(T(
+                    $"[HotReload] Failed to reload .cfg: {ex.Message}",
+                    $"[HotReload] Не удалось перечитать .cfg: {ex.Message}"));
             }
 
             LoadRuntimeGeneration(reason, isHotReload: true);
@@ -232,8 +259,10 @@ namespace Dd2RadminCoop.Plugin
                 _loadedAtText = bundle.LoadedAtLocal.ToString("HH:mm:ss");
                 _lastReloadError = string.Empty;
                 _reloadStatus = isHotReload
-                    ? $"Поколение #{_generation} загружено в {_loadedAtText} ({reason})"
-                    : $"Поколение #{_generation} запущено в {_loadedAtText}";
+                    ? T($"Generation #{_generation} loaded at {_loadedAtText} ({reason})",
+                        $"Поколение #{_generation} загружено в {_loadedAtText} ({reason})")
+                    : T($"Generation #{_generation} started at {_loadedAtText}",
+                        $"Поколение #{_generation} запущено в {_loadedAtText}");
 
                 var hostServices = BuildHostServices();
                 var carryoverToPass = _lastCarryover;
@@ -242,7 +271,9 @@ namespace Dd2RadminCoop.Plugin
                 var hooks = resultObj as Dictionary<string, object>;
                 if (hooks == null)
                 {
-                    throw new InvalidOperationException("RuntimeEntryPoint.Create не вернул словарь делегатов.");
+                    throw new InvalidOperationException(T(
+                        "RuntimeEntryPoint.Create did not return a delegate dictionary.",
+                        "RuntimeEntryPoint.Create не вернул словарь делегатов."));
                 }
 
                 _runtimeTickFrame = hooks.TryGetValue("TickFrame", out object tickObj) ? tickObj as Action : null;
@@ -253,20 +284,26 @@ namespace Dd2RadminCoop.Plugin
                     : null;
 
                 _lastCarryover = null;
-                Logger.LogInfo($"[HotReload] Поколение #{_generation} успешно активировано.");
+                Logger.LogInfo(T(
+                    $"[HotReload] Generation #{_generation} activated successfully.",
+                    $"[HotReload] Поколение #{_generation} успешно активировано."));
             }
             catch (Exception ex)
             {
                 Exception root = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
                 _lastReloadError = $"{root.GetType().Name}: {root.Message}";
-                _reloadStatus = $"Ошибка загрузки поколения #{nextGen}";
+                _reloadStatus = T(
+                    $"Failed to load generation #{nextGen}",
+                    $"Ошибка загрузки поколения #{nextGen}");
                 bool isTransientFileError = root is IOException || root is BadImageFormatException;
                 if (!isTransientFileError)
                 {
                     _lastLoadedStamp = _loader.ReadCurrentStampSignature();
                     _pendingAutoStamp = _lastLoadedStamp;
                 }
-                Logger.LogError($"[HotReload] Сбой загрузки поколения #{nextGen} (transient={isTransientFileError}): {root}");
+                Logger.LogError(T(
+                    $"[HotReload] Failed to load generation #{nextGen} (transient={isTransientFileError}): {root}",
+                    $"[HotReload] Сбой загрузки поколения #{nextGen} (transient={isTransientFileError}): {root}"));
             }
         }
 
@@ -291,11 +328,15 @@ namespace Dd2RadminCoop.Plugin
             float x = Screen.width - w - 14f;
             float y = 14f;
             GUILayout.BeginArea(new Rect(x, y, w, 170f), GUI.skin.box);
-            GUILayout.Label($"<b>DD2 Radmin Co-op Bootstrapper — сбой загрузки #{_generation + 1}</b>");
-            GUILayout.Label($"Ошибка: {_lastReloadError}");
-            GUILayout.Label($"Папка: {_loader.ResolveRuntimeDirectory()}");
-            GUILayout.Label("Исправьте код и запустите deploy.ps1 -HotReload или нажмите кнопку ниже:");
-            if (GUILayout.Button("Повторить Hot Reload"))
+            GUILayout.Label(T(
+                $"<b>DD2 Radmin Co-op Bootstrapper — load failed #{_generation + 1}</b>",
+                $"<b>DD2 Radmin Co-op Bootstrapper — сбой загрузки #{_generation + 1}</b>"));
+            GUILayout.Label(T($"Error: {_lastReloadError}", $"Ошибка: {_lastReloadError}"));
+            GUILayout.Label(T($"Folder: {_loader.ResolveRuntimeDirectory()}", $"Папка: {_loader.ResolveRuntimeDirectory()}"));
+            GUILayout.Label(T(
+                "Fix the code and run deploy.ps1 -HotReload or click the button below:",
+                "Исправьте код и запустите deploy.ps1 -HotReload или нажмите кнопку ниже:"));
+            if (GUILayout.Button(T("Retry Hot Reload", "Повторить Hot Reload")))
             {
                 QueueHotReload("fallback-retry");
             }

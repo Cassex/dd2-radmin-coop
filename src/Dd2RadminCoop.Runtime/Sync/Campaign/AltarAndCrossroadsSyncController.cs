@@ -34,6 +34,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -266,7 +267,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 MethodInfo method = AccessTools.Method(targetType, methodName);
                 if (method == null)
                 {
-                    _log.LogWarning($"[CampaignSync] Метод {targetType.Name}.{methodName} не найден.");
+                    _log.LogWarning(ModLoc.T(
+                        $"[CampaignSync] Method {targetType.Name}.{methodName} not found.",
+                        $"[CampaignSync] Метод {targetType.Name}.{methodName} не найден."));
                     return;
                 }
                 HarmonyMethod pre = prefix != null ? new HarmonyMethod(typeof(AltarAndCrossroadsSyncController), prefix) : null;
@@ -276,7 +279,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка патча {targetType?.Name}.{methodName}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Failed to patch {targetType?.Name}.{methodName}: {ex.Message}",
+                    $"[CampaignSync] Ошибка патча {targetType?.Name}.{methodName}: {ex.Message}"));
             }
         }
 
@@ -400,7 +405,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     || pkt.ActionType == CampaignActionType.CrossroadsResetHero;
                 if (!allowedPeerToHost)
                 {
-                    _log.LogWarning($"[CampaignSync] Отклонён пакет {pkt.ActionType} от Гостя с IsRequestToHost=false.");
+                    _log.LogWarning(ModLoc.T(
+                        $"[CampaignSync] Rejected packet {pkt.ActionType} from Guest with IsRequestToHost=false.",
+                        $"[CampaignSync] Отклонён пакет {pkt.ActionType} от Гостя с IsRequestToHost=false."));
                     return;
                 }
 
@@ -416,7 +423,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         : _ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), partnerConnected: true);
                     if (!guestOwnsOrUnassigned)
                     {
-                        _log.LogWarning($"[CampaignSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ({pkt.ActionType}).");
+                        _log.LogWarning(ModLoc.T(
+                            $"[CampaignSync] Rejected Guest attempt to modify non-owned hero {pkt.ActorGuid} ({pkt.ActionType}).",
+                            $"[CampaignSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ({pkt.ActionType})."));
                         return;
                     }
                 }
@@ -459,7 +468,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                             hs.SetHeroSelection(pkt.ActorGuid, pkt.SlotIndex, playNarration: false);
                             CaptureCurrentCrossroadsOwnership();
                             _barrier.SetReady(pkt.SenderPeerId, false);
-                            _pushToast($"Напарник выбрал героя в слот #{pkt.SlotIndex + 1}");
+                            _pushToast(ModLoc.T(
+                                $"Partner placed hero in slot #{pkt.SlotIndex + 1}",
+                                $"Напарник выбрал героя в слот #{pkt.SlotIndex + 1}"));
                         }
                         break;
                     }
@@ -531,7 +542,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     case CampaignActionType.AltarConfirmEmbark:
                     {
-                        _log.LogInfo("[CampaignSync] Получена команда выезда с Алтаря Надежды.");
+                        _log.LogInfo(ModLoc.T(
+                            "[CampaignSync] Received Altar of Hope departure command.",
+                            "[CampaignSync] Получена команда выезда с Алтаря Надежды."));
                         TriggerLocalAltarExit();
                         break;
                     }
@@ -539,7 +552,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка применения команды {pkt.ActionType}: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error applying command {pkt.ActionType}: {ex}",
+                    $"[CampaignSync] Ошибка применения команды {pkt.ActionType}: {ex}"));
             }
             finally
             {
@@ -571,7 +586,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     }
                     if (!_arbiter.TryClaim(normalizedKey, now, 0.8))
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта веха Алтаря уже обработана"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "This Altar node has already been processed",
+                            "Эта веха Алтаря уже обработана")));
                         return;
                     }
 
@@ -624,7 +641,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (string.IsNullOrEmpty(req.StringArg1)) return;
                     if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме модификаторы Подпруды меняет Хост"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "Only the Host can change Altar options in this mode",
+                            "В текущем режиме модификаторы Подпруды меняет Хост")));
                         BroadcastAltarOptionsSnapshot();
                         return;
                     }
@@ -678,17 +697,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 {
                     if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "Wait for your partner to finish loading before embarking",
+                            "Дождитесь загрузки напарника перед выездом")));
                         return;
                     }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме выезд с Алтаря запускает Хост"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "Only the Host can depart from the Altar in this mode",
+                            "В текущем режиме выезд с Алтаря запускает Хост")));
                         return;
                     }
                     if (!_arbiter.TryClaim("altar-embark", now, 2.0)) return;
 
-                    _log.LogInfo("[CampaignSync] Гость инициировал выезд с Алтаря Надежды (FullSyncMode) -> синхронный выезд обоих.");
+                    _log.LogInfo(ModLoc.T(
+                        "[CampaignSync] Guest initiated Altar of Hope departure -> synchronized exit for both.",
+                        "[CampaignSync] Гость инициировал выезд с Алтаря Надежды (FullSyncMode) -> синхронный выезд обоих."));
                     _net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
                     {
                         SenderPeerId = req.SenderPeerId,
@@ -750,7 +775,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     if (_ownership.Map.ContainsKey(req.ActorGuid)
                         && !_ownership.CanControlHero(SessionRules.GuestPeerId, req.ActorGuid, _getRules(), _net.IsPartnerConnected))
                     {
-                        _log.LogWarning($"[AltarCrossroads] Отклонена попытка Гостя сменить путь чужого героя (guid={req.ActorGuid}).");
+                        _log.LogWarning(ModLoc.T(
+                            $"[AltarCrossroads] Rejected Guest attempt to change Path of non-owned hero (guid={req.ActorGuid}).",
+                            $"[AltarCrossroads] Отклонена попытка Гостя сменить путь чужого героя (guid={req.ActorGuid})."));
                         return;
                     }
                     if (!_arbiter.TryClaim($"cr-path:{req.ActorGuid}", now, 0.25)) return;
@@ -851,12 +878,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 {
                     if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "Wait for your partner to finish loading before embarking",
+                            "Дождитесь загрузки напарника перед выездом")));
                         return;
                     }
                     if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                     {
-                        _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме старт с Перекрёстка запускает Хост"));
+                        _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                            "Only the Host can embark from the Crossroads in this mode",
+                            "В текущем режиме старт с Перекрёстка запускает Хост")));
                         return;
                     }
                     if (!_arbiter.TryClaim("crossroads-embark", now, 2.0)) return;
@@ -919,7 +950,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка отправки настроек Подпруды: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error broadcasting Altar options: {ex.Message}",
+                    $"[CampaignSync] Ошибка отправки настроек Подпруды: {ex.Message}"));
             }
         }
 
@@ -977,7 +1010,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             OptionsValue opt = FindAltarOptionByName(optionName);
             if (opt == null)
             {
-                _log.LogWarning($"[CampaignSync] Не найдена опция Подпруды '{optionName}'.");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Altar option '{optionName}' not found.",
+                    $"[CampaignSync] Не найдена опция Подпруды '{optionName}'."));
                 return;
             }
 
@@ -987,7 +1022,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (fromPartner)
             {
                 string label = ResolveAltarOptionDisplayName(opt);
-                _pushToast($"Подпруда: «{label}» — {(newValue ? "ВКЛ" : "ВЫКЛ")}");
+                _pushToast(ModLoc.T(
+                    $"Altar Options: '{label}' — {(newValue ? "ON" : "OFF")}",
+                    $"Подпруда: «{label}» — {(newValue ? "ВКЛ" : "ВЫКЛ")}"));
             }
         }
 
@@ -1115,7 +1152,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     inst._applyingRemoteDepth++;
                     try { toggle.SetIsOnWithoutNotify(!newVal); }
                     finally { inst._applyingRemoteDepth--; }
-                    inst._pushToast("В этом режиме модификаторы Подпруды меняет Хост");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can change Altar options in this mode",
+                        "В этом режиме модификаторы Подпруды меняет Хост"));
                     return false;
                 }
 
@@ -1312,7 +1351,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 ClearBossSignatureState(restoreButtons: true);
                 if (senderPeerId != _net.LocalPeerId)
                 {
-                    _pushToast($"{_net.PartnerName} выбрал другую главу — подписи сброшены");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} selected another chapter — signatures reset",
+                        $"{_net.PartnerName} выбрал другую главу — подписи сброшены"));
                 }
             }
 
@@ -1347,7 +1388,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
 
             _signedBossDisplayName = label;
-            _pushToast($"{_net.PartnerName} подписал главу «{label}» — поставьте Вашу подпись!");
+            _pushToast(ModLoc.T(
+                $"{_net.PartnerName} signed chapter '{label}' — add your signature!",
+                $"{_net.PartnerName} подписал главу «{label}» — поставьте Вашу подпись!"));
         }
 
         private float _lastBossCommitExecutedAt = -10f;
@@ -1497,19 +1540,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                     GUI.Box(box, GUIContent.none, _sigTitleStyle);
                     GUI.Label(new Rect(box.x + 14f, box.y + 18f, box.width - 28f, 30f),
-                        $"Ожидание подписи компаньона{dotStr}", _sigTitleStyle);
+                        ModLoc.T($"Waiting for partner's signature{dotStr}", $"Ожидание подписи компаньона{dotStr}"), _sigTitleStyle);
 
                     if (!string.IsNullOrEmpty(_signedBossDisplayName))
                     {
                         GUI.Label(new Rect(box.x + 14f, box.y + 52f, box.width - 28f, 26f),
-                            $"Выбранная глава: {_signedBossDisplayName}", _sigSubStyle);
+                            ModLoc.T($"Selected chapter: {_signedBossDisplayName}", $"Выбранная глава: {_signedBossDisplayName}"), _sigSubStyle);
                     }
                 }
 
-                if (GUI.Button(cancelBtn, "Отмена"))
+                if (GUI.Button(cancelBtn, ModLoc.T("Cancel", "Отмена")))
                 {
                     ClearBossSignatureState(restoreButtons: true);
-                    _pushToast("Ожидание подписи компаньона отменено");
+                    _pushToast(ModLoc.T("Cancelled waiting for partner's signature", "Ожидание подписи компаньона отменено"));
                     return;
                 }
 
@@ -1529,10 +1572,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             // Companion already signed, local player hasn't signed yet -> non-blocking prompt banner
             if (Event.current != null && Event.current.type != EventType.Repaint) return;
 
-            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? ModLoc.T("Partner", "Компаньон") : _net.PartnerName;
             string prompt = string.IsNullOrEmpty(_signedBossDisplayName)
-                ? $"{partnerName} поставил подпись — подтвердите выбранную главу"
-                : $"{partnerName} подписал «{_signedBossDisplayName}» — поставьте Вашу подпись";
+                ? ModLoc.T($"{partnerName} signed — confirm the selected chapter", $"{partnerName} поставил подпись — подтвердите выбранную главу")
+                : ModLoc.T($"{partnerName} signed '{_signedBossDisplayName}' — add your signature", $"{partnerName} подписал «{_signedBossDisplayName}» — поставьте Вашу подпись");
 
             float bw = Mathf.Clamp(prompt.Length * 8.2f + 44f, 360f, Screen.width - 40f);
             Rect banner = new Rect((Screen.width - bw) * 0.5f, Screen.height - 62f, bw, 38f);
@@ -1721,16 +1764,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     {
                         try { SaveUtils.SaveCurrentProfile(); } catch { }
                     }
-                    _pushToast($"Алтарь Надежды: потрачено {spendValue:0.#} свеч ({trackId})");
+                    _pushToast(ModLoc.T(
+                        $"Altar of Hope: spent {spendValue:0.#} candles ({trackId})",
+                        $"Алтарь Надежды: потрачено {spendValue:0.#} свеч ({trackId})"));
                 }
                 else
                 {
-                    _log.LogWarning($"[CampaignSync] Не удалось синхронизировать трату свеч на Алтаре: track={trackId}, amount={spendValue}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[CampaignSync] Failed to sync Altar candle spend: track={trackId}, amount={spendValue}",
+                        $"[CampaignSync] Не удалось синхронизировать трату свеч на Алтаре: track={trackId}, amount={spendValue}"));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка ApplyRemoteAltarCandleSpend({encodedArg}): {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error in ApplyRemoteAltarCandleSpend({encodedArg}): {ex.Message}",
+                    $"[CampaignSync] Ошибка ApplyRemoteAltarCandleSpend({encodedArg}): {ex.Message}"));
             }
         }
 
@@ -1819,7 +1868,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 }
                 catch (Exception ex)
                 {
-                    _log.LogWarning($"[CampaignSync] Ошибка применения preRng для Алтаря: {ex.Message}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[CampaignSync] Error applying preRng for Altar: {ex.Message}",
+                        $"[CampaignSync] Ошибка применения preRng для Алтаря: {ex.Message}"));
                 }
             }
 
@@ -1903,7 +1954,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         try { SaveUtils.SaveCurrentProfile(); } catch { }
                         RefreshAltarUnlockedItemsUi();
                         CoopDiagLog.Write("ALTAR_ITEM_HEADLESS", $"table={tableId} unlocked={unlockedIds.Count}");
-                        _pushToast($"Алтарь Надежды: открыт предмет ({tableId})");
+                        _pushToast(ModLoc.T(
+                            $"Altar of Hope: unlocked item ({tableId})",
+                            $"Алтарь Надежды: открыт предмет ({tableId})"));
                         return;
                     }
                 }
@@ -1921,18 +1974,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                                 try { SaveUtils.SaveCurrentProfile(); } catch { }
                                 RefreshAltarUnlockedItemsUi();
                                 CoopDiagLog.Write("ALTAR_ITEM_HEADLESS_REPEAT", $"table={tableId} item={bought}");
-                                _pushToast($"Алтарь Надежды: получен предмет ({bought})");
+                                _pushToast(ModLoc.T(
+                                    $"Altar of Hope: received item ({bought})",
+                                    $"Алтарь Надежды: получен предмет ({bought})"));
                                 return;
                             }
                         }
                     }
                 }
 
-                _log.LogWarning($"[CampaignSync] Фоновая покупка Поля трудов не смогла применить table={tableId}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Headless Working Fields purchase failed for table={tableId}",
+                    $"[CampaignSync] Фоновая покупка Поля трудов не смогла применить table={tableId}"));
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка фоновой покупки Поля трудов ({tableId}): {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error in headless Working Fields purchase ({tableId}): {ex.Message}",
+                    $"[CampaignSync] Ошибка фоновой покупки Поля трудов ({tableId}): {ex.Message}"));
             }
         }
 
@@ -1959,7 +2018,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                Instance?._log.LogWarning($"[CampaignSync] Ошибка обновления списка открытых предметов Алтаря: {ex.Message}");
+                Instance?._log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error refreshing Altar unlocked items UI: {ex.Message}",
+                    $"[CampaignSync] Ошибка обновления списка открытых предметов Алтаря: {ex.Message}"));
             }
         }
 
@@ -2023,7 +2084,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                 {
-                    inst._pushToast("В этом режиме выезд с Алтаря запускает Хост");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can depart from the Altar in this mode",
+                        "В этом режиме выезд с Алтаря запускает Хост"));
                     return false;
                 }
 
@@ -2038,7 +2101,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                inst._pushToast(ModLoc.T(
+                    "Please wait — partner is still connecting and loading the scene...",
+                    "Подождите — напарник ещё подключается и загружает сцену..."));
                 return false;
             }
 
@@ -2055,7 +2120,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                 {
-                    inst._pushToast("В этом режиме выезд с Алтаря запускает Хост");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can depart from the Altar in this mode",
+                        "В этом режиме выезд с Алтаря запускает Хост"));
                     return false;
                 }
 
@@ -2070,7 +2137,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                inst._pushToast(ModLoc.T(
+                    "Please wait — partner is still connecting and loading the scene...",
+                    "Подождите — напарник ещё подключается и загружает сцену..."));
                 return false;
             }
 
@@ -2079,7 +2148,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 return false;
             }
 
-            inst._log.LogInfo("[CampaignSync] Хост выезжает с Алтаря Надежды -> синхронный выезд Гостя.");
+            inst._log.LogInfo(ModLoc.T(
+                "[CampaignSync] Host departing Altar of Hope -> synchronized Guest departure.",
+                "[CampaignSync] Хост выезжает с Алтаря Надежды -> синхронный выезд Гостя."));
             inst._net.SendReliable(PacketType.AltarAndCrossroadsCommand, new CampaignCommandPacket
             {
                 SenderPeerId = SessionRules.HostPeerId,
@@ -2174,7 +2245,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка отправки состояния героя {actorGuid}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error sending hero {actorGuid} state: {ex.Message}",
+                    $"[CampaignSync] Ошибка отправки состояния героя {actorGuid}: {ex.Message}"));
             }
         }
 
@@ -2252,7 +2325,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка применения состояния героя {actorGuid}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error applying hero {actorGuid} state: {ex.Message}",
+                    $"[CampaignSync] Ошибка применения состояния героя {actorGuid}: {ex.Message}"));
             }
         }
 
@@ -2268,7 +2343,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 || !SingletonMonoBehaviour<Library<string, ActorDataPath>>.Instance.TryGetLibraryElement(pathId, out ActorDataPath pathDef)
                 || pathDef == null)
             {
-                _log.LogWarning($"[CampaignSync] Не найден Путь героя '{pathId}' в Library<string, ActorDataPath>.");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Hero Path '{pathId}' not found in Library<string, ActorDataPath>.",
+                    $"[CampaignSync] Не найден Путь героя '{pathId}' в Library<string, ActorDataPath>."));
                 return;
             }
 
@@ -2309,7 +2386,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             if (fromPartner)
             {
                 string heroLabel = !string.IsNullOrWhiteSpace(actor.ActorName) ? actor.ActorName : actor.ActorDataId;
-                _pushToast($"{_net.PartnerName} сменил Путь героя {heroLabel} ({pathId})");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} changed Path of {heroLabel} ({pathId})",
+                    $"{_net.PartnerName} сменил Путь героя {heroLabel} ({pathId})"));
             }
         }
 
@@ -2368,12 +2447,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 if (fromPartner)
                 {
-                    _pushToast($"{_net.PartnerName} сбросил героя на Перекрёстке");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} reset hero at the Crossroads",
+                        $"{_net.PartnerName} сбросил героя на Перекрёстке"));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CampaignSync] Ошибка сброса героя {actorGuid}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CampaignSync] Error resetting hero {actorGuid}: {ex.Message}",
+                    $"[CampaignSync] Ошибка сброса героя {actorGuid}: {ex.Message}"));
             }
         }
 
@@ -2676,7 +2759,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             inst.EnsureOwnershipLoadedForMode(GameModeType.HERO_SELECT);
             if (!inst.CanCustomizeHeroInMode(GameModeType.HERO_SELECT, guid))
             {
-                inst._pushToast("Путь этого героя меняет его владелец (или через AFK)!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can change their Path (or via AFK)!",
+                    "Путь этого героя меняет его владелец (или через AFK)!"));
                 return false;
             }
 
@@ -2859,7 +2944,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (!inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                inst._pushToast("Навыки этого героя выбирает его владелец!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can select their skills!",
+                    "Навыки этого героя выбирает его владелец!"));
                 return false;
             }
 
@@ -2879,7 +2966,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (!inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                inst._pushToast("Косметику этого героя меняет его владелец (или через AFK)!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can change their cosmetics (or via AFK)!",
+                    "Косметику этого героя меняет его владелец (или через AFK)!"));
                 return false;
             }
 
@@ -2905,7 +2994,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 if (saveToDiskFirst)
                 {
                     LoadoutMgrHasChangedRef(mgr) = true;
-                    try { SaveUtils.SavePlayerLoadoutManager(); } catch (Exception ex) { _log.LogWarning($"[LoadoutSync] Ошибка сохранения loadout в профиль Хоста: {ex.Message}"); }
+                    try { SaveUtils.SavePlayerLoadoutManager(); } catch (Exception ex) { _log.LogWarning(ModLoc.T($"[LoadoutSync] Error saving loadout to Host profile: {ex.Message}", $"[LoadoutSync] Ошибка сохранения loadout в профиль Хоста: {ex.Message}")); }
                 }
 
                 JToken token = saveInst.ToJson();
@@ -2924,7 +3013,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[LoadoutSync] Ошибка отправки снимка сочетаний: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[LoadoutSync] Error sending loadouts snapshot: {ex.Message}",
+                    $"[LoadoutSync] Ошибка отправки снимка сочетаний: {ex.Message}"));
             }
         }
 
@@ -2955,7 +3046,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[LoadoutSync] Ошибка применения снимка сочетаний: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[LoadoutSync] Error applying loadouts snapshot: {ex.Message}",
+                    $"[LoadoutSync] Ошибка применения снимка сочетаний: {ex.Message}"));
             }
         }
 
@@ -3020,7 +3113,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     mgr.AddPartyLoadout(selected);
                     RefreshOpenLoadoutUis();
                     BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
-                    _pushToast($"{_net.PartnerName} сохранил сочетание отряда");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} saved a party loadout",
+                        $"{_net.PartnerName} сохранил сочетание отряда"));
                 }
                 else if (cmd.StartsWith("DEL_PARTY|", StringComparison.Ordinal))
                 {
@@ -3032,7 +3127,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                             mgr.RemovePartyLoadout(lo);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
-                            _pushToast($"{_net.PartnerName} удалил сочетание отряда");
+                            _pushToast(ModLoc.T(
+                                $"{_net.PartnerName} deleted a party loadout",
+                                $"{_net.PartnerName} удалил сочетание отряда"));
                         }
                     }
                 }
@@ -3077,7 +3174,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         if (_ownership.Map.ContainsKey(actorGuid)
                             && !_ownership.CanControlHero(SessionRules.GuestPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
                         {
-                            _log.LogWarning($"[LoadoutSync] Отклонена попытка Гостя сохранить лоудаут чужого героя (guid={actorGuid}).");
+                            _log.LogWarning(ModLoc.T(
+                                $"[LoadoutSync] Rejected Guest attempt to save loadout for non-owned hero (guid={actorGuid}).",
+                                $"[LoadoutSync] Отклонена попытка Гостя сохранить лоудаут чужого героя (guid={actorGuid})."));
                             return;
                         }
                         ActorInstance actor = FindActorInstance(actorGuid);
@@ -3088,7 +3187,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                         mgr.AddActorLoadout(actor, false, false);
                         RefreshOpenLoadoutUis();
                         BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
-                        _pushToast($"{_net.PartnerName} сохранил сочетание навыков ({actor.ActorName})");
+                        _pushToast(ModLoc.T(
+                            $"{_net.PartnerName} saved a skill loadout ({actor.ActorName})",
+                            $"{_net.PartnerName} сохранил сочетание навыков ({actor.ActorName})"));
                     }
                 }
                 else if (cmd.StartsWith("DEL_ACTOR|", StringComparison.Ordinal))
@@ -3101,7 +3202,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                             mgr.RemoveActorLoadout(lo);
                             RefreshOpenLoadoutUis();
                             BroadcastLoadoutsSnapshot(saveToDiskFirst: true);
-                            _pushToast($"{_net.PartnerName} удалил сочетание навыков");
+                            _pushToast(ModLoc.T(
+                                $"{_net.PartnerName} deleted a skill loadout",
+                                $"{_net.PartnerName} удалил сочетание навыков"));
                         }
                     }
                 }
@@ -3123,7 +3226,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[LoadoutSync] Ошибка обработки запроса сочетания '{cmd}': {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[LoadoutSync] Error handling loadout request '{cmd}': {ex.Message}",
+                    $"[LoadoutSync] Ошибка обработки запроса сочетания '{cmd}': {ex.Message}"));
             }
             finally
             {
@@ -3179,7 +3284,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             inst.EnsureOwnershipLoadedForMode(mode);
             if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
             {
-                inst._pushToast("Сохранять сочетания навыков этого героя может только его владелец (или через AFK)!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can save skill loadouts (or via AFK)!",
+                    "Сохранять сочетания навыков этого героя может только его владелец (или через AFK)!"));
                 return false;
             }
 
@@ -3207,7 +3314,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 inst.EnsureOwnershipLoadedForMode(mode);
                 if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
                 {
-                    inst._pushToast("Удалять сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    inst._pushToast(ModLoc.T(
+                        "Only this hero's owner can delete skill loadouts (or via AFK)!",
+                        "Удалять сочетания навыков этого героя может только его владелец (или через AFK)!"));
                     return false;
                 }
             }
@@ -3240,7 +3349,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                 inst.EnsureOwnershipLoadedForMode(mode);
                 if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
                 {
-                    inst._pushToast("Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    inst._pushToast(ModLoc.T(
+                        "Only this hero's owner can rename skill loadouts (or via AFK)!",
+                        "Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!"));
                     return false;
                 }
             }
@@ -3263,7 +3374,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
                     var inp = LoadoutSelectInputRef(__instance);
                     string oldName = LoadoutSelectLastNameRef(__instance);
                     if (inp != null && !string.IsNullOrEmpty(oldName)) inp.text = oldName;
-                    inst._pushToast("Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!");
+                    inst._pushToast(ModLoc.T(
+                        "Only this hero's owner can rename skill loadouts (or via AFK)!",
+                        "Переименовывать сочетания навыков этого героя может только его владелец (или через AFK)!"));
                     return false;
                 }
             }
@@ -3325,7 +3438,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
                 if (!inst.CanCustomizeHeroInMode(mode, actor.ActorGuid))
                 {
-                    inst._pushToast("Сочетания навыков этого героя применяет его владелец (или через AFK)!");
+                    inst._pushToast(ModLoc.T(
+                        "Only this hero's owner can apply skill loadouts (or via AFK)!",
+                        "Сочетания навыков этого героя применяет его владелец (или через AFK)!"));
                     return false;
                 }
                 return true;
@@ -3375,7 +3490,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (actorGuid != 0 && !inst.CanCustomizeHeroInMode(mode, actorGuid))
             {
-                inst._pushToast($"Навыки этого героя меняет его владелец!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can change their skills!",
+                    "Навыки этого героя меняет его владелец!"));
                 return false;
             }
 
@@ -3402,7 +3519,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
             {
                 if (!rules.CanTriggerEmbark(SessionRules.GuestPeerId))
                 {
-                    inst._pushToast("В этом режиме старт с Перекрёстка запускает Хост");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can embark from the Crossroads in this mode",
+                        "В этом режиме старт с Перекрёстка запускает Хост"));
                     return false;
                 }
 
@@ -3417,7 +3536,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Campaign
 
             if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                inst._pushToast(ModLoc.T(
+                    "Please wait — partner is still connecting and loading the scene...",
+                    "Подождите — напарник ещё подключается и загружает сцену..."));
                 return false;
             }
 

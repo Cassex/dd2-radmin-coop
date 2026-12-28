@@ -39,6 +39,7 @@ using Newtonsoft.Json.Linq;
 using TMPro;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -320,7 +321,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
                 catch (Exception ex)
                 {
-                    _log.LogWarning($"[InnSync] Не удалось пропатчить {t.Name}.{method}: {ex.Message}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[InnSync] Failed to patch {t.Name}.{method}: {ex.Message}",
+                        $"[InnSync] Не удалось пропатчить {t.Name}.{method}: {ex.Message}"));
                 }
             }
         }
@@ -331,7 +334,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             MethodInfo mi = AccessTools.Method(t, method);
             if (mi == null)
             {
-                _log.LogWarning($"[InnSync] Метод {t.Name}.{method} не найден.");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Method {t.Name}.{method} not found.",
+                    $"[InnSync] Метод {t.Name}.{method} не найден."));
                 return;
             }
             harmony.Patch(
@@ -536,7 +541,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         {
             if (!_net.IsGuest || pkt == null) return;
             _pendingStoryChoices = pkt;
-            _log.LogInfo($"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев).");
+            _log.LogInfo(ModLoc.T(
+                $"[InnSync] Received Host exact story choices ({pkt.ActorGuids?.Length ?? 0} heroes).",
+                $"[InnSync] Получены точные варианты события Хоста ({pkt.ActorGuids?.Length ?? 0} героев)."));
             // If Guest is still sitting on the big node title button (e.g. after checkpoint catch-up), enter the story node automatically.
             if (pkt.ActorGuids != null && pkt.ActorGuids.Length > 0)
             {
@@ -587,7 +594,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         || sub.StartsWith("SyncCosmetics|", StringComparison.Ordinal));
                 if (!isAllowedPeerSignal)
                 {
-                    _log.LogWarning($"[InnSync] Отклонён пакет {pkt.ActionType} ('{sub}') от Гостя с IsRequestToHost=false.");
+                    _log.LogWarning(ModLoc.T(
+                        $"[InnSync] Rejected packet {pkt.ActionType} ('{sub}') from Guest with IsRequestToHost=false.",
+                        $"[InnSync] Отклонён пакет {pkt.ActionType} ('{sub}') от Гостя с IsRequestToHost=false."));
                     return;
                 }
 
@@ -597,7 +606,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     EnsureOwnershipLoaded();
                     if (!_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), _net.IsPartnerConnected))
                     {
-                        _log.LogWarning($"[InnSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ('{sub}').");
+                        _log.LogWarning(ModLoc.T(
+                            $"[InnSync] Rejected Guest attempt to modify non-owned hero {pkt.ActorGuid} ('{sub}').",
+                            $"[InnSync] Отклонена попытка Гостя изменить чужого героя {pkt.ActorGuid} ('{sub}')."));
                         return;
                     }
                 }
@@ -607,7 +618,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     var rules = _getRules();
                     if (owner != SessionRules.GuestPeerId && !(owner == SessionRules.HostPeerId && rules.HostAfkDelegated))
                     {
-                        _log.LogWarning("[InnSync] Отклонён HeroStoryContinue от не-владельца Святилища.");
+                        _log.LogWarning(ModLoc.T(
+                            "[InnSync] Rejected HeroStoryContinue from non-owner of Shrine.",
+                            "[InnSync] Отклонён HeroStoryContinue от не-владельца Святилища."));
                         return;
                     }
                 }
@@ -624,21 +637,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 if (!pkt.IsRequestToHost)
                 {
-                    _log.LogWarning("[InnSync] Отклонён пакет Госпиталя от Гостя с IsRequestToHost=false.");
+                    _log.LogWarning(ModLoc.T(
+                        "[InnSync] Rejected Hospital packet from Guest with IsRequestToHost=false.",
+                        "[InnSync] Отклонён пакет Госпиталя от Гостя с IsRequestToHost=false."));
                     return;
                 }
 
                 EnsureOwnershipLoaded();
                 if (pkt.ActorGuid != 0 && !_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.ActorGuid, _getRules(), _net.IsPartnerConnected))
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Лечить/менять черты этого героя может только его владелец!"));
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                        "Only this hero's owner can heal/change quirks!",
+                        "Лечить/менять черты этого героя может только его владелец!")));
                     return;
                 }
 
                 string key = $"hospital:{pkt.Kind}:{pkt.ActorGuid}:{pkt.QuirkId}";
                 if (!_arbiter.TryClaim(key, Time.unscaledTime, 0.8))
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Эта услуга Госпиталя уже применена"));
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                        "This Hospital service has already been applied",
+                        "Эта услуга Госпиталя уже применена")));
                     return;
                 }
 
@@ -680,7 +699,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (isEmbarkAction && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дождитесь загрузки напарника перед выездом"));
+                _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                    "Wait for your partner to finish loading before embarking",
+                    "Дождитесь загрузки напарника перед выездом")));
                 return;
             }
 
@@ -692,7 +713,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (!allowed)
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("В текущем режиме ключевые решения принимает Хост"));
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                        "Only the Host makes key decisions in this mode",
+                        "В текущем режиме ключевые решения принимает Хост")));
                     return;
                 }
             }
@@ -705,7 +728,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 EnsureOwnershipLoaded();
                 if (req.ActorGuid != 0 && !_ownership.CanControlHero(SessionRules.GuestPeerId, req.ActorGuid, _getRules(), _net.IsPartnerConnected))
                 {
-                    _log.LogWarning($"[InnSync] Отклонён запрос Гостя на управление чужим героем ({req.ActionType}/{subKey}, actor={req.ActorGuid}).");
+                    _log.LogWarning(ModLoc.T(
+                        $"[InnSync] Rejected Guest request for non-owned hero ({req.ActionType}/{subKey}, actor={req.ActorGuid}).",
+                        $"[InnSync] Отклонён запрос Гостя на управление чужим героем ({req.ActionType}/{subKey}, actor={req.ActorGuid})."));
                     return;
                 }
             }
@@ -714,7 +739,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             double ttl = isEmbarkAction ? 2.0 : 0.75;
             if (!_arbiter.TryClaim(claimKey, now, ttl))
             {
-                _net.SendReliable(PacketType.ToastNotice, w => w.Put("Напарник уже выполнил это действие"));
+                _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                    "Your partner already performed this action",
+                    "Напарник уже выполнил это действие")));
                 return;
             }
 
@@ -743,13 +770,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 // Otherwise Guest enters Altar/Node alone while Host stays outside in DRIVING.
                 if (!TryTriggerEnterNodeInteractNow())
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Подождите секунду — Хост ещё не у входа в точку"));
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                        "Wait a second — Host is not at the node entrance yet",
+                        "Подождите секунду — Хост ещё не у входа в точку")));
                     return;
                 }
             }
             else if (!ExecuteCommandLocally(req))
             {
-                _log.LogInfo($"[InnSync] Команда Гостя {req.ActionType} ({subKey}) не выполнилась на Хосте — commit не рассылается.");
+                _log.LogInfo(ModLoc.T(
+                    $"[InnSync] Guest command {req.ActionType} ({subKey}) did not execute on Host — commit not broadcast.",
+                    $"[InnSync] Команда Гостя {req.ActionType} ({subKey}) не выполнилась на Хосте — commit не рассылается."));
                 return;
             }
 
@@ -836,7 +867,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                         {
                             succeeded = ApplyRemoteStoreBuyHeadless(pkt.SlotIndex, pkt.ItemOrSkillId);
                         }
-                        if (fromPartner && succeeded) _pushToast($"{_net.PartnerName} купил предмет в Лавке ({pkt.ItemOrSkillId})");
+                        if (fromPartner && succeeded) _pushToast(ModLoc.T(
+                            $"{_net.PartnerName} bought an item at the Store ({pkt.ItemOrSkillId})",
+                            $"{_net.PartnerName} купил предмет в Лавке ({pkt.ItemOrSkillId})"));
                         break;
                     }
 
@@ -869,7 +902,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     {
                         var biomeScreen = UnityEngine.Object.FindObjectOfType<SubScreenBiomeChoiceBhv>();
                         biomeScreen?.OnBiomeChoiceClick(pkt.SlotIndex);
-                        if (fromPartner) _pushToast($"{_net.PartnerName} выбрал следующий регион (#{pkt.SlotIndex + 1})");
+                        if (fromPartner) _pushToast(ModLoc.T(
+                            $"{_net.PartnerName} chose the next region (#{pkt.SlotIndex + 1})",
+                            $"{_net.PartnerName} выбрал следующий регион (#{pkt.SlotIndex + 1})"));
                         break;
                     }
 
@@ -1027,7 +1062,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                             if (!TryCloseGameResultsNow())
                             {
                                 _pendingGameResultsContinueUntil = Time.unscaledTime + 20.0f;
-                                _log.LogInfo("[InnSync] Команда «Продолжить» (итоги/свечки/победа) поставлена в очередь до открытия экрана.");
+                                _log.LogInfo(ModLoc.T(
+                                    "[InnSync] 'Continue' command (results/candles/victory) queued until screen opens.",
+                                    "[InnSync] Команда «Продолжить» (итоги/свечки/победа) поставлена в очередь до открытия экрана."));
                             }
                         }
                         else if (pkt.ItemOrSkillId == "DoomResetContinue")
@@ -1106,7 +1143,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка применения команды {pkt.ActionType}: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error applying command {pkt.ActionType}: {ex}",
+                    $"[InnSync] Ошибка применения команды {pkt.ActionType}: {ex}"));
                 return false;
             }
             finally
@@ -1164,12 +1203,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (pkt.SenderPeerId != _net.LocalPeerId)
                 {
-                    _pushToast($"{_net.PartnerName} воспользовался услугой Госпиталя");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} used a Hospital service",
+                        $"{_net.PartnerName} воспользовался услугой Госпиталя"));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка услуги Госпиталя {pkt.Kind}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Hospital service error {pkt.Kind}: {ex.Message}",
+                    $"[InnSync] Ошибка услуги Госпиталя {pkt.Kind}: {ex.Message}"));
             }
             finally
             {
@@ -1286,12 +1329,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (pkt.SenderPeerId != _net.LocalPeerId)
                 {
-                    _pushToast($"{_net.PartnerName} воспользовался услугой Госпиталя");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} used a Hospital service",
+                        $"{_net.PartnerName} воспользовался услугой Госпиталя"));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка фоновой услуги Госпиталя {pkt.Kind}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Headless Hospital service error {pkt.Kind}: {ex.Message}",
+                    $"[InnSync] Ошибка фоновой услуги Госпиталя {pkt.Kind}: {ex.Message}"));
             }
             finally
             {
@@ -1412,7 +1459,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка фоновой покупки в Лавке ({itemId}): {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Headless Store purchase error ({itemId}): {ex.Message}",
+                    $"[InnSync] Ошибка фоновой покупки в Лавке ({itemId}): {ex.Message}"));
                 return false;
             }
         }
@@ -1478,7 +1527,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     ActorGuid = actorGuid
                 };
                 _pendingStorySelectionQueuedAt = Time.unscaledTime;
-                _log.LogInfo($"[InnSync] Выбор события (actorGuid={actorGuid}, idx={buttonIndex}) поставлен в очередь до открытия экрана у Гостя.");
+                _log.LogInfo(ModLoc.T(
+                    $"[InnSync] Story choice (actorGuid={actorGuid}, idx={buttonIndex}) queued until Guest screen opens.",
+                    $"[InnSync] Выбор события (actorGuid={actorGuid}, idx={buttonIndex}) поставлен в очередь до открытия экрана у Гостя."));
             }
         }
 
@@ -1575,11 +1626,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 };
                 inst._lastHostStoryChoicesPacket = storyPkt;
                 inst._net.SendReliable(PacketType.StoryChoicesSync, storyPkt.Write);
-                inst._log.LogInfo($"[InnSync] Отправлены точные варианты события Хоста ({guids.Count} героев).");
+                inst._log.LogInfo(ModLoc.T(
+                    $"[InnSync] Sent exact Host story choices ({guids.Count} heroes).",
+                    $"[InnSync] Отправлены точные варианты события Хоста ({guids.Count} героев)."));
             }
             catch (Exception ex)
             {
-                inst._log.LogWarning($"[InnSync] Ошибка отправки StoryChoicesSync: {ex.Message}");
+                inst._log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error sending StoryChoicesSync: {ex.Message}",
+                    $"[InnSync] Ошибка отправки StoryChoicesSync: {ex.Message}"));
             }
         }
 
@@ -1655,7 +1710,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     map[pkt.ActorGuids[i]] = def;
                 }
             }
-            log.LogInfo($"[InnSync] Применены точные варианты события Хоста ({map.Count} героев) до открытия UI выбора.");
+            log.LogInfo(ModLoc.T(
+                $"[InnSync] Applied exact Host story choices ({map.Count} heroes) before choice UI opened.",
+                $"[InnSync] Применены точные варианты события Хоста ({map.Count} героев) до открытия UI выбора."));
         }
 
         private bool DispatchFirstWinsAction(InnEconomyCommandPacket pkt, bool isEconomyAction, bool isEmbarkAction)
@@ -1663,7 +1720,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             var rules = _getRules();
             if (isEmbarkAction && _net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                _pushToast("Дождитесь загрузки напарника перед выездом");
+                _pushToast(ModLoc.T(
+                    "Wait for your partner to finish loading before embarking",
+                    "Дождитесь загрузки напарника перед выездом"));
                 return false;
             }
 
@@ -1675,7 +1734,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
                 if (!allowed)
                 {
-                    _pushToast("В текущем режиме ключевые решения принимает Хост");
+                    _pushToast(ModLoc.T(
+                        "Only the Host makes key decisions in this mode",
+                        "В текущем режиме ключевые решения принимает Хост"));
                     return false;
                 }
             }
@@ -1714,7 +1775,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             EnsureOwnershipLoaded();
             if (actorGuid != 0 && !_ownership.CanControlHero(_net.LocalPeerId, actorGuid, _getRules(), _net.IsPartnerConnected))
             {
-                _pushToast("Лечить/менять черты этого героя может только его владелец!");
+                _pushToast(ModLoc.T(
+                    "Only this hero's owner can heal/change quirks!",
+                    "Лечить/менять черты этого героя может только его владелец!"));
                 return false;
             }
             string quirkId = ExtractQuirkId(quirk);
@@ -1840,7 +1903,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             inst.EnsureOwnershipLoaded();
             if (!inst._ownership.CanControlHero(inst._net.LocalPeerId, actor.ActorGuid, inst._getRules(), inst._net.IsPartnerConnected))
             {
-                inst._pushToast("Улучшать навыки этого героя может только его владелец!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can upgrade their skills!",
+                    "Улучшать навыки этого героя может только его владелец!"));
                 return false;
             }
 
@@ -1893,7 +1958,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (hasPartnerStaged)
             {
-                inst._pushToast("Сброс затрагивает навыки героя напарника — попросите напарника сбросить их!");
+                inst._pushToast(ModLoc.T(
+                    "Reset affects your partner's hero skills — ask your partner to reset them!",
+                    "Сброс затрагивает навыки героя напарника — попросите напарника сбросить их!"));
                 return false;
             }
 
@@ -1914,7 +1981,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             inst.EnsureOwnershipLoaded();
             if (actorGuid != 0 && !inst._ownership.CanControlHero(inst._net.LocalPeerId, actorGuid, inst._getRules(), inst._net.IsPartnerConnected))
             {
-                inst._pushToast("Путь этого героя меняет его владелец!");
+                inst._pushToast(ModLoc.T(
+                    "Only this hero's owner can change their Path!",
+                    "Путь этого героя меняет его владелец!"));
                 return false;
             }
 
@@ -2187,7 +2256,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 return true;
             }
-            _pushToast("Снаряжение этого героя меняет его владелец (или через AFK)!");
+            _pushToast(ModLoc.T(
+                "Only this hero's owner can change their gear (or via AFK)!",
+                "Снаряжение этого героя меняет его владелец (или через AFK)!"));
             return false;
         }
 
@@ -2420,12 +2491,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 || type == CommonUiBhv.ConfirmationDialogType.AbandonRunExitGame
                 || type == CommonUiBhv.ConfirmationDialogType.MainMenuExitGame)
             {
-                inst._log.LogInfo($"[InnSync] Локальный выход ({type}) — корректное отключение без краша напарника.");
+                inst._log.LogInfo(ModLoc.T(
+                    $"[InnSync] Local exit ({type}) — clean disconnect without crashing partner.",
+                    $"[InnSync] Локальный выход ({type}) — корректное отключение без краша напарника."));
                 if (inst._net.IsGuest)
                 {
                     SaveSandboxPatch.DeactivateGuestSandboxAndRestorePersonalProfile();
                 }
-                inst._net.Stop("Игрок вышел в главное меню");
+                inst._net.Stop(ModLoc.T("Player exited to main menu", "Игрок вышел в главное меню"));
                 return true;
             }
 
@@ -2433,7 +2506,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 if (inst._net.IsGuest)
                 {
-                    inst._pushToast("Прервать Экспедицию может только Хост");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can abandon the Expedition",
+                        "Прервать Экспедицию может только Хост"));
                     return false;
                 }
 
@@ -2551,7 +2626,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
         private void HandleRemoteCollectHopeSignal(string signalKey)
         {
             CoopDiagLog.Write("COLLECT_HOPE_SIGNAL_IN", $"key={signalKey} state={_collectHopeState} isHost={_net.IsHost}");
-            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? ModLoc.T("Partner", "Компаньон") : _net.PartnerName;
 
             if (signalKey == "CollectHopePropose")
             {
@@ -2567,7 +2642,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
 
                 _collectHopeState = CollectHopePromptState.PartnerProposed;
-                _pushToast($"{partnerName} предлагает завершить поход («Забрать надежду»)");
+                _pushToast(ModLoc.T(
+                    $"{partnerName} proposes ending the expedition ('Collect Hope')",
+                    $"{partnerName} предлагает завершить поход («Забрать надежду»)"));
                 return;
             }
 
@@ -2576,7 +2653,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 if (_collectHopeState == CollectHopePromptState.PartnerProposed)
                 {
                     _collectHopeState = CollectHopePromptState.None;
-                    _pushToast($"{partnerName} отменил предложение завершить поход");
+                    _pushToast(ModLoc.T(
+                        $"{partnerName} cancelled ending the expedition",
+                        $"{partnerName} отменил предложение завершить поход"));
                 }
                 return;
             }
@@ -2586,7 +2665,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 if (_collectHopeState == CollectHopePromptState.LocalWaiting)
                 {
                     _collectHopeState = CollectHopePromptState.None;
-                    _pushToast($"{partnerName} отклонил завершение похода");
+                    _pushToast(ModLoc.T(
+                        $"{partnerName} declined ending the expedition",
+                        $"{partnerName} отклонил завершение похода"));
                 }
                 return;
             }
@@ -2606,7 +2687,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (_collectHopeState != CollectHopePromptState.LocalWaiting) return;
             _collectHopeState = CollectHopePromptState.None;
             SendCollectHopeSignal("CollectHopeCancel");
-            _pushToast("Предложение завершить поход отменено");
+            _pushToast(ModLoc.T(
+                "Cancelled ending the expedition",
+                "Предложение завершить поход отменено"));
             CoopDiagLog.Write("COLLECT_HOPE_CANCEL_OUT", $"isHost={_net.IsHost}");
         }
 
@@ -2615,7 +2698,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (_collectHopeState != CollectHopePromptState.PartnerProposed) return;
             _collectHopeState = CollectHopePromptState.None;
             SendCollectHopeSignal("CollectHopeDecline");
-            _pushToast("Вы отклонили завершение похода");
+            _pushToast(ModLoc.T(
+                "You declined ending the expedition",
+                "Вы отклонили завершение похода"));
             CoopDiagLog.Write("COLLECT_HOPE_DECLINE_OUT", $"isHost={_net.IsHost}");
         }
 
@@ -2686,26 +2771,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 string dotStr = new string('.', dots);
 
                 GUI.Label(new Rect(box.x + 18f, box.y + 22f, box.width - 36f, 34f),
-                    $"Ожидание подтверждения Компаньоном{dotStr}", _hopeTitleStyle);
+                    ModLoc.T($"Waiting for partner's confirmation{dotStr}", $"Ожидание подтверждения Компаньоном{dotStr}"), _hopeTitleStyle);
                 GUI.Label(new Rect(box.x + 18f, box.y + 58f, box.width - 36f, 36f),
-                    "Предложено завершить поход и забрать надежду.", _hopeBodyStyle);
+                    ModLoc.T("Proposed to end the expedition and Collect Hope.", "Предложено завершить поход и забрать надежду."), _hopeBodyStyle);
 
                 float btnW = 160f;
                 float btnH = 36f;
                 Rect cancelRect = new Rect(box.x + (box.width - btnW) * 0.5f, box.y + box.height - btnH - 20f, btnW, btnH);
-                if (GUI.Button(cancelRect, "Отменить", _hopeBtnStyle))
+                if (GUI.Button(cancelRect, ModLoc.T("Cancel", "Отменить"), _hopeBtnStyle))
                 {
                     CancelLocalCollectHope();
                 }
             }
             else if (_collectHopeState == CollectHopePromptState.PartnerProposed)
             {
-                string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Компаньон" : _net.PartnerName;
+                string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? ModLoc.T("Partner", "Компаньон") : _net.PartnerName;
 
                 GUI.Label(new Rect(box.x + 18f, box.y + 22f, box.width - 36f, 34f),
-                    "Компаньон предлагает завершить поход", _hopeTitleStyle);
+                    ModLoc.T("Partner proposes to end the expedition", "Компаньон предлагает завершить поход"), _hopeTitleStyle);
                 GUI.Label(new Rect(box.x + 18f, box.y + 58f, box.width - 36f, 36f),
-                    $"{partnerName} нажал «Забрать надежду». Завершить экспедицию?", _hopeBodyStyle);
+                    ModLoc.T($"{partnerName} clicked 'Collect Hope'. End the expedition?", $"{partnerName} нажал «Забрать надежду». Завершить экспедицию?"), _hopeBodyStyle);
 
                 float btnW = 136f;
                 float btnH = 36f;
@@ -2713,11 +2798,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 float startX = box.x + (box.width - (btnW * 2f + gap)) * 0.5f;
                 float btnY = box.y + box.height - btnH - 20f;
 
-                if (GUI.Button(new Rect(startX, btnY, btnW, btnH), "Да", _hopeAcceptBtnStyle))
+                if (GUI.Button(new Rect(startX, btnY, btnW, btnH), ModLoc.T("Yes", "Да"), _hopeAcceptBtnStyle))
                 {
                     ApprovePartnerCollectHope();
                 }
-                if (GUI.Button(new Rect(startX + btnW + gap, btnY, btnW, btnH), "Нет", _hopeBtnStyle))
+                if (GUI.Button(new Rect(startX + btnW + gap, btnY, btnW, btnH), ModLoc.T("No", "Нет"), _hopeBtnStyle))
                 {
                     DeclinePartnerCollectHope();
                 }
@@ -2875,7 +2960,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (inst._net.IsHost && Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
             {
-                inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                inst._pushToast(ModLoc.T(
+                    "Please wait — partner is still connecting and loading the scene...",
+                    "Подождите — напарник ещё подключается и загружает сцену..."));
                 return false;
             }
 
@@ -2899,7 +2986,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             {
                 if (Dd2RadminCoopRuntime.Instance != null && Dd2RadminCoopRuntime.Instance.IsHostWaitingForGuestLoad)
                 {
-                    inst._pushToast("Подождите — напарник ещё подключается и загружает сцену...");
+                    inst._pushToast(ModLoc.T(
+                    "Please wait — partner is still connecting and loading the scene...",
+                    "Подождите — напарник ещё подключается и загружает сцену..."));
                     return false;
                 }
 
@@ -2956,7 +3045,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }.Write);
 
             CoopDiagLog.Write("STORY_CATCHUP_OUT", $"hasChoices={_lastHostStoryChoicesPacket != null} actors={_lastHostStoryChoicesPacket?.ActorGuids?.Length ?? 0}");
-            _log.LogInfo("[InnSync] Хост уже в диалоге встречи — отправлена команда открытия и варианты выбора Гостю.");
+            _log.LogInfo(ModLoc.T(
+                "[InnSync] Host already inside encounter dialog — sent enter command and choices to Guest.",
+                "[InnSync] Хост уже в диалоге встречи — отправлена команда открытия и варианты выбора Гостю."));
         }
 
         public void BroadcastActiveLootIfOpen()
@@ -2995,7 +3086,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка рассылки активного окна лута: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error broadcasting active loot window: {ex.Message}",
+                    $"[InnSync] Ошибка рассылки активного окна лута: {ex.Message}"));
             }
         }
 
@@ -3016,7 +3109,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
                 catch (Exception ex)
                 {
-                    _log.LogWarning($"[InnSync] Ошибка нажатия кнопки входа в узел: {ex.Message}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[InnSync] Error clicking enter-node button: {ex.Message}",
+                        $"[InnSync] Ошибка нажатия кнопки входа в узел: {ex.Message}"));
                     return false;
                 }
                 finally
@@ -3070,7 +3165,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка fallback-открытия окна лута: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error in fallback loot window open: {ex.Message}",
+                    $"[InnSync] Ошибка fallback-открытия окна лута: {ex.Message}"));
                 return false;
             }
         }
@@ -3115,7 +3212,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка повторного запуска узла дороги: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error re-triggering road node: {ex.Message}",
+                    $"[InnSync] Ошибка повторного запуска узла дороги: {ex.Message}"));
                 return false;
             }
         }
@@ -3176,7 +3275,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 }
                 catch (Exception ex)
                 {
-                    inst._log.LogWarning($"[InnSync] Ошибка отправки наград окна лута: {ex.Message}");
+                    inst._log.LogWarning(ModLoc.T(
+                        $"[InnSync] Error sending loot window rewards: {ex.Message}",
+                        $"[InnSync] Ошибка отправки наград окна лута: {ex.Message}"));
                 }
                 return;
             }
@@ -3252,7 +3353,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка синхронизации окна наград: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error syncing rewards window: {ex.Message}",
+                    $"[InnSync] Ошибка синхронизации окна наград: {ex.Message}"));
             }
         }
 
@@ -3309,7 +3412,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (syncKey == null) return true;
 
             CoopDiagLog.Write("RESULTS_CONTINUE_OUT", $"key={syncKey} isHost={inst._net.IsHost}");
-            inst._log.LogInfo($"[InnSync] Нажата кнопка «Продолжить» ({syncKey}) — синхронизирую с напарником.");
+            inst._log.LogInfo(ModLoc.T(
+                $"[InnSync] Clicked 'Continue' ({syncKey}) — syncing with partner.",
+                $"[InnSync] Нажата кнопка «Продолжить» ({syncKey}) — синхронизирую с напарником."));
             return inst.DispatchFirstWinsAction(new InnEconomyCommandPacket
             {
                 ActionType = InnEconomyActionType.CloseSubScreen,
@@ -3353,13 +3458,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 bool closed = screen.ScreenState == UiScreenState.Closing || screen.ScreenState == UiScreenState.Closed;
                 if (closed)
                 {
-                    _log.LogInfo("[InnSync] Применена команда «Продолжить» на экране итогов/свечек.");
+                    _log.LogInfo(ModLoc.T(
+                        "[InnSync] Applied 'Continue' command on results/candles screen.",
+                        "[InnSync] Применена команда «Продолжить» на экране итогов/свечек."));
                 }
                 return closed;
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка закрытия экрана итогов/свечек: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error closing results/candles screen: {ex.Message}",
+                    $"[InnSync] Ошибка закрытия экрана итогов/свечек: {ex.Message}"));
                 return false;
             }
             finally
@@ -3388,7 +3497,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка закрытия экрана {typeof(TWidget).Name}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error closing {typeof(TWidget).Name}: {ex.Message}",
+                    $"[InnSync] Ошибка закрытия экрана {typeof(TWidget).Name}: {ex.Message}"));
                 return false;
             }
             finally
@@ -3412,11 +3523,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 tr.Field("m_isSkippable").SetValue(true);
                 tr.Field("m_skipButtonDown").SetValue(true);
                 tr.Field("m_skipButtonHoldTime").SetValue(2.0f);
-                _log.LogInfo("[InnSync] Синхронно завершён финальный видеоролик по команде напарника.");
+                _log.LogInfo(ModLoc.T(
+                    "[InnSync] Synchronously skipped ending cinematic on partner command.",
+                    "[InnSync] Синхронно завершён финальный видеоролик по команде напарника."));
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Предупреждение при пропуске видеоролика: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Warning skipping cinematic: {ex.Message}",
+                    $"[InnSync] Предупреждение при пропуске видеоролика: {ex.Message}"));
             }
         }
 
@@ -3458,7 +3573,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка синхронного завершения экспедиции: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error syncing end-run completion: {ex.Message}",
+                    $"[InnSync] Ошибка синхронного завершения экспедиции: {ex.Message}"));
             }
         }
 
@@ -3595,7 +3712,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (fromPartner)
             {
-                _pushToast($"{_net.PartnerName} применил предмет в Трактире ({itemId})");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} used an Inn item ({itemId})",
+                    $"{_net.PartnerName} применил предмет в Трактире ({itemId})"));
             }
         }
 
@@ -3703,7 +3822,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка фонового применения предмета в Трактире ({itemId}): {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Headless Inn item use error ({itemId}): {ex.Message}",
+                    $"[InnSync] Ошибка фонового применения предмета в Трактире ({itemId}): {ex.Message}"));
             }
         }
 
@@ -3860,14 +3981,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                     }
                     catch (Exception ex)
                     {
-                        _log.LogWarning($"[InnSync] Ошибка фонового улучшения навыка {skillId}: {ex.Message}");
+                        _log.LogWarning(ModLoc.T(
+                            $"[InnSync] Headless skill upgrade error {skillId}: {ex.Message}",
+                            $"[InnSync] Ошибка фонового улучшения навыка {skillId}: {ex.Message}"));
                     }
                 }
             }
 
             if (fromPartner && applied)
             {
-                _pushToast($"{_net.PartnerName} улучшил навык: {skillId}");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} upgraded skill: {skillId}",
+                    $"{_net.PartnerName} улучшил навык: {skillId}"));
             }
             return applied;
         }
@@ -3914,7 +4039,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                 TrainerOnResetPressedMethod?.Invoke(screen, null);
                 if (fromPartner)
                 {
-                    _pushToast($"{_net.PartnerName} сбросил выбранные улучшения навыков");
+                    _pushToast(ModLoc.T(
+                        $"{_net.PartnerName} reset pending skill upgrades",
+                        $"{_net.PartnerName} сбросил выбранные улучшения навыков"));
                 }
             }
         }
@@ -3962,7 +4089,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
                             float mult = rdm.GetStatValue(RunStatType.STORE_COST_BUY_MULTIPLIER, InnFeatureType.ACTOR_PATH_CHANGE.GetName());
                             if (!CostCalculation.AttemptSpendCost(costDef, mult, SourceType.INN))
                             {
-                                _log.LogInfo($"[InnSync] Недостаточно средств для смены пути '{pathId}' (actor={actorGuid}).");
+                                _log.LogInfo(ModLoc.T(
+                                    $"[InnSync] Insufficient funds for Path change '{pathId}' (actor={actorGuid}).",
+                                    $"[InnSync] Недостаточно средств для смены пути '{pathId}' (actor={actorGuid})."));
                                 return false;
                             }
                         }
@@ -3993,7 +4122,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
 
             if (fromPartner && applied)
             {
-                _pushToast($"{_net.PartnerName} сменил Путь героя ({pathId})");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} changed hero Path ({pathId})",
+                    $"{_net.PartnerName} сменил Путь героя ({pathId})"));
             }
             return applied;
         }
@@ -4032,8 +4163,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             if (fromPartner && clicked)
             {
                 _pushToast(isWheel
-                    ? $"{_net.PartnerName} починил колесо дилижанса"
-                    : $"{_net.PartnerName} починил броню дилижанса");
+                    ? ModLoc.T($"{_net.PartnerName} repaired a stagecoach wheel", $"{_net.PartnerName} починил колесо дилижанса")
+                    : ModLoc.T($"{_net.PartnerName} repaired stagecoach armor", $"{_net.PartnerName} починил броню дилижанса"));
             }
             return clicked;
         }
@@ -4142,7 +4273,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Inn
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[InnSync] Ошибка синхронизации косметики героя {actorGuid}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[InnSync] Error syncing cosmetics for hero {actorGuid}: {ex.Message}",
+                    $"[InnSync] Ошибка синхронизации косметики героя {actorGuid}: {ex.Message}"));
             }
         }
     }

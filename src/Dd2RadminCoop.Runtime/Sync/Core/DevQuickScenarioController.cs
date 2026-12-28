@@ -22,6 +22,7 @@ using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Protocol;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
@@ -102,7 +103,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Запуск новой игры доступен только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Starting a new game is available to Host or Offline mode only.",
+                    "Запуск новой игры доступен только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -112,13 +115,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
 
             // Overwrite active profile (with automatic backup in dev_backups/) from embedded read-only Valley template
-            if (_runtime.CleanReload.StartHostOrOfflineLoadEmbeddedValley("Начать с Долины (эталон «Darkest»)"))
+            if (_runtime.CleanReload.StartHostOrOfflineLoadEmbeddedValley(ModLoc.T(
+                "Start from Valley ('Darkest' template)",
+                "Начать с Долины (эталон «Darkest»)")))
             {
-                StatusText = $"Загрузка эталона Долины в активный профиль ({DateTime.Now:HH:mm:ss})";
+                StatusText = ModLoc.T(
+                    $"Loading Valley template into active profile ({DateTime.Now:HH:mm:ss})",
+                    $"Загрузка эталона Долины в активный профиль ({DateTime.Now:HH:mm:ss})");
                 return true;
             }
 
-            _log.LogWarning("[DevScenario] Вшитый эталон Долины недоступен — использую запасной авто-старт.");
+            _log.LogWarning(ModLoc.T(
+                "[DevScenario] Embedded Valley template unavailable — falling back to auto-start.",
+                "[DevScenario] Вшитый эталон Долины недоступен — использую запасной авто-старт."));
             return BeginNewExpeditionFlow(autoAdvanceToValley: true);
         }
 
@@ -126,7 +135,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Запуск боя доступен только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Triggering combat is available to Host or Offline mode only.",
+                    "Запуск боя доступен только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -149,8 +160,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             bool ok = ExecuteLocalValleyCombat(DefaultValleyBattleId);
             if (ok)
             {
-                StatusText = $"Запущен бой ({DefaultValleyBattleId}) в {DateTime.Now:HH:mm:ss}";
-                _runtime.Ui.PushToast("Запущен тестовый бой (1-й бой Долины)!");
+                StatusText = ModLoc.T(
+                    $"Combat started ({DefaultValleyBattleId}) at {DateTime.Now:HH:mm:ss}",
+                    $"Запущен бой ({DefaultValleyBattleId}) в {DateTime.Now:HH:mm:ss}");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Test combat started (1st Valley fight)!",
+                    "Запущен тестовый бой (1-й бой Долины)!"));
             }
             return ok;
         }
@@ -159,7 +174,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Запуск страждущих доступен только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Triggering Assistance Encounter is available to Host or Offline mode only.",
+                    "Запуск страждущих доступен только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -184,8 +201,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             bool ok = ExecuteLocalAssistanceStory(drawTagsCsv, battleTableId);
             if (ok)
             {
-                StatusText = $"Запущены страждущие в {DateTime.Now:HH:mm:ss}";
-                _runtime.Ui.PushToast("Запущено событие: Посещение страждущих!");
+                StatusText = ModLoc.T(
+                    $"Assistance Encounter started at {DateTime.Now:HH:mm:ss}",
+                    $"Запущены страждущие в {DateTime.Now:HH:mm:ss}");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Event triggered: Assistance Encounter!",
+                    "Запущено событие: Посещение страждущих!"));
             }
             return ok;
         }
@@ -197,16 +218,24 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (pkt.Kind == DevTriggerEventKind.ValleyCombat)
             {
                 string battleId = string.IsNullOrWhiteSpace(pkt.PayloadId) ? DefaultValleyBattleId : pkt.PayloadId;
-                _log.LogInfo($"[DevScenario] Гость получил синхронный запуск боя: {battleId}");
-                _runtime.Ui.PushToast("Хост запустил тестовый бой (1-й бой Долины)...");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Guest received synced combat trigger: {battleId}",
+                    $"[DevScenario] Гость получил синхронный запуск боя: {battleId}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Host triggered test combat (1st Valley fight)...",
+                    "Хост запустил тестовый бой (1-й бой Долины)..."));
                 ExecuteLocalValleyCombat(battleId);
             }
             else if (pkt.Kind == DevTriggerEventKind.AssistanceStory)
             {
                 string tagsCsv = string.IsNullOrWhiteSpace(pkt.PayloadId) ? DefaultAssistanceDrawTagsCsv : pkt.PayloadId;
                 string battleTable = string.IsNullOrWhiteSpace(pkt.SecondaryPayload) ? DefaultAssistanceBattleTable : pkt.SecondaryPayload;
-                _log.LogInfo($"[DevScenario] Гость получил синхронный запуск страждущих (tags={tagsCsv}).");
-                _runtime.Ui.PushToast("Хост запустил событие: Посещение страждущих...");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Guest received synced Assistance Encounter trigger (tags={tagsCsv}).",
+                    $"[DevScenario] Гость получил синхронный запуск страждущих (tags={tagsCsv})."));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Host triggered event: Assistance Encounter...",
+                    "Хост запустил событие: Посещение страждущих..."));
                 ExecuteLocalAssistanceStory(tagsCsv, battleTable);
             }
         }
@@ -215,33 +244,43 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_phase != ScenarioPhase.Idle || _runtime.CleanReload.IsAnyReloadInProgress)
             {
-                blockReason = "Дождитесь завершения текущей перезагрузки/перехода.";
+                blockReason = ModLoc.T(
+                    "Wait for the current reload/transition to finish.",
+                    "Дождитесь завершения текущей перезагрузки/перехода.");
                 return false;
             }
 
             GameModeType mode = ProfileCheckpointCoordinator.GetCurrentGameMode();
             if (mode != GameModeType.DRIVING)
             {
-                blockReason = "Событие можно запустить только в пути (режим DRIVING).";
+                blockReason = ModLoc.T(
+                    "Events can only be triggered on the road (DRIVING mode).",
+                    "Событие можно запустить только в пути (режим DRIVING).");
                 return false;
             }
 
             var gm = Singleton<GameModeMgr>.Instance;
             if (gm != null && gm.IsChangingState())
             {
-                blockReason = "Идёт смена сцены — повторите через секунду.";
+                blockReason = ModLoc.T(
+                    "Scene transition in progress — try again in a second.",
+                    "Идёт смена сцены — повторите через секунду.");
                 return false;
             }
 
             if (SoftJsonResyncService.GetPartyActors().Count == 0)
             {
-                blockReason = "Отряд героев ещё не сформирован (пройдите Перекрёсток или запустите «Новую игру с Долины»).";
+                blockReason = ModLoc.T(
+                    "Party is not formed yet (pass the Crossroads or use 'Start from Valley').",
+                    "Отряд героев ещё не сформирован (пройдите Перекрёсток или запустите «Новую игру с Долины»).");
                 return false;
             }
 
             if (IsStoryCurrentlyRunning())
             {
-                blockReason = "Сначала завершите текущее открытое событие.";
+                blockReason = ModLoc.T(
+                    "Finish the currently open event first.",
+                    "Сначала завершите текущее открытое событие.");
                 return false;
             }
 
@@ -265,9 +304,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             float maxDuration = _autoAdvanceToValley ? 75f : 35f;
             if (Time.unscaledTime - _startedAt > maxDuration)
             {
-                _log.LogWarning($"[DevScenario] Таймаут операции на фазе {_phase} -> сброс.");
-                _runtime.Ui.PushToast("Таймаут быстрого старта — операция остановлена.");
-                Abort("Остановлено по таймауту");
+                _log.LogWarning(ModLoc.T(
+                    $"[DevScenario] Operation timeout in phase {_phase} -> aborting.",
+                    $"[DevScenario] Таймаут операции на фазе {_phase} -> сброс."));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Quick-start timeout — operation stopped.",
+                    "Таймаут быстрого старта — операция остановлена."));
+                Abort(ModLoc.T("Stopped on timeout", "Остановлено по таймауту"));
                 return;
             }
 
@@ -299,7 +342,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Запуск новой игры доступен только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Starting a new game is available to Host or Offline mode only.",
+                    "Запуск новой игры доступен только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -321,8 +366,8 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _runtime.ResetGameplaySyncControllersForReload();
 
             string label = autoAdvanceToValley
-                ? "Новая игра с Долины (базовый старт)"
-                : "Новая игра (после катсцены)";
+                ? ModLoc.T("New Game from Valley (starter party)", "Новая игра с Долины (базовый старт)")
+                : ModLoc.T("New Game (after cutscene)", "Новая игра (после катсцены)");
 
             if (_runtime.Net.IsHost && _runtime.Net.IsPartnerConnected)
             {
@@ -333,16 +378,22 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     Reason = autoAdvanceToValley ? "dev-new-valley" : "dev-new-game"
                 }.Write);
 
-                SetPhase(ScenarioPhase.WaitingNoticeFlush, $"{label}: уведомляю Гостя об отключении...");
-                _runtime.Ui.PushToast($"{label}: Гость отключится и переподключится автоматически...");
+                SetPhase(ScenarioPhase.WaitingNoticeFlush, ModLoc.T(
+                    $"{label}: notifying Guest to disconnect...",
+                    $"{label}: уведомляю Гостя об отключении..."));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    $"{label}: Guest will disconnect and reconnect automatically...",
+                    $"{label}: Гость отключится и переподключится автоматически..."));
             }
             else
             {
                 TransitionToExitOrStart();
-                _runtime.Ui.PushToast($"Запуск: {label}...");
+                _runtime.Ui.PushToast(ModLoc.T($"Starting: {label}...", $"Запуск: {label}..."));
             }
 
-            _log.LogInfo($"[DevScenario] Хост/Соло начинает '{label}' (autoAdvanceToValley={autoAdvanceToValley}).");
+            _log.LogInfo(ModLoc.T(
+                $"[DevScenario] Host/Solo starting '{label}' (autoAdvanceToValley={autoAdvanceToValley}).",
+                $"[DevScenario] Хост/Соло начинает '{label}' (autoAdvanceToValley={autoAdvanceToValley})."));
             return true;
         }
 
@@ -352,12 +403,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (mode == GameModeType.MAIN_MENU)
             {
                 _startExpeditionAt = Time.unscaledTime + 0.15f;
-                SetPhase(ScenarioPhase.StartingNewExpedition, "Запуск новой Экспедиции (пропуск катсцены)...");
+                SetPhase(ScenarioPhase.StartingNewExpedition, ModLoc.T(
+                    "Starting new Expedition (skipping cutscene)...",
+                    "Запуск новой Экспедиции (пропуск катсцены)..."));
             }
             else
             {
                 CleanSaveReloadController.SetDiskSaveSuppression(true);
-                SetPhase(ScenarioPhase.ExitingToMainMenu, "Выход в главное меню для сброса текущего забега...");
+                SetPhase(ScenarioPhase.ExitingToMainMenu, ModLoc.T(
+                    "Exiting to main menu to reset current run...",
+                    "Выход в главное меню для сброса текущего забега..."));
             }
         }
 
@@ -379,7 +434,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 CleanSaveReloadController.SetDiskSaveSuppression(false);
                 _startExpeditionAt = Time.unscaledTime + 0.30f;
-                SetPhase(ScenarioPhase.StartingNewExpedition, "Подготовка новой Экспедиции...");
+                SetPhase(ScenarioPhase.StartingNewExpedition, ModLoc.T(
+                    "Preparing new Expedition...",
+                    "Подготовка новой Экспедиции..."));
                 return;
             }
 
@@ -427,23 +484,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     SingletonMonoBehaviour<RunBhv>.Instance.SetNextRunStartType(startType);
                 }
 
-                _log.LogInfo($"[DevScenario] Запуск новой Экспедиции: startType={startType}, autoAdvanceToValley={_autoAdvanceToValley}");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Starting new Expedition: startType={startType}, autoAdvanceToValley={_autoAdvanceToValley}",
+                    $"[DevScenario] Запуск новой Экспедиции: startType={startType}, autoAdvanceToValley={_autoAdvanceToValley}"));
                 gm.SetMode(GameModeType.DRIVING, isLoad: false, transitionOverride: null, showTransitionThrobberOverride: null, unloadEverything: false, isGameOverTransition: false);
 
                 if (_autoAdvanceToValley)
                 {
-                    SetPhase(ScenarioPhase.AutoAdvancingToValley, "Вводная дорога -> авто-выбор Акта 1, пропуск Алтаря, базовый отряд...");
+                    SetPhase(ScenarioPhase.AutoAdvancingToValley, ModLoc.T(
+                        "Prelude road -> auto-picking Act 1, skipping Altar, starter party...",
+                        "Вводная дорога -> авто-выбор Акта 1, пропуск Алтаря, базовый отряд..."));
                 }
                 else
                 {
-                    SetPhase(ScenarioPhase.WaitingNewRunStart, "Загрузка начала новой игры (после катсцены)...");
+                    SetPhase(ScenarioPhase.WaitingNewRunStart, ModLoc.T(
+                        "Loading new game start (after cutscene)...",
+                        "Загрузка начала новой игры (после катсцены)..."));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogError($"[DevScenario] Ошибка запуска новой Экспедиции: {ex}");
-                _runtime.Ui.PushToast("Ошибка запуска новой игры (см. лог BepInEx).");
-                Abort($"Ошибка: {ex.Message}");
+                _log.LogError(ModLoc.T(
+                    $"[DevScenario] Error starting new Expedition: {ex}",
+                    $"[DevScenario] Ошибка запуска новой Экспедиции: {ex}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Error starting new game (see BepInEx log).",
+                    "Ошибка запуска новой игры (см. лог BepInEx)."));
+                Abort(ModLoc.T($"Error: {ex.Message}", $"Ошибка: {ex.Message}"));
             }
         }
 
@@ -456,9 +523,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (ProfileCheckpointCoordinator.IsInPlayableCampaignMode(mode))
             {
                 _phase = ScenarioPhase.Idle;
-                StatusText = $"Новая игра запущена ({mode}) в {DateTime.Now:HH:mm:ss}";
-                _runtime.Ui.PushToast("Новая игра запущена (после катсцены)!");
-                _log.LogInfo($"[DevScenario] Новая игра успешно загружена в режим {mode}.");
+                StatusText = ModLoc.T(
+                    $"New game started ({mode}) at {DateTime.Now:HH:mm:ss}",
+                    $"Новая игра запущена ({mode}) в {DateTime.Now:HH:mm:ss}");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "New game started (after cutscene)!",
+                    "Новая игра запущена (после катсцены)!"));
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] New game loaded successfully into mode {mode}.",
+                    $"[DevScenario] Новая игра успешно загружена в режим {mode}."));
 
                 if (_runtime.Net.IsHost && _runtime.Net.IsPartnerConnected)
                 {
@@ -484,9 +557,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 StopAutoDriveIfPresent();
                 _phase = ScenarioPhase.Idle;
                 _autoAdvanceToValley = false;
-                StatusText = $"Старт с Долины готов в {DateTime.Now:HH:mm:ss}";
-                _runtime.Ui.PushToast("Новая игра с Долины готова (Акт 1, 4 базовых героя)!");
-                _log.LogInfo("[DevScenario] Авто-переход в Долину завершён успешно.");
+                StatusText = ModLoc.T(
+                    $"Valley start ready at {DateTime.Now:HH:mm:ss}",
+                    $"Старт с Долины готов в {DateTime.Now:HH:mm:ss}");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "New game from Valley ready (Act 1, 4 starter heroes)!",
+                    "Новая игра с Долины готова (Акт 1, 4 базовых героя)!"));
+                _log.LogInfo(ModLoc.T(
+                    "[DevScenario] Auto-advance to Valley completed successfully.",
+                    "[DevScenario] Авто-переход в Долину завершён успешно."));
 
                 if (_runtime.Net.IsHost && _runtime.Net.IsPartnerConnected)
                 {
@@ -506,8 +585,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     if (!exiting)
                     {
                         _lastAutoActionAt = Time.unscaledTime;
-                        StatusText = "Пропуск Алтаря Надежды...";
-                        _log.LogInfo("[DevScenario] Пропускаю Алтарь Надежды (ExitAltar).");
+                        StatusText = ModLoc.T("Skipping Altar of Hope...", "Пропуск Алтаря Надежды...");
+                        _log.LogInfo(ModLoc.T(
+                            "[DevScenario] Skipping Altar of Hope (ExitAltar).",
+                            "[DevScenario] Пропускаю Алтарь Надежды (ExitAltar)."));
                         Traverse.Create(altarUi).Method("ExitAltar").GetValue();
                     }
                 }
@@ -528,8 +609,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (TryAutoClickEnterNodePrompt()) return;
 
                 StatusText = _passedCrossroads
-                    ? "Загрузка Долины..."
-                    : "Авто-проезд вводной дороги (Исповедь 1 -> Алтарь -> Перекрёсток)...";
+                    ? ModLoc.T("Loading Valley...", "Загрузка Долины...")
+                    : ModLoc.T(
+                        "Auto-driving prelude road (Confession 1 -> Altar -> Crossroads)...",
+                        "Авто-проезд вводной дороги (Исповедь 1 -> Алтарь -> Перекрёсток)...");
                 DriveStagecoachForwardForPrelude();
             }
         }
@@ -580,8 +663,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             _lastAutoActionAt = Time.unscaledTime;
             _bossConfirmTriggered = true;
-            StatusText = "Авто-выбор Исповеди 1 («Отрицание»)...";
-            _log.LogInfo("[DevScenario] Авто-выбор Исповеди 1 (brain) в BossSelectWidgetBhv.");
+            StatusText = ModLoc.T("Auto-selecting Confession 1 ('Denial')...", "Авто-выбор Исповеди 1 («Отрицание»)...");
+            _log.LogInfo(ModLoc.T(
+                "[DevScenario] Auto-selecting Confession 1 (brain) in BossSelectWidgetBhv.",
+                "[DevScenario] Авто-выбор Исповеди 1 (brain) в BossSelectWidgetBhv."));
 
             Traverse.Create(bossSelect).Method("OnBossSelect", new[] { typeof(SelectBossOptionBhv) }).GetValue(chosen);
             Traverse.Create(bossSelect).Method("OnConfirm").GetValue();
@@ -597,8 +682,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (Time.unscaledTime - _lastAutoActionAt < 0.6f) return true;
 
             _lastAutoActionAt = Time.unscaledTime;
-            StatusText = "Авто-вход в узел (Алтарь / Перекрёсток)...";
-            _log.LogInfo("[DevScenario] Авто-нажатие EnterNodeScreenWidgetBhv.OnInteractButton().");
+            StatusText = ModLoc.T("Auto-entering node (Altar / Crossroads)...", "Авто-вход в узел (Алтарь / Перекрёсток)...");
+            _log.LogInfo(ModLoc.T(
+                "[DevScenario] Auto-clicking EnterNodeScreenWidgetBhv.OnInteractButton().",
+                "[DevScenario] Авто-нажатие EnterNodeScreenWidgetBhv.OnInteractButton()."));
             Traverse.Create(enterWidget).Method("OnInteractButton").GetValue();
             return true;
         }
@@ -613,7 +700,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (_enteredCrossroadsAt < 0f)
             {
                 _enteredCrossroadsAt = Time.unscaledTime;
-                StatusText = "Перекрёсток: подбор 4 базовых героев...";
+                StatusText = ModLoc.T("Crossroads: picking 4 starter heroes...", "Перекрёсток: подбор 4 базовых героев...");
                 return;
             }
 
@@ -683,8 +770,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 _crossroadsPopulated = true;
                 _confirmCrossroadsAt = Time.unscaledTime + 0.40f;
-                StatusText = "Перекрёсток: базовый отряд выбран, выезд в Долину...";
-                _log.LogInfo($"[DevScenario] Авто-выбраны 4 базовых героя: [{string.Join(", ", chosenGuids)}]");
+                StatusText = ModLoc.T(
+                    "Crossroads: starter party selected, heading to Valley...",
+                    "Перекрёсток: базовый отряд выбран, выезд в Долину...");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Auto-picked 4 starter heroes: [{string.Join(", ", chosenGuids)}]",
+                    $"[DevScenario] Авто-выбраны 4 базовых героя: [{string.Join(", ", chosenGuids)}]"));
                 return;
             }
 
@@ -692,7 +783,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 _confirmCrossroadsAt = -1f;
                 _passedCrossroads = true;
-                _log.LogInfo("[DevScenario] Подтверждаю отряд на Перекрёстке (ConfirmRosterSelection).");
+                _log.LogInfo(ModLoc.T(
+                    "[DevScenario] Confirming party at Crossroads (ConfirmRosterSelection).",
+                    "[DevScenario] Подтверждаю отряд на Перекрёстке (ConfirmRosterSelection)."));
                 hs.ConfirmRosterSelection();
             }
         }
@@ -742,7 +835,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 var gt = Singleton<GameTypeMgr>.Instance;
                 if (gm == null || gt == null || gm.IsChangingState())
                 {
-                    _runtime.Ui.PushToast("Не удалось запустить бой: GameModeMgr занят.");
+                    _runtime.Ui.PushToast(ModLoc.T(
+                        "Failed to start combat: GameModeMgr is busy.",
+                        "Не удалось запустить бой: GameModeMgr занят."));
                     return false;
                 }
 
@@ -755,13 +850,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
 
                 gm.SetMode(GameModeType.COMBAT, isLoad: false, transitionOverride: null, showTransitionThrobberOverride: null, unloadEverything: false, isGameOverTransition: false);
-                _log.LogInfo($"[DevScenario] Запущен бой '{battleConfigId}' через SetCombatScenario + SetMode(COMBAT).");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Started combat '{battleConfigId}' via SetCombatScenario + SetMode(COMBAT).",
+                    $"[DevScenario] Запущен бой '{battleConfigId}' через SetCombatScenario + SetMode(COMBAT)."));
                 return true;
             }
             catch (Exception ex)
             {
-                _log.LogError($"[DevScenario] Ошибка запуска боя '{battleConfigId}': {ex}");
-                _runtime.Ui.PushToast($"Ошибка запуска боя: {ex.Message}");
+                _log.LogError(ModLoc.T(
+                    $"[DevScenario] Error starting combat '{battleConfigId}': {ex}",
+                    $"[DevScenario] Ошибка запуска боя '{battleConfigId}': {ex}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    $"Error starting combat: {ex.Message}",
+                    $"Ошибка запуска боя: {ex.Message}"));
                 return false;
             }
         }
@@ -849,13 +950,19 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     null,
                     glowColor);
 
-                _log.LogInfo($"[DevScenario] Запущено событие страждущих (tags=[{string.Join(", ", drawTags)}], battleTable={battleTableId}).");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevScenario] Triggered Assistance Encounter (tags=[{string.Join(", ", drawTags)}], battleTable={battleTableId}).",
+                    $"[DevScenario] Запущено событие страждущих (tags=[{string.Join(", ", drawTags)}], battleTable={battleTableId})."));
                 return true;
             }
             catch (Exception ex)
             {
-                _log.LogError($"[DevScenario] Ошибка запуска события страждущих: {ex}");
-                _runtime.Ui.PushToast($"Ошибка запуска страждущих: {ex.Message}");
+                _log.LogError(ModLoc.T(
+                    $"[DevScenario] Error triggering Assistance Encounter: {ex}",
+                    $"[DevScenario] Ошибка запуска события страждущих: {ex}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    $"Error starting Assistance Encounter: {ex.Message}",
+                    $"Ошибка запуска страждущих: {ex.Message}"));
                 return false;
             }
         }

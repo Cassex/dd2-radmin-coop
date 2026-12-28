@@ -20,6 +20,7 @@ using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Voting;
@@ -292,7 +293,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 StopPassengerInternalMotion(vehicle);
             }
-            _log.LogInfo($"[RoadSync] Статус водителя обновлён: IsLocalPlayerDriver={amDriver}");
+            _log.LogInfo(ModLoc.T(
+                $"[RoadSync] Driver status updated: IsLocalPlayerDriver={amDriver}",
+                $"[RoadSync] Статус водителя обновлён: IsLocalPlayerDriver={amDriver}"));
         }
 
         private static void RestoreVehicleDrivingMode(StageCoachVehicleControlBhv vehicle)
@@ -347,12 +350,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 OnDriverChangedLocally();
                 _broadcastRules?.Invoke();
                 string who = rules.DriverPeerId == SessionRules.HostPeerId ? _net.LocalPlayerName : _net.PartnerName;
-                _log.LogInfo($"[RoadSync] Руль передан -> {who} (DriverPeerId={rules.DriverPeerId})");
-                _pushToast($"За рулём дилижанса теперь: {who}");
+                _log.LogInfo(ModLoc.T(
+                    $"[RoadSync] Wheel passed -> {who} (DriverPeerId={rules.DriverPeerId})",
+                    $"[RoadSync] Руль передан -> {who} (DriverPeerId={rules.DriverPeerId})"));
+                _pushToast(ModLoc.T(
+                    $"Now driving the stagecoach: {who}",
+                    $"За рулём дилижанса теперь: {who}"));
             }
             else
             {
-                _log.LogInfo("[RoadSync] Гость запросил передачу/возврат руля у Хоста.");
+                _log.LogInfo(ModLoc.T(
+                    "[RoadSync] Guest requested wheel transfer from Host.",
+                    "[RoadSync] Гость запросил передачу/возврат руля у Хоста."));
                 _net.SendReliable(PacketType.DriverTransferRequest);
             }
         }
@@ -512,13 +521,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                         w.Put(pos.x);
                         w.Put(pos.z);
                     });
-                    _log.LogInfo($"[RoadSync] Отправлена синхронизация активной развилки Гостю (state={state}, pos={pos.x:F1},{pos.z:F1}).");
+                    _log.LogInfo(ModLoc.T(
+                        $"[RoadSync] Sent active intersection sync to Guest (state={state}, pos={pos.x:F1},{pos.z:F1}).",
+                        $"[RoadSync] Отправлена синхронизация активной развилки Гостю (state={state}, pos={pos.x:F1},{pos.z:F1})."));
                     return;
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[RoadSync] Ошибка BroadcastActiveIntersectionIfAny: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[RoadSync] Error in BroadcastActiveIntersectionIfAny: {ex.Message}",
+                    $"[RoadSync] Ошибка BroadcastActiveIntersectionIfAny: {ex.Message}"));
             }
         }
 
@@ -638,7 +651,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[RoadSync] Ошибка применения дорожного события '{roadEventId}': {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[RoadSync] Error applying road event '{roadEventId}': {ex.Message}",
+                    $"[RoadSync] Ошибка применения дорожного события '{roadEventId}': {ex.Message}"));
             }
         }
 
@@ -907,7 +922,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 if (initiatorPeerId == SessionRules.GuestPeerId)
                 {
-                    _net.SendReliable(PacketType.ToastNotice, w => w.Put("Дорога на развилке уже выбрана"));
+                    _net.SendReliable(PacketType.ToastNotice, w => w.Put(ModLoc.T(
+                        "Road fork has already been chosen",
+                        "Дорога на развилке уже выбрана")));
                 }
                 return;
             }
@@ -940,7 +957,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                 }
                 if (!IsExactActivePartyPermutation(pkt.OrderedActorGuids))
                 {
-                    _log.LogWarning("[RoadSync] Отклонён некорректный порядок героев от Гостя.");
+                    _log.LogWarning(ModLoc.T(
+                        "[RoadSync] Rejected invalid hero order from Guest.",
+                        "[RoadSync] Отклонён некорректный порядок героев от Гостя."));
                     BroadcastCurrentPartyOrder();
                     return;
                 }
@@ -958,14 +977,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
                     OrderedActorGuids = pkt.OrderedActorGuids
                 }.Write);
                 _softResync.BroadcastAuthoritativeSoftPatch("party-order-guest");
-                _pushToast($"{_net.PartnerName} изменил порядок героев в отряде");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} reordered the party",
+                    $"{_net.PartnerName} изменил порядок героев в отряде"));
                 return;
             }
 
             ApplyPartyOrderLocally(pkt.OrderedActorGuids);
             if (pkt.SenderPeerId != _net.LocalPeerId)
             {
-                _pushToast($"{_net.PartnerName} изменил порядок героев в отряде");
+                _pushToast(ModLoc.T(
+                    $"{_net.PartnerName} reordered the party",
+                    $"{_net.PartnerName} изменил порядок героев в отряде"));
             }
         }
 
@@ -1034,7 +1057,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[RoadSync] Ошибка применения порядка отряда: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[RoadSync] Error applying party order: {ex.Message}",
+                    $"[RoadSync] Ошибка применения порядка отряда: {ex.Message}"));
             }
             finally
             {
@@ -1087,7 +1112,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             {
                 _pendingForkOptionIndex = winningOptionIndex;
                 _pendingForkOptionQueuedAt = Time.unscaledTime;
-                _log.LogInfo($"[RoadSync] Выбор развилки #{winningOptionIndex} поставлен в очередь до появления иконок развилки.");
+                _log.LogInfo(ModLoc.T(
+                    $"[RoadSync] Road fork choice #{winningOptionIndex} queued until fork icons appear.",
+                    $"[RoadSync] Выбор развилки #{winningOptionIndex} поставлен в очередь до появления иконок развилки."));
             }
         }
 
@@ -1109,7 +1136,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[RoadSync] Не удалось применить выбор развилки #{winningOptionIndex}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[RoadSync] Failed to apply fork choice #{winningOptionIndex}: {ex.Message}",
+                    $"[RoadSync] Не удалось применить выбор развилки #{winningOptionIndex}: {ex.Message}"));
                 return false;
             }
             finally
@@ -1330,7 +1359,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Road
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[RoadSync] Ошибка воспроизведения реплики героя ({pkt.BarkKey}): {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[RoadSync] Error playing hero bark ({pkt.BarkKey}): {ex.Message}",
+                    $"[RoadSync] Ошибка воспроизведения реплики героя ({pkt.BarkKey}): {ex.Message}"));
             }
             finally
             {

@@ -8,6 +8,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 
@@ -98,7 +99,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
 
             CoopDiagLog.Write("TRANSITION_COMMIT_IN", $"id={commit.TransitionId} kind={commit.Kind} target={commit.TargetMode} ctx={commit.ContextKey}");
-            _logger.LogInfo($"[Transition] Принят переход #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode}");
+            _logger.LogInfo(ModLoc.T(
+                $"[Transition] Accepted transition #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode}",
+                $"[Transition] Принят переход #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode}"));
 
             if (commit.RngBundleCompressed != null && commit.RngBundleCompressed.Length > 0)
             {
@@ -122,7 +125,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             commit.RngBundleCompressed = TryCaptureCompressedRngBundle() ?? Array.Empty<byte>();
             CoopDiagLog.Write("TRANSITION_COMMIT_OUT", $"id={commit.TransitionId} kind={commit.Kind} from={commit.SenderPeerId} target={commit.TargetMode} ctx={commit.ContextKey} rngBytes={commit.RngBundleCompressed.Length}");
-            _logger.LogInfo($"[Transition] Хост подтвердил переход #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode} (от peer {commit.SenderPeerId})");
+            _logger.LogInfo(ModLoc.T(
+                $"[Transition] Host committed transition #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode} (from peer {commit.SenderPeerId})",
+                $"[Transition] Хост подтвердил переход #{commit.TransitionId}: {commit.Kind} -> {commit.TargetMode} (от peer {commit.SenderPeerId})"));
 
             _net.SendReliable(PacketType.SceneTransitionCommit, commit.Write);
             return true;
@@ -146,7 +151,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"[Transition] Не удалось упаковать RNG-снимок перехода: {ex.Message}");
+                _logger.LogWarning(ModLoc.T(
+                    $"[Transition] Failed to pack transition RNG snapshot: {ex.Message}",
+                    $"[Transition] Не удалось упаковать RNG-снимок перехода: {ex.Message}"));
                 return Array.Empty<byte>();
             }
         }
@@ -167,7 +174,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                _logger.LogWarning($"[Transition] Не удалось применить RNG-снимок перехода: {ex.Message}");
+                _logger.LogWarning(ModLoc.T(
+                    $"[Transition] Failed to apply transition RNG snapshot: {ex.Message}",
+                    $"[Transition] Не удалось применить RNG-снимок перехода: {ex.Message}"));
             }
         }
     }

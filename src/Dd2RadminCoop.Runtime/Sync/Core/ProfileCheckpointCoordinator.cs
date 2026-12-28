@@ -15,6 +15,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -66,7 +67,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             _net.IncomingSaveAssembler.ChunkProgress += (cp, got, total) =>
             {
-                LastTransferStatus = $"Загрузка профиля Хоста #{cp}: {got}/{total}";
+                LastTransferStatus = ModLoc.T(
+                    $"Downloading Host profile #{cp}: {got}/{total}",
+                    $"Загрузка профиля Хоста #{cp}: {got}/{total}");
             };
             _net.IncomingSaveAssembler.BundleCompleted += OnGuestBundleCompleted;
             _net.IncomingSaveAssembler.BundleFailed += OnGuestBundleFailed;
@@ -83,13 +86,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
         private void OnGuestBundleFailed(SaveBundleMetadata meta, string reason)
         {
-            _log.LogWarning($"[Checkpoint] Сбой сборки архива сейва #{meta?.CheckpointId ?? 0}: {reason}");
+            _log.LogWarning(ModLoc.T(
+                $"[Checkpoint] Failed to assemble save archive #{meta?.CheckpointId ?? 0}: {reason}",
+                $"[Checkpoint] Сбой сборки архива сейва #{meta?.CheckpointId ?? 0}: {reason}"));
             _guestPendingMeta = null;
             _guestPendingBundle = null;
             _guestWaitingMainMenuToContinue = false;
             _guestPendingLoadedAckCheckpointId = 0;
             _guestFlowStartedAt = -1f;
-            LastTransferStatus = $"Ошибка загрузки сейва: {reason}";
+            LastTransferStatus = ModLoc.T($"Save download error: {reason}", $"Ошибка загрузки сейва: {reason}");
 
             if (_net.IsGuest && _net.IsPartnerConnected
                 && _guestBundleFailRetries < 3
@@ -97,7 +102,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 _guestBundleFailRetries++;
                 _guestLastAutoRetryAt = Time.unscaledTime;
-                _log.LogInfo($"[Checkpoint] Автоповтор запроса сейва Хоста (попытка {_guestBundleFailRetries}/3).");
+                _log.LogInfo(ModLoc.T(
+                    $"[Checkpoint] Auto-retrying Host save request (attempt {_guestBundleFailRetries}/3).",
+                    $"[Checkpoint] Автоповтор запроса сейва Хоста (попытка {_guestBundleFailRetries}/3)."));
                 _net.SendReliable(PacketType.ForceSyncRequest, w => w.Put(true));
             }
         }
@@ -155,7 +162,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _hostPendingReason = reason ?? "sync";
             _hostPendingRequestedAt = Time.unscaledTime;
             _hostSaveTriggered = false;
-            LastTransferStatus = $"Подготовка сохранения ({_hostPendingReason})...";
+            LastTransferStatus = ModLoc.T(
+                $"Preparing save ({_hostPendingReason})...",
+                $"Подготовка сохранения ({_hostPendingReason})...");
         }
 
         public void Reset()
@@ -195,7 +204,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_awaitingCheckpointAckId > 0 && Time.unscaledTime >= _awaitingCheckpointAckUntil)
             {
-                _log.LogWarning($"[Checkpoint] Таймаут ожидания ACK от Гостя для чекпоинта #{_awaitingCheckpointAckId} (25 с).");
+                _log.LogWarning(ModLoc.T(
+                    $"[Checkpoint] Timeout waiting for Guest ACK on checkpoint #{_awaitingCheckpointAckId} (25s).",
+                    $"[Checkpoint] Таймаут ожидания ACK от Гостя для чекпоинта #{_awaitingCheckpointAckId} (25 с)."));
                 _awaitingCheckpointAckId = 0;
                 _awaitingCheckpointAckUntil = -1f;
             }
@@ -209,11 +220,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             // Safety timeout if Host was stuck in a scene transition or save lock
             if (Time.unscaledTime - _hostPendingRequestedAt > 20f)
             {
-                _log.LogWarning($"[Checkpoint] Таймаут подготовки сохранения Хоста ({_hostPendingReason}) — сброс.");
+                _log.LogWarning(ModLoc.T(
+                    $"[Checkpoint] Host save preparation timeout ({_hostPendingReason}) — resetting.",
+                    $"[Checkpoint] Таймаут подготовки сохранения Хоста ({_hostPendingReason}) — сброс."));
                 _hostPendingSend = false;
                 _hostSaveTriggered = false;
                 IsWaitingCombatSafeBoundary = false;
-                LastTransferStatus = "Таймаут подготовки сохранения";
+                LastTransferStatus = ModLoc.T("Save preparation timeout", "Таймаут подготовки сохранения");
                 return;
             }
 
@@ -226,7 +239,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 IsWaitingCombatSafeBoundary = false;
                 // Host is still in MAIN_MENU; wait until Host enters ALTAR_OF_HOPE / HERO_SELECT / Continue
-                LastTransferStatus = "Ожидание входа Хоста в кампанию (Алтарь / Продолжить)...";
+                LastTransferStatus = ModLoc.T(
+                    "Waiting for Host to enter campaign (Altar / Continue)...",
+                    "Ожидание входа Хоста в кампанию (Алтарь / Продолжить)...");
                 return;
             }
 
@@ -240,7 +255,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     && Time.unscaledTime - _hostPendingRequestedAt < 3.0f)
                 {
                     IsWaitingCombatSafeBoundary = true;
-                    LastTransferStatus = "Ожидание завершения анимации хода перед сохранением...";
+                    LastTransferStatus = ModLoc.T(
+                        "Waiting for turn animation to finish before saving...",
+                        "Ожидание завершения анимации хода перед сохранением...");
                     return;
                 }
 
@@ -252,7 +269,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
                 catch (Exception ex)
                 {
-                    _log.LogWarning($"[Checkpoint] Предупреждение при сохранении режима {mode}: {ex.Message}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[Checkpoint] Warning saving mode {mode}: {ex.Message}",
+                        $"[Checkpoint] Предупреждение при сохранении режима {mode}: {ex.Message}"));
                 }
                 _hostSaveTriggered = true;
                 _hostSaveTriggeredAt = Time.unscaledTime;
@@ -272,7 +291,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 string profilesRoot = SaveUtils.PROFILES_SAVE_ROOT_PATH;
                 if (string.IsNullOrEmpty(profilesRoot) || !Directory.Exists(profilesRoot))
                 {
-                    _log.LogWarning($"[Checkpoint] Папка профилей не найдена: {profilesRoot}");
+                    _log.LogWarning(ModLoc.T(
+                        $"[Checkpoint] Profiles folder not found: {profilesRoot}",
+                        $"[Checkpoint] Папка профилей не найдена: {profilesRoot}"));
                     return;
                 }
 
@@ -313,11 +334,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _hostLastCheckpointSentAt = Time.unscaledTime;
                 _awaitingCheckpointAckId = cpId;
                 _awaitingCheckpointAckUntil = Time.unscaledTime + 25.0f;
-                LastTransferStatus = $"Сейв #{cpId} отправлен ({compressed.Length / 1024} КБ)";
+                LastTransferStatus = ModLoc.T(
+                    $"Save #{cpId} sent ({compressed.Length / 1024} KB)",
+                    $"Сейв #{cpId} отправлен ({compressed.Length / 1024} КБ)");
             }
             catch (Exception ex)
             {
-                _log.LogError($"[Checkpoint] Ошибка упаковки сейва Хоста: {ex}");
+                _log.LogError(ModLoc.T(
+                    $"[Checkpoint] Error packing Host save: {ex}",
+                    $"[Checkpoint] Ошибка упаковки сейва Хоста: {ex}"));
             }
         }
 
@@ -370,8 +395,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _guestLastReturnToMenuAt = -999f;
             _guestFlowStartedAt = Time.unscaledTime;
             CurrentCheckpointId = meta.CheckpointId;
-            LastTransferStatus = $"Сейв #{meta.CheckpointId} получен, применение...";
-            _log.LogInfo($"[Checkpoint] Получен чекпоинт #{meta.CheckpointId} (режим Хоста: {meta.HostGameMode}, файлов: {meta.FileCount}).");
+            LastTransferStatus = ModLoc.T(
+                $"Save #{meta.CheckpointId} received, applying...",
+                $"Сейв #{meta.CheckpointId} получен, применение...");
+            _log.LogInfo(ModLoc.T(
+                $"[Checkpoint] Received checkpoint #{meta.CheckpointId} (Host mode: {meta.HostGameMode}, files: {meta.FileCount}).",
+                $"[Checkpoint] Получен чекпоинт #{meta.CheckpointId} (режим Хоста: {meta.HostGameMode}, файлов: {meta.FileCount})."));
         }
 
         private void TickGuest()
@@ -382,13 +411,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (guestFlowActive && _guestFlowStartedAt > 0f && Time.unscaledTime - _guestFlowStartedAt > 28f)
             {
-                _log.LogWarning("[Checkpoint] Таймаут загрузки чекпоинта на Госте (28 с) — сбрасываю состояние ожидания.");
+                _log.LogWarning(ModLoc.T(
+                    "[Checkpoint] Guest checkpoint load timeout (28s) — resetting wait state.",
+                    "[Checkpoint] Таймаут загрузки чекпоинта на Госте (28 с) — сбрасываю состояние ожидания."));
                 _guestPendingBundle = null;
                 _guestPendingMeta = null;
                 _guestWaitingMainMenuToContinue = false;
                 _guestPendingLoadedAckCheckpointId = 0;
                 _guestFlowStartedAt = -1f;
-                LastTransferStatus = "Таймаут загрузки — нажмите «⟳ Перезагрузка» ещё раз";
+                LastTransferStatus = ModLoc.T(
+                    "Load timeout — click '⟳ Reload' again",
+                    "Таймаут загрузки — нажмите «⟳ Перезагрузка» ещё раз");
                 return;
             }
 
@@ -418,7 +451,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     string guestProfilesDir = SaveUtils.PROFILES_SAVE_ROOT_PATH;
                     if (!SaveSandboxPatch.IsSandboxActive || !SaveSandboxPatch.IsPathInsideSandbox(guestProfilesDir))
                     {
-                        _log.LogError($"[Checkpoint] КРИТИЧНО: распаковка заблокирована — путь вне песочницы гостя (active={SaveSandboxPatch.IsSandboxActive}, dir='{guestProfilesDir}').");
+                        _log.LogError(ModLoc.T(
+                            $"[Checkpoint] CRITICAL: unpack blocked — path outside Guest sandbox (active={SaveSandboxPatch.IsSandboxActive}, dir='{guestProfilesDir}').",
+                            $"[Checkpoint] КРИТИЧНО: распаковка заблокирована — путь вне песочницы гостя (active={SaveSandboxPatch.IsSandboxActive}, dir='{guestProfilesDir}')."));
                         _guestPendingMeta = null;
                         return;
                     }
@@ -437,7 +472,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
                 catch (Exception ex)
                 {
-                    _log.LogError($"[Checkpoint] Ошибка распаковки сейва в песочницу гостя: {ex}");
+                    _log.LogError(ModLoc.T(
+                        $"[Checkpoint] Error unpacking save into Guest sandbox: {ex}",
+                        $"[Checkpoint] Ошибка распаковки сейва в песочницу гостя: {ex}"));
                 }
                 finally
                 {
@@ -456,12 +493,14 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         out SaveUtils.SaveValidationAction validation,
                         out SaveUtils.SaveFailureReason failure);
 
-                    _log.LogInfo($"[Checkpoint] Гость запускает Continue: started={started}, validation={validation}, failure={failure}");
+                    _log.LogInfo(ModLoc.T(
+                        $"[Checkpoint] Guest starting Continue: started={started}, validation={validation}, failure={failure}",
+                        $"[Checkpoint] Гость запускает Continue: started={started}, validation={validation}, failure={failure}"));
                     if (started)
                     {
                         _guestWaitingMainMenuToContinue = false;
                         _guestPendingLoadedAckCheckpointId = CurrentCheckpointId;
-                        LastTransferStatus = "Загрузка сцены Хоста...";
+                        LastTransferStatus = ModLoc.T("Loading Host scene...", "Загрузка сцены Хоста...");
                     }
                 }
                 return;
@@ -475,10 +514,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 _guestFlowStartedAt = -1f;
                 _guestBundleFailRetries = 0;
                 IsGuestSyncedInRun = true;
-                LastTransferStatus = "Синхронизировано с Хостом";
+                LastTransferStatus = ModLoc.T("Synced with Host", "Синхронизировано с Хостом");
                 _net.SendReliable(PacketType.SaveTransferLoadedAck, w => w.Put(cpId));
                 CheckpointApplied?.Invoke();
-                _log.LogInfo($"[Checkpoint] Гость завершил загрузку сцены ({mode}) и отправил ACK для чекпоинта #{cpId}.");
+                _log.LogInfo(ModLoc.T(
+                    $"[Checkpoint] Guest finished loading scene ({mode}) and sent ACK for checkpoint #{cpId}.",
+                    $"[Checkpoint] Гость завершил загрузку сцены ({mode}) и отправил ACK для чекпоинта #{cpId}."));
             }
         }
 
@@ -513,12 +554,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (nodesReset > 0)
                 {
                     CoopDiagLog.Write("CP_SANITIZE_MAP", $"files={filesPatched} nodesReset={nodesReset}");
-                    _log.LogInfo($"[Checkpoint] В песочнице Гостя сброшено {nodesReset} активных дорожных узлов (Triggered -> None) в {filesPatched} map.json для корректного входа в текущий узел Хоста.");
+                    _log.LogInfo(ModLoc.T(
+                        $"[Checkpoint] Reset {nodesReset} active road nodes (Triggered -> None) across {filesPatched} map.json in Guest sandbox.",
+                        $"[Checkpoint] В песочнице Гостя сброшено {nodesReset} активных дорожных узлов (Triggered -> None) в {filesPatched} map.json для корректного входа в текущий узел Хоста."));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[Checkpoint] Предупреждение при санитизации map.json Гостя: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[Checkpoint] Warning sanitizing Guest map.json: {ex.Message}",
+                    $"[Checkpoint] Предупреждение при санитизации map.json Гостя: {ex.Message}"));
             }
         }
 

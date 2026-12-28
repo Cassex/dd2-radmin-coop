@@ -4,6 +4,7 @@ using System.Linq;
 using Assets.Code.Game;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Voting;
@@ -34,8 +35,8 @@ namespace Dd2RadminCoop.Plugin.UI
         private Vector2 _hudDragOffset;
         private string _ipInput = "26.0.0.1";
         private string _portInput = "26952";
-        private string _nameInput = "Игрок";
-        private string _detectedRadminIp = "не обнаружен";
+        private string _nameInput = "Player";
+        private string _detectedRadminIp = "not detected";
         private float _nextIpRefresh;
         private Vector2 _connTabScroll;
         private Vector2 _rulesTabScroll;
@@ -92,6 +93,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private bool _hudShowQuickControls;
         private bool _hudCachedMyAfk;
         private bool _hudCachedIsDriver;
+        private ModLanguage _hudCachedLang = (ModLanguage)255;
         private string _hudAfkBtnLabel = string.Empty;
 
         public CoopUiController(Dd2RadminCoopRuntime runtime)
@@ -207,7 +209,7 @@ namespace Dd2RadminCoop.Plugin.UI
             if (string.IsNullOrEmpty(message)) return false;
             string m = message.ToLowerInvariant();
 
-            // Errors, failures, version mismatch, disconnect / connection loss
+            // Errors, failures, version mismatch, disconnect / connection loss (EN & RU)
             if (m.Contains("ошибк")
                 || m.Contains("не удалось")
                 || m.Contains("недоступен")
@@ -215,12 +217,21 @@ namespace Dd2RadminCoop.Plugin.UI
                 || m.Contains("отключил")
                 || m.Contains("связь с хостом потеряна")
                 || m.Contains("вышел из сессии")
-                || m.Contains("таймаут"))
+                || m.Contains("таймаут")
+                || m.Contains("error")
+                || m.Contains("failed")
+                || m.Contains("unavailable")
+                || m.Contains("version mismatch")
+                || m.Contains("incompatible")
+                || m.Contains("disconnect")
+                || m.Contains("connection to host lost")
+                || m.Contains("left the session")
+                || m.Contains("timeout"))
             {
                 return true;
             }
 
-            // Key gameplay statuses: Confession boss signature, AFK, wheel transfer, hero request, end-run confirmation
+            // Key gameplay statuses: Confession boss signature, AFK, wheel transfer, hero request, end-run confirmation (EN & RU)
             if (m.Contains("подпис")
                 || m.Contains("afk")
                 || m.Contains("руль")
@@ -229,13 +240,35 @@ namespace Dd2RadminCoop.Plugin.UI
                 || m.Contains("запрос на героя")
                 || m.Contains("хочет взять героя")
                 || m.Contains("попросил героя")
+                || m.Contains("просит передать героя")
                 || m.Contains("забрать надежду")
-                || m.Contains("завершить поход"))
+                || m.Contains("завершить поход")
+                || m.Contains("sign")
+                || m.Contains("wheel")
+                || m.Contains("driver")
+                || m.Contains("driving")
+                || m.Contains("hero request")
+                || m.Contains("requesting hero")
+                || m.Contains("collect hope")
+                || m.Contains("end the expedition")
+                || m.Contains("end run"))
             {
                 return true;
             }
 
             return false;
+        }
+
+        private void SetLanguage(ModLanguage lang)
+        {
+            if (ModLoc.Current == lang) return;
+            ModLoc.Current = lang;
+            if (CorePlugin?.Settings?.Language != null)
+            {
+                CorePlugin.Settings.Language.Value = ModLoc.ToConfigCode(lang);
+            }
+            _nextHudRefreshAt = 0f;
+            RefreshDetectedRadminIp();
         }
 
         public void TickUi()
@@ -247,7 +280,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (!_loggedUpdate)
                 {
                     _loggedUpdate = true;
-                    CorePlugin.LogInfo("[UI] CoopUiController.TickUi() активен.");
+                    CorePlugin.LogInfo(ModLoc.T(
+                        "[UI] CoopUiController.TickUi() active.",
+                        "[UI] CoopUiController.TickUi() активен."));
                 }
 
                 if (CoopInput.WasKeyPressedThisFrame(CorePlugin.Settings.MenuHotkey.Value))
@@ -311,7 +346,7 @@ namespace Dd2RadminCoop.Plugin.UI
                     _pendingDeleteSnapshotPath = null;
                     DevSaveSnapshotService.DeleteSnapshot(delPath, CorePlugin.Logger);
                     _nextDevSnapshotsRefresh = 0f;
-                    PushToast("Сохранённый снимок удалён.");
+                    PushToast(ModLoc.T("Saved snapshot deleted.", "Сохранённый снимок удалён."));
                 }
 
                 if (_menuOpen && _selectedTab == 2 && Time.unscaledTime >= _nextDevSnapshotsRefresh)
@@ -330,14 +365,16 @@ namespace Dd2RadminCoop.Plugin.UI
             }
             catch (Exception ex)
             {
-                CorePlugin.LogError($"[UI] Ошибка в TickUi: {ex}");
+                CorePlugin.LogError(ModLoc.T($"[UI] Error in TickUi: {ex}", $"[UI] Ошибка в TickUi: {ex}"));
             }
         }
 
         private void RefreshDetectedRadminIp()
         {
             RadminLanDiscovery.GetLocalLanAddresses(out string radminIp);
-            _detectedRadminIp = !string.IsNullOrEmpty(radminIp) ? radminIp : "не найден (запустите Radmin VPN)";
+            _detectedRadminIp = !string.IsNullOrEmpty(radminIp)
+                ? radminIp
+                : ModLoc.T("not found (launch Radmin VPN)", "не найден (запустите Radmin VPN)");
         }
 
         private void EnsureStyles()
@@ -475,7 +512,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (!_loggedGui)
                 {
                     _loggedGui = true;
-                    CorePlugin.LogInfo($"[UI] CoopUiController.DrawOnGui() активен (экран {Screen.width}x{Screen.height}).");
+                    CorePlugin.LogInfo(ModLoc.T(
+                        $"[UI] CoopUiController.DrawOnGui() active (screen {Screen.width}x{Screen.height}).",
+                        $"[UI] CoopUiController.DrawOnGui() активен (экран {Screen.width}x{Screen.height})."));
                 }
 
                 EnsureStyles();
@@ -509,12 +548,14 @@ namespace Dd2RadminCoop.Plugin.UI
                     _windowRect.y = Mathf.Clamp(_windowRect.y, 8f, Mathf.Max(8f, Screen.height - _windowRect.height - 8f));
 
                     _windowRect = GUILayout.Window(269520, _windowRect, DrawMainMenuWindow,
-                        $"DD2 Radmin Co-op v{Dd2RadminCoopRuntime.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]", _windowStyle);
+                        ModLoc.T(
+                            $"DD2 Radmin Co-op v{Dd2RadminCoopRuntime.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — hide]",
+                            $"DD2 Radmin Co-op v{Dd2RadminCoopRuntime.PluginVersion}  [{CorePlugin.Settings.MenuHotkey.Value} — скрыть]"), _windowStyle);
                 }
             }
             catch (Exception ex)
             {
-                CorePlugin.LogError($"[UI] Ошибка в DrawOnGui: {ex}");
+                CorePlugin.LogError(ModLoc.T($"[UI] Error in DrawOnGui: {ex}", $"[UI] Ошибка в DrawOnGui: {ex}"));
             }
         }
 
@@ -526,12 +567,14 @@ namespace Dd2RadminCoop.Plugin.UI
             float now = Time.unscaledTime;
             bool myAfk = net.IsHost || net.Role == TransportRole.Offline ? rules.HostAfkDelegated : rules.GuestAfkDelegated;
             bool isDriver = rules.DriverPeerId == net.LocalPeerId;
+            ModLanguage curLang = ModLoc.Current;
 
             bool stateChanged = net.Role != _hudCachedRole
                 || net.IsPartnerConnected != _hudCachedConnected
                 || mode != _hudCachedMode
                 || myAfk != _hudCachedMyAfk
-                || isDriver != _hudCachedIsDriver;
+                || isDriver != _hudCachedIsDriver
+                || curLang != _hudCachedLang;
 
             if (!stateChanged && now < _nextHudRefreshAt) return;
 
@@ -541,21 +584,32 @@ namespace Dd2RadminCoop.Plugin.UI
             _hudCachedMode = mode;
             _hudCachedMyAfk = myAfk;
             _hudCachedIsDriver = isDriver;
+            _hudCachedLang = curLang;
 
             string roleText = net.Role switch
             {
                 TransportRole.Hosting => net.IsPartnerConnected
-                    ? $"<color=#6ef78d>ХОСТ</color> | с {net.PartnerName} ({net.PartnerPingMs} мс)"
-                    : "<color=#ffd166>ХОСТ: ожидание друга в Radmin...</color>",
-                TransportRole.Connecting => "<color=#ffd166>ГОСТЬ: подключение...</color>",
-                TransportRole.ConnectedGuest => $"<color=#6ec6f7>ГОСТЬ</color> | у {net.PartnerName} ({net.PartnerPingMs} мс)",
-                _ => $"<color=#bbbbbb>Оффлайн</color> ({CorePlugin.Settings.MenuHotkey.Value} — кооп-меню)"
+                    ? ModLoc.T(
+                        $"<color=#6ef78d>HOST</color> | with {net.PartnerName} ({net.PartnerPingMs} ms)",
+                        $"<color=#6ef78d>ХОСТ</color> | с {net.PartnerName} ({net.PartnerPingMs} мс)")
+                    : ModLoc.T(
+                        "<color=#ffd166>HOST: waiting for partner in Radmin...</color>",
+                        "<color=#ffd166>ХОСТ: ожидание друга в Radmin...</color>"),
+                TransportRole.Connecting => ModLoc.T(
+                    "<color=#ffd166>GUEST: connecting...</color>",
+                    "<color=#ffd166>ГОСТЬ: подключение...</color>"),
+                TransportRole.ConnectedGuest => ModLoc.T(
+                    $"<color=#6ec6f7>GUEST</color> | at {net.PartnerName} ({net.PartnerPingMs} ms)",
+                    $"<color=#6ec6f7>ГОСТЬ</color> | у {net.PartnerName} ({net.PartnerPingMs} мс)"),
+                _ => ModLoc.T(
+                    $"<color=#bbbbbb>Offline</color> ({CorePlugin.Settings.MenuHotkey.Value} — co-op menu)",
+                    $"<color=#bbbbbb>Оффлайн</color> ({CorePlugin.Settings.MenuHotkey.Value} — кооп-меню)")
             };
             _hudLineTitle = $"<color=#888888>⋮⋮</color> <b>DD2 Co-op</b> — {roleText}";
 
             string transferStatus = CorePlugin.Checkpoints.LastTransferStatus;
             _hudLineStatus = (!string.IsNullOrEmpty(transferStatus) && net.Role != TransportRole.Offline)
-                ? $"Статус: {transferStatus}"
+                ? ModLoc.T($"Status: {transferStatus}", $"Статус: {transferStatus}")
                 : string.Empty;
 
             _hudLineMode = string.Empty;
@@ -569,29 +623,37 @@ namespace Dd2RadminCoop.Plugin.UI
             if (!net.IsPartnerConnected) return;
 
             string modeBadge = "<color=#6ef78d>Co-op v2</color>";
-            _hudLineMode = $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>";
+            _hudLineMode = ModLoc.T(
+                $"Mode: {modeBadge}  |  Esc pause: <color=#aaaaaa>off</color>",
+                $"Режим: {modeBadge}  |  Пауза Esc: <color=#aaaaaa>выкл</color>");
 
             if (mode == GameModeType.HERO_SELECT)
             {
-                _hudLineContext = "Перекрёсток: выбор героев 2+2 (в меню F8)";
+                _hudLineContext = ModLoc.T(
+                    "Crossroads: 2+2 hero assignment (in F8 menu)",
+                    "Перекрёсток: выбор героев 2+2 (в меню F8)");
             }
             else if (mode == GameModeType.DRIVING)
             {
-                string driverName = isDriver ? "Вы за рулём" : $"Рулит: {net.PartnerName}";
-                _hudLineContext = $"Дилижанс: <b>{driverName}</b>";
+                string driverName = isDriver
+                    ? ModLoc.T("You are driving", "Вы за рулём")
+                    : ModLoc.T($"Driver: {net.PartnerName}", $"Рулит: {net.PartnerName}");
+                _hudLineContext = ModLoc.T($"Stagecoach: <b>{driverName}</b>", $"Дилижанс: <b>{driverName}</b>");
             }
             else if (mode == GameModeType.COMBAT || mode == GameModeType.HERO_STORY_INTRO)
             {
                 string turnOwner = CorePlugin.CombatSync.GetCurrentTurnOwnerLabel();
                 if (!string.IsNullOrEmpty(turnOwner))
                 {
-                    _hudLineContext = $"Бой: <b>{turnOwner}</b>";
+                    _hudLineContext = ModLoc.T($"Combat: <b>{turnOwner}</b>", $"Бой: <b>{turnOwner}</b>");
                 }
             }
 
             _hudShowAfkLine = myAfk;
             _hudShowQuickControls = true;
-            _hudAfkBtnLabel = myAfk ? "✓ AFK: ВКЛ (вернуть)" : "AFK: отдать ход";
+            _hudAfkBtnLabel = myAfk
+                ? ModLoc.T("✓ AFK: ON (reclaim)", "✓ AFK: ВКЛ (вернуть)")
+                : ModLoc.T("AFK: pass turn", "AFK: отдать ход");
         }
 
         private void DrawHudCorner()
@@ -714,14 +776,19 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (_hudShowAfkLine)
             {
-                if (isRepaint) GUI.Label(new Rect(curX, curY, contentW, rowH), "<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>", _hudSmallLabelStyle);
+                if (isRepaint)
+                {
+                    GUI.Label(new Rect(curX, curY, contentW, rowH), ModLoc.T(
+                        "<color=#ffd166>AFK active: partner can play your heroes</color>",
+                        "<color=#ffd166>Режим AFK активен: напарник может ходить за вас</color>"), _hudSmallLabelStyle);
+                }
                 curY += rowH + gap;
             }
 
             if (_hudShowQuickControls)
             {
                 float halfW = (contentW - 6f) * 0.5f;
-                if (GUI.Button(new Rect(curX, curY, halfW, btnH), "⇄ Руль (F7)"))
+                if (GUI.Button(new Rect(curX, curY, halfW, btnH), ModLoc.T("⇄ Wheel (F7)", "⇄ Руль (F7)")))
                 {
                     CorePlugin.RoadSync.RequestToggleDriver();
                     _nextHudRefreshAt = 0f;
@@ -774,11 +841,12 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             float textX = spinX + spinnerSize + gap;
-            GUI.Label(new Rect(textX, box.y + (h - 24f) * 0.5f, textW, 24f), "Синхронизация с напарником", _syncLockTitleStyle);
+            GUI.Label(new Rect(textX, box.y + (h - 24f) * 0.5f, textW, 24f),
+                ModLoc.T("Syncing with partner", "Синхронизация с напарником"), _syncLockTitleStyle);
 
             float btnX = textX + textW + gap;
             Rect cancelBtn = new Rect(btnX, box.y + (h - btnH) * 0.5f, btnW, btnH);
-            if (GUI.Button(cancelBtn, "Отменить"))
+            if (GUI.Button(cancelBtn, ModLoc.T("Cancel", "Отменить")))
             {
                 CorePlugin.CancelDelaySyncLock();
                 return;
@@ -826,8 +894,8 @@ namespace Dd2RadminCoop.Plugin.UI
             }
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Toggle(_selectedTab == 0, "1. Подключение (Radmin VPN)", "Button")) _selectedTab = 0;
-            if (GUILayout.Toggle(_selectedTab == 1, "2. Герои, Правила и Синхр.", "Button"))
+            if (GUILayout.Toggle(_selectedTab == 0, ModLoc.T("1. Connection (Radmin)", "1. Подключение (Radmin VPN)"), "Button")) _selectedTab = 0;
+            if (GUILayout.Toggle(_selectedTab == 1, ModLoc.T("2. Heroes, Rules & Sync", "2. Герои, Правила и Синхр."), "Button"))
             {
                 if (_selectedTab != 1)
                 {
@@ -835,7 +903,18 @@ namespace Dd2RadminCoop.Plugin.UI
                     _nextHeroListRefreshAt = 0f;
                 }
             }
-            if (devEnabled && GUILayout.Toggle(_selectedTab == 2, "3. Разработчик", "Button")) _selectedTab = 2;
+            if (devEnabled && GUILayout.Toggle(_selectedTab == 2, ModLoc.T("3. Developer", "3. Разработчик"), "Button")) _selectedTab = 2;
+
+            GUILayout.Space(6f);
+            bool isRu = ModLoc.IsRussian;
+            if (GUILayout.Toggle(!isRu, "EN", "Button", GUILayout.Width(34f)) && isRu)
+            {
+                SetLanguage(ModLanguage.En);
+            }
+            if (GUILayout.Toggle(isRu, "RU", "Button", GUILayout.Width(34f)) && !isRu)
+            {
+                SetLanguage(ModLanguage.Ru);
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(8f);
@@ -861,11 +940,13 @@ namespace Dd2RadminCoop.Plugin.UI
             var net = CorePlugin.Net;
             _connTabScroll = GUILayout.BeginScrollView(_connTabScroll);
 
-            GUILayout.Label("Ваш профиль и адрес в Radmin VPN", _headerStyle);
-            GUILayout.Label($"Обнаруженный IP Radmin VPN (26.x.x.x): { _detectedRadminIp }");
+            GUILayout.Label(ModLoc.T("Your profile & Radmin VPN address", "Ваш профиль и адрес в Radmin VPN"), _headerStyle);
+            GUILayout.Label(ModLoc.T(
+                $"Detected Radmin VPN IP (26.x.x.x): {_detectedRadminIp}",
+                $"Обнаруженный IP Radmin VPN (26.x.x.x): {_detectedRadminIp}"));
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Ваше имя:", GUILayout.Width(110f));
+            GUILayout.Label(ModLoc.T("Your name:", "Ваше имя:"), GUILayout.Width(110f));
             string newName = GUILayout.TextField(_nameInput, 24);
             if (newName != _nameInput)
             {
@@ -876,7 +957,7 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("UDP-порт:", GUILayout.Width(110f));
+            GUILayout.Label(ModLoc.T("UDP port:", "UDP-порт:"), GUILayout.Width(110f));
             _portInput = GUILayout.TextField(_portInput, 6, GUILayout.Width(80f));
             int.TryParse(_portInput, out int parsedPort);
             if (parsedPort <= 0 || parsedPort > 65535) parsedPort = ProtocolConstants.DefaultGamePort;
@@ -886,15 +967,15 @@ namespace Dd2RadminCoop.Plugin.UI
 
             if (net.Role == TransportRole.Offline)
             {
-                if (GUILayout.Button("★ СОЗДАТЬ КОМНАТУ (ХОСТ)", GUILayout.Height(34f)))
+                if (GUILayout.Button(ModLoc.T("★ CREATE ROOM (HOST)", "★ СОЗДАТЬ КОМНАТУ (ХОСТ)"), GUILayout.Height(34f)))
                 {
                     CorePlugin.StartHostingSession(parsedPort);
                 }
 
                 GUILayout.Space(10f);
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Найденные комнаты в сети Radmin VPN:", _headerStyle);
-                if (GUILayout.Button("Искать", GUILayout.Width(80f)))
+                GUILayout.Label(ModLoc.T("Discovered rooms in Radmin VPN:", "Найденные комнаты в сети Radmin VPN:"), _headerStyle);
+                if (GUILayout.Button(ModLoc.T("Search", "Искать"), GUILayout.Width(80f)))
                 {
                     CorePlugin.Discovery.SendGuestProbe();
                 }
@@ -903,7 +984,9 @@ namespace Dd2RadminCoop.Plugin.UI
                 var rooms = _cachedDiscoveredRooms;
                 if (rooms == null || rooms.Count == 0)
                 {
-                    GUILayout.Label("Пока комнат не видно — убедитесь, что оба в одной сети Radmin VPN, либо введите IP Хоста ниже.");
+                    GUILayout.Label(ModLoc.T(
+                        "No rooms found yet — make sure both players are in the same Radmin VPN network, or enter the Host IP below.",
+                        "Пока комнат не видно — убедитесь, что оба в одной сети Radmin VPN, либо введите IP Хоста ниже."));
                 }
                 else
                 {
@@ -912,7 +995,7 @@ namespace Dd2RadminCoop.Plugin.UI
                         GUILayout.BeginHorizontal("box");
                         string tag = room.IsRadminSubnet ? "[Radmin]" : "[LAN]";
                         GUILayout.Label($"{tag} {room.HostName} ({room.HostAddress}:{room.GamePort}) — {room.StageLabel}");
-                        if (GUILayout.Button("Войти", GUILayout.Width(75f)))
+                        if (GUILayout.Button(ModLoc.T("Join", "Войти"), GUILayout.Width(75f)))
                         {
                             _ipInput = room.HostAddress;
                             CorePlugin.JoinHostSession(room.HostAddress, room.GamePort);
@@ -922,10 +1005,10 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
 
                 GUILayout.Space(10f);
-                GUILayout.Label("Ручное подключение по IP Хоста из Radmin VPN:", _headerStyle);
+                GUILayout.Label(ModLoc.T("Manual connect via Radmin VPN Host IP:", "Ручное подключение по IP Хоста из Radmin VPN:"), _headerStyle);
                 GUILayout.BeginHorizontal();
                 _ipInput = GUILayout.TextField(_ipInput, 40);
-                if (GUILayout.Button("Подключиться по IP", GUILayout.Width(165f)))
+                if (GUILayout.Button(ModLoc.T("Connect by IP", "Подключиться по IP"), GUILayout.Width(165f)))
                 {
                     CorePlugin.JoinHostSession(_ipInput, parsedPort);
                 }
@@ -934,17 +1017,25 @@ namespace Dd2RadminCoop.Plugin.UI
             else
             {
                 GUILayout.BeginVertical("box");
-                GUILayout.Label($"Текущая роль: {(net.IsHost ? "ХОСТ" : "ГОСТЬ")}");
+                GUILayout.Label(ModLoc.T(
+                    $"Current role: {(net.IsHost ? "HOST" : "GUEST")}",
+                    $"Текущая роль: {(net.IsHost ? "ХОСТ" : "ГОСТЬ")}"));
                 GUILayout.Label(net.IsPartnerConnected
-                    ? $"Напарник подключён: {net.PartnerName} (пинг: {net.PartnerPingMs} мс, версия: {net.PartnerGameVersion})"
-                    : "Ожидание подключения второго игрока...");
+                    ? ModLoc.T(
+                        $"Partner connected: {net.PartnerName} (ping: {net.PartnerPingMs} ms, version: {net.PartnerGameVersion})",
+                        $"Напарник подключён: {net.PartnerName} (пинг: {net.PartnerPingMs} мс, версия: {net.PartnerGameVersion})")
+                    : ModLoc.T(
+                        "Waiting for second player to connect...",
+                        "Ожидание подключения второго игрока..."));
 
                 if (SaveSandboxPatch.IsSandboxActive)
                 {
-                    GUILayout.Label("Песочница сохранений Гостя: АКТИВНА (личные сейвы изолированы)");
+                    GUILayout.Label(ModLoc.T(
+                        "Guest save sandbox: ACTIVE (personal saves isolated)",
+                        "Песочница сохранений Гостя: АКТИВНА (личные сейвы изолированы)"));
                 }
 
-                if (GUILayout.Button("Отключиться от сессии", GUILayout.Height(30f)))
+                if (GUILayout.Button(ModLoc.T("Disconnect from session", "Отключиться от сессии"), GUILayout.Height(30f)))
                 {
                     CorePlugin.LeaveSession();
                 }
@@ -1019,12 +1110,12 @@ namespace Dd2RadminCoop.Plugin.UI
 
             GUILayout.BeginHorizontal();
             GUILayout.Label(canEditRules
-                ? "Герои отряда (выберите 2 героев для Гостя)"
-                : "Герои отряда (распределение задаёт Хост)", _headerStyle);
+                ? ModLoc.T("Party heroes (select 2 heroes for Guest)", "Герои отряда (выберите 2 героев для Гостя)")
+                : ModLoc.T("Party heroes (assigned by Host)", "Герои отряда (распределение задаёт Хост)"), _headerStyle);
 
             if (canEditRules && partyCount >= 2)
             {
-                if (GUILayout.Button("⇄ Поменять пары", GUILayout.Width(135f), GUILayout.Height(22f)))
+                if (GUILayout.Button(ModLoc.T("⇄ Swap Pairs", "⇄ Поменять пары"), GUILayout.Width(135f), GUILayout.Height(22f)))
                 {
                     CorePlugin.SwapHostAndGuestHeroes();
                     SyncDraftFromOwnershipIfNeeded(force: true);
@@ -1035,7 +1126,9 @@ namespace Dd2RadminCoop.Plugin.UI
             if (partyCount == 0)
             {
                 GUILayout.BeginVertical("box");
-                GUILayout.Label("Отряд пока не сформирован. Соберите героев на Перекрёстке или загрузите поход — здесь появится список персонажей с портретами.");
+                GUILayout.Label(ModLoc.T(
+                    "No party formed yet. Assemble heroes at the Crossroads or load a run to see portraits and assign heroes here.",
+                    "Отряд пока не сформирован. Соберите героев на Перекрёстке или загрузите поход — здесь появится список персонажей с портретами."));
                 GUILayout.EndVertical();
                 return;
             }
@@ -1045,11 +1138,11 @@ namespace Dd2RadminCoop.Plugin.UI
             bool isDraftValid = draftGuestCount >= minGuest && draftGuestCount <= maxGuest;
 
             string guestLabel = net.IsHost && net.IsPartnerConnected
-                ? $"Гость ({net.PartnerName})"
-                : (net.IsGuest ? "Вы (Гость)" : "Гость");
+                ? ModLoc.T($"Guest ({net.PartnerName})", $"Гость ({net.PartnerName})")
+                : (net.IsGuest ? ModLoc.T("You (Guest)", "Вы (Гость)") : ModLoc.T("Guest", "Гость"));
             string hostLabel = net.IsGuest && net.IsPartnerConnected
-                ? $"Хост ({net.PartnerName})"
-                : "Хост (Вы)";
+                ? ModLoc.T($"Host ({net.PartnerName})", $"Хост ({net.PartnerName})")
+                : ModLoc.T("Host (You)", "Хост (Вы)");
 
             for (int i = 0; i < partyCount; i++)
             {
@@ -1079,15 +1172,15 @@ namespace Dd2RadminCoop.Plugin.UI
                 // Name, class, rank and owner line
                 GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
                 string title = hero.DisplayLabel;
-                string rankTag = $"<color=#999999>[Поз. {hero.SlotIndex + 1}]</color>";
+                string rankTag = ModLoc.T($"<color=#999999>[Rank {hero.SlotIndex + 1}]</color>", $"<color=#999999>[Поз. {hero.SlotIndex + 1}]</color>");
                 GUILayout.Label($"{rankTag} {title}", _heroNameStyle);
 
                 string ownerLine = shownAsGuest
-                    ? $"<color=#6ec6f7>Управляет: {guestLabel}</color>"
-                    : $"<color=#e8c468>Управляет: {hostLabel}</color>";
+                    ? ModLoc.T($"<color=#6ec6f7>Controlled by: {guestLabel}</color>", $"<color=#6ec6f7>Управляет: {guestLabel}</color>")
+                    : ModLoc.T($"<color=#e8c468>Controlled by: {hostLabel}</color>", $"<color=#e8c468>Управляет: {hostLabel}</color>");
                 if (canEditRules && shownAsGuest != activeIsGuest)
                 {
-                    ownerLine += "  <color=#ffd166>(черновик)</color>";
+                    ownerLine += ModLoc.T("  <color=#ffd166>(draft)</color>", "  <color=#ffd166>(черновик)</color>");
                 }
                 GUILayout.Label(ownerLine, _heroSubStyle);
                 GUILayout.EndVertical();
@@ -1101,7 +1194,9 @@ namespace Dd2RadminCoop.Plugin.UI
                     GUI.backgroundColor = shownAsGuest
                         ? new Color(0.45f, 0.80f, 1.0f, 1f)
                         : new Color(0.95f, 0.82f, 0.48f, 1f);
-                    string btnText = shownAsGuest ? "✓ Играет Гость" : "Играет Хост";
+                    string btnText = shownAsGuest
+                        ? ModLoc.T("✓ Guest Hero", "✓ Играет Гость")
+                        : ModLoc.T("Host Hero", "Играет Хост");
                     if (GUILayout.Button(btnText, GUILayout.Width(144f), GUILayout.Height(30f)))
                     {
                         _pendingToggleDraftHeroGuid = hero.ActorGuid;
@@ -1110,14 +1205,14 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 else if (!activeIsGuest && net.IsPartnerConnected)
                 {
-                    if (GUILayout.Button("Попросить героя", GUILayout.Width(144f), GUILayout.Height(28f)))
+                    if (GUILayout.Button(ModLoc.T("Request Hero", "Попросить героя"), GUILayout.Width(144f), GUILayout.Height(28f)))
                     {
                         CorePlugin.RequestHeroFromHost(hero);
                     }
                 }
                 else
                 {
-                    GUILayout.Label("<color=#6ec6f7><b>★ Ваш герой</b></color>", _heroSubStyle, GUILayout.Width(144f));
+                    GUILayout.Label(ModLoc.T("<color=#6ec6f7><b>★ Your Hero</b></color>", "<color=#6ec6f7><b>★ Ваш герой</b></color>"), _heroSubStyle, GUILayout.Width(144f));
                 }
                 GUILayout.FlexibleSpace();
                 GUILayout.EndVertical();
@@ -1132,17 +1227,25 @@ namespace Dd2RadminCoop.Plugin.UI
                 if (isDraftValid)
                 {
                     string rangeHint = minGuest == maxGuest
-                        ? $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}). Привязка сохраняется при перестановке в строю.</color>"
-                        : $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}).</color>";
+                        ? ModLoc.T(
+                            $"<color=#6ef78d>✓ Active: Host ({partyCount - draftGuestCount}) + Guest ({draftGuestCount}). Binding stays intact across rank swaps.</color>",
+                            $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}). Привязка сохраняется при перестановке в строю.</color>")
+                        : ModLoc.T(
+                            $"<color=#6ef78d>✓ Active: Host ({partyCount - draftGuestCount}) + Guest ({draftGuestCount}).</color>",
+                            $"<color=#6ef78d>✓ Активно: Хост ({partyCount - draftGuestCount}) + Гость ({draftGuestCount}).</color>");
                     GUILayout.Label(rangeHint, _heroSubStyle);
                 }
                 else
                 {
                     string warnText = draftGuestCount < minGuest
-                        ? $"<color=#ffd166>Выберите ещё {minGuest - draftGuestCount} героя для Гостя (нужно ровно {minGuest}, выбрано {draftGuestCount})</color>"
-                        : $"<color=#ffd166>Снимите выбор с {draftGuestCount - maxGuest} героя (нужно ровно {maxGuest}, выбрано {draftGuestCount})</color>";
+                        ? ModLoc.T(
+                            $"<color=#ffd166>Select {minGuest - draftGuestCount} more hero for Guest (need {minGuest}, selected {draftGuestCount})</color>",
+                            $"<color=#ffd166>Выберите ещё {minGuest - draftGuestCount} героя для Гостя (нужно ровно {minGuest}, выбрано {draftGuestCount})</color>")
+                        : ModLoc.T(
+                            $"<color=#ffd166>Deselect {draftGuestCount - maxGuest} hero (need {maxGuest}, selected {draftGuestCount})</color>",
+                            $"<color=#ffd166>Снимите выбор с {draftGuestCount - maxGuest} героя (нужно ровно {maxGuest}, выбрано {draftGuestCount})</color>");
                     GUILayout.Label(warnText, _heroSubStyle);
-                    if (GUILayout.Button("Отмена", GUILayout.Width(74f), GUILayout.Height(20f)))
+                    if (GUILayout.Button(ModLoc.T("Cancel", "Отмена"), GUILayout.Width(74f), GUILayout.Height(20f)))
                     {
                         SyncDraftFromOwnershipIfNeeded(force: true);
                     }
@@ -1158,16 +1261,16 @@ namespace Dd2RadminCoop.Plugin.UI
             bool canEditRules = !net.IsGuest; // Offline or Host can configure rules
             _rulesTabScroll = GUILayout.BeginScrollView(_rulesTabScroll);
 
-            GUILayout.Label("Синхронизация и перезагрузка", _headerStyle);
+            GUILayout.Label(ModLoc.T("Sync & Reload", "Синхронизация и перезагрузка"), _headerStyle);
             GUILayout.BeginVertical("box");
             GUI.enabled = net.IsPartnerConnected;
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("⟳ Синхронизация", GUILayout.Height(30f)))
+            if (GUILayout.Button(ModLoc.T("⟳ Sync", "⟳ Синхронизация"), GUILayout.Height(30f)))
             {
                 CorePlugin.TriggerForceSync(fullCheckpoint: false);
                 _nextHudRefreshAt = 0f;
             }
-            if (GUILayout.Button("⟳ Перезагрузка", GUILayout.Height(30f)))
+            if (GUILayout.Button(ModLoc.T("⟳ Reload", "⟳ Перезагрузка"), GUILayout.Height(30f)))
             {
                 CorePlugin.TriggerForceSync(fullCheckpoint: true);
                 _nextHudRefreshAt = 0f;
@@ -1175,10 +1278,16 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndHorizontal();
             GUI.enabled = true;
 
-            GUILayout.Label("  • <b>Синхронизация</b> — мягкая сверка без перезагрузки сцены: снимает зависшие барьеры вкладок и боя, подравнивает дилижанс, порядок отряда, снаряжение, открытый экран, событие или лут. Используйте при мелком рассинхроне, подвисании ожидания или расхождении позиции повозки.", _hudLabelStyle);
-            GUILayout.Label("  • <b>Перезагрузка</b> — полная отправка свежего сохранения Хоста Гостю с перезагрузкой сцены и сбросом очередей/барьеров. Используйте, если мягкая синхронизация не помогла, пропали предметы/кнопки или состояние сильно разошлось.", _hudLabelStyle);
+            GUILayout.Label(ModLoc.T(
+                "  • <b>Sync</b> — soft state reconciliation without reloading the scene: releases stuck combat barriers, aligns stagecoach, party order, gear, active screen, story, or loot. Use for minor desyncs or coach drift.",
+                "  • <b>Синхронизация</b> — мягкая сверка без перезагрузки сцены: снимает зависшие барьеры вкладок и боя, подравнивает дилижанс, порядок отряда, снаряжение, открытый экран, событие или лут. Используйте при мелком рассинхроне, подвисании ожидания или расхождении позиции повозки."), _hudLabelStyle);
+            GUILayout.Label(ModLoc.T(
+                "  • <b>Reload</b> — sends a fresh Host save checkpoint to the Guest with a full scene reload and resets queues/barriers. Use if soft sync did not help, items/buttons are missing, or state diverged heavily.",
+                "  • <b>Перезагрузка</b> — полная отправка свежего сохранения Хоста Гостю с перезагрузкой сцены и сбросом очередей/барьеров. Используйте, если мягкая синхронизация не помогла, пропали предметы/кнопки или состояние сильно разошлось."), _hudLabelStyle);
             bool lockOnDelay = GUILayout.Toggle(CorePlugin.Settings.LockInputOnDelayOrDesync.Value,
-                " Блокировать ввод при задержке или рассинхроне («Синхронизация с компаньоном»)");
+                ModLoc.T(
+                    " Lock input on high latency or desync ('Syncing with partner')",
+                    " Блокировать ввод при задержке или рассинхроне («Синхронизация с компаньоном»)"));
             if (lockOnDelay != CorePlugin.Settings.LockInputOnDelayOrDesync.Value)
             {
                 CorePlugin.Settings.LockInputOnDelayOrDesync.Value = lockOnDelay;
@@ -1189,7 +1298,9 @@ namespace Dd2RadminCoop.Plugin.UI
             }
             if (!net.IsPartnerConnected)
             {
-                GUILayout.Label("<color=#aaaaaa>Кнопки станут доступны после подключения напарника.</color>", _hudLabelStyle);
+                GUILayout.Label(ModLoc.T(
+                    "<color=#aaaaaa>Buttons become available once your partner connects.</color>",
+                    "<color=#aaaaaa>Кнопки станут доступны после подключения напарника.</color>"), _hudLabelStyle);
             }
             GUILayout.EndVertical();
 
@@ -1197,31 +1308,58 @@ namespace Dd2RadminCoop.Plugin.UI
             DrawHeroAssignmentSection(canEditRules);
 
             GUILayout.Space(10f);
-            GUILayout.Label("Правила сессии (архитектура v2 — закреплены)", _headerStyle);
-            GUILayout.Label("  • Вкладки и окна всегда асинхронны (каждый смотрит своё).");
-            GUILayout.Label("  • Валюты, очки мастерства, покупки, развилки и глобальные переходы доступны обоим («первый успел»).");
-            GUILayout.Label("  • В бою строго 2+2 (+AFK-делегация), выбранный навык виден обоим. В Святилище играет владелец героя.");
-            GUILayout.Label("  • Снаряжение персонажа меняет только его владелец; перестановка отряда и дилижанс — общие.");
+            GUILayout.Label(ModLoc.T("Session Rules (v2 architecture — enforced)", "Правила сессии (архитектура v2 — закреплены)"), _headerStyle);
+            GUILayout.Label(ModLoc.T(
+                "  • Tabs and windows are always asynchronous (each player browses freely).",
+                "  • Вкладки и окна всегда асинхронны (каждый смотрит своё)."));
+            GUILayout.Label(ModLoc.T(
+                "  • Currencies, mastery points, purchases, intersections, and global transitions are open to both ('first wins').",
+                "  • Валюты, очки мастерства, покупки, развилки и глобальные переходы доступны обоим («первый успел»)."));
+            GUILayout.Label(ModLoc.T(
+                "  • Combat is strictly 2+2 (+AFK delegation), selected skill preview is visible to both. Shrines are played by the hero's owner.",
+                "  • В бою строго 2+2 (+AFK-делегация), выбранный навык виден обоим. В Святилище играет владелец героя."));
+            GUILayout.Label(ModLoc.T(
+                "  • Hero gear can only be changed by its owner; party order and stagecoach are shared.",
+                "  • Снаряжение персонажа меняет только его владелец; перестановка отряда и дилижанс — общие."));
 
             GUILayout.Space(8f);
-            GUILayout.Label("Локальные настройки интерфейса (только для вашего экрана)", _headerStyle);
+            GUILayout.Label(ModLoc.T("Local UI Settings (your screen only)", "Локальные настройки интерфейса (только для вашего экрана)"), _headerStyle);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(ModLoc.T("Language / Язык:", "Язык / Language:"), GUILayout.Width(135f));
+            bool langIsRu = ModLoc.IsRussian;
+            if (GUILayout.Toggle(!langIsRu, "English", "Button", GUILayout.Width(90f)) && langIsRu)
+            {
+                SetLanguage(ModLanguage.En);
+            }
+            if (GUILayout.Toggle(langIsRu, "Русский", "Button", GUILayout.Width(90f)) && !langIsRu)
+            {
+                SetLanguage(ModLanguage.Ru);
+            }
+            GUILayout.EndHorizontal();
 
             bool showCursor = GUILayout.Toggle(CorePlugin.Settings.ShowPartnerCursor.Value,
-                " Показывать указатель напарника и иконку его открытой вкладки");
+                ModLoc.T(
+                    " Show partner cursor and active tab badge",
+                    " Показывать указатель напарника и иконку его открытой вкладки"));
             if (showCursor != CorePlugin.Settings.ShowPartnerCursor.Value)
             {
                 CorePlugin.Settings.ShowPartnerCursor.Value = showCursor;
             }
 
             bool showHud = GUILayout.Toggle(CorePlugin.Settings.ShowHudOverlay.Value,
-                " Показывать компактный HUD-оверлей (можно двигать за заголовок и сворачивать)");
+                ModLoc.T(
+                    " Show compact HUD overlay (draggable by title bar and collapsible)",
+                    " Показывать компактный HUD-оверлей (можно двигать за заголовок и сворачивать)"));
             if (showHud != CorePlugin.Settings.ShowHudOverlay.Value)
             {
                 CorePlugin.Settings.ShowHudOverlay.Value = showHud;
             }
 
             bool showLogToasts = GUILayout.Toggle(CorePlugin.Settings.ShowLogToasts.Value,
-                " Отображать логи (все всплывающие уведомления; ошибки и важные статусы видны всегда)");
+                ModLoc.T(
+                    " Show all log toasts (errors and key statuses are always visible)",
+                    " Отображать логи (все всплывающие уведомления; ошибки и важные статусы видны всегда)"));
             if (showLogToasts != CorePlugin.Settings.ShowLogToasts.Value)
             {
                 CorePlugin.Settings.ShowLogToasts.Value = showLogToasts;
@@ -1234,7 +1372,9 @@ namespace Dd2RadminCoop.Plugin.UI
             if (CanAccessDeveloperMenu)
             {
                 bool devMode = GUILayout.Toggle(CorePlugin.Settings.DeveloperMode.Value,
-                    " Режим разработчика (открывает вкладку «3. Разработчик» в F8 и подробный diag-лог)");
+                    ModLoc.T(
+                        " Developer Mode (enables '3. Developer' tab in F8 and verbose diag log)",
+                        " Режим разработчика (открывает вкладку «3. Разработчик» в F8 и подробный diag-лог)"));
                 if (devMode != CorePlugin.Settings.DeveloperMode.Value)
                 {
                     CorePlugin.Settings.DeveloperMode.Value = devMode;
@@ -1256,59 +1396,79 @@ namespace Dd2RadminCoop.Plugin.UI
 
             _devTabScroll = GUILayout.BeginScrollView(_devTabScroll);
 
-            GUILayout.Label("Hot Reload кода (Dd2RadminCoop.Core + Runtime)", _headerStyle);
+            GUILayout.Label(ModLoc.T("Code Hot Reload (Dd2RadminCoop.Core + Runtime)", "Hot Reload кода (Dd2RadminCoop.Core + Runtime)"), _headerStyle);
             GUILayout.BeginVertical("box");
-            GUILayout.Label($"Поколение сборки: #{CorePlugin.HotReloadGeneration}  (загружено в {CorePlugin.HotReloadLoadedAtText})");
+            GUILayout.Label(ModLoc.T(
+                $"Build generation: #{CorePlugin.HotReloadGeneration}  (loaded at {CorePlugin.HotReloadLoadedAtText})",
+                $"Поколение сборки: #{CorePlugin.HotReloadGeneration}  (загружено в {CorePlugin.HotReloadLoadedAtText})"));
 
             string reloadStatus = CorePlugin.GetHotReloadStatus();
             if (!string.IsNullOrEmpty(reloadStatus))
             {
-                GUILayout.Label($"Статус: {reloadStatus}");
+                GUILayout.Label(ModLoc.T($"Status: {reloadStatus}", $"Статус: {reloadStatus}"));
             }
 
             string lastError = CorePlugin.GetHotReloadLastError();
             if (!string.IsNullOrEmpty(lastError))
             {
-                GUILayout.Label($"<color=#ff7070>Последняя ошибка: {lastError}</color>", _hudLabelStyle);
+                GUILayout.Label(ModLoc.T(
+                    $"<color=#ff7070>Last error: {lastError}</color>",
+                    $"<color=#ff7070>Последняя ошибка: {lastError}</color>"), _hudLabelStyle);
             }
 
             if (!string.IsNullOrEmpty(CorePlugin.HotReloadRuntimeDirectory))
             {
-                GUILayout.Label($"Папка runtime: {CorePlugin.HotReloadRuntimeDirectory}");
+                GUILayout.Label(ModLoc.T(
+                    $"Runtime folder: {CorePlugin.HotReloadRuntimeDirectory}",
+                    $"Папка runtime: {CorePlugin.HotReloadRuntimeDirectory}"));
             }
 
             bool autoReload = GUILayout.Toggle(CorePlugin.Settings.AutoHotReloadOnBuild.Value,
-                " Авто-reload при сборке (по маркеру deploy.ps1 -HotReload)");
+                ModLoc.T(
+                    " Auto-reload on build (watches deploy.ps1 -HotReload stamp)",
+                    " Авто-reload при сборке (по маркеру deploy.ps1 -HotReload)"));
             if (autoReload != CorePlugin.Settings.AutoHotReloadOnBuild.Value)
             {
                 CorePlugin.Settings.AutoHotReloadOnBuild.Value = autoReload;
             }
 
             GUILayout.Space(4f);
-            if (GUILayout.Button("⟳ Перезагрузить код сейчас (Hot Reload)", GUILayout.Height(28f)))
+            if (GUILayout.Button(ModLoc.T("⟳ Reload code now (Hot Reload)", "⟳ Перезагрузить код сейчас (Hot Reload)"), GUILayout.Height(28f)))
             {
                 CorePlugin.RequestHotReload("manual-dev-tab");
             }
-            GUILayout.Label("Активная сессия автоматически переподключится (песочница Гостя сохраняется, без перезаливки сейва в той же сцене).");
+            GUILayout.Label(ModLoc.T(
+                "Active session reconnects automatically (Guest sandbox is preserved without re-uploading the save in the same scene).",
+                "Активная сессия автоматически переподключится (песочница Гостя сохраняется, без перезаливки сейва в той же сцене)."));
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
-            GUILayout.Label("Аккуратная перезагрузка сейва и быстрый старт (только Хост / Оффлайн)", _headerStyle);
+            GUILayout.Label(ModLoc.T(
+                "Clean Save Reload & Quick Scenarios (Host / Offline only)",
+                "Аккуратная перезагрузка сейва и быстрый старт (только Хост / Оффлайн)"), _headerStyle);
             GUILayout.BeginVertical("box");
-            GUILayout.Label($"Текущий режим: {mode}  |  Песочница Гостя: {(SaveSandboxPatch.IsSandboxActive ? "АКТИВНА" : "выкл")}");
+            GUILayout.Label(ModLoc.T(
+                $"Current mode: {mode}  |  Guest sandbox: {(SaveSandboxPatch.IsSandboxActive ? "ACTIVE" : "off")}",
+                $"Текущий режим: {mode}  |  Песочница Гостя: {(SaveSandboxPatch.IsSandboxActive ? "АКТИВНА" : "выкл")}"));
 
             if (!string.IsNullOrEmpty(CorePlugin.CleanReload.StatusText))
             {
-                GUILayout.Label($"Перезагрузка сейва: {CorePlugin.CleanReload.StatusText}");
+                GUILayout.Label(ModLoc.T(
+                    $"Save reload: {CorePlugin.CleanReload.StatusText}",
+                    $"Перезагрузка сейва: {CorePlugin.CleanReload.StatusText}"));
             }
             if (!string.IsNullOrEmpty(CorePlugin.DevScenarios.StatusText))
             {
-                GUILayout.Label($"Быстрый сценарий: {CorePlugin.DevScenarios.StatusText}");
+                GUILayout.Label(ModLoc.T(
+                    $"Quick scenario: {CorePlugin.DevScenarios.StatusText}",
+                    $"Быстрый сценарий: {CorePlugin.DevScenarios.StatusText}"));
             }
 
             if (net.IsGuest)
             {
-                GUILayout.Label("<color=#cccccc>Перезагрузка сейва, старт новой игры и запуск тестовых событий доступны только Хосту (или в оффлайне). При запуске у Хоста Гость синхронизируется автоматически.</color>", _hudLabelStyle);
+                GUILayout.Label(ModLoc.T(
+                    "<color=#cccccc>Save reload, new game start, and test events are available to Host (or Offline) only. When triggered on Host, the Guest syncs automatically.</color>",
+                    "<color=#cccccc>Перезагрузка сейва, старт новой игры и запуск тестовых событий доступны только Хосту (или в оффлайне). При запуске у Хоста Гость синхронизируется автоматически.</color>"), _hudLabelStyle);
             }
             else
             {
@@ -1316,17 +1476,17 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 // All save-loading buttons are unlocked from ANY screen (Main Menu, Road, Inn, Combat, Altar, Crossroads)
                 GUI.enabled = !busy;
-                if (GUILayout.Button("⟳ Перезагрузить сейв с диска (без сохранения)", GUILayout.Height(28f)))
+                if (GUILayout.Button(ModLoc.T("⟳ Reload save from disk (without saving)", "⟳ Перезагрузить сейв с диска (без сохранения)"), GUILayout.Height(28f)))
                 {
                     CorePlugin.TriggerDevCleanSaveReload();
                 }
 
                 GUILayout.Space(4f);
-                if (GUILayout.Button("▶ Новая игра (с самого начала после катсцены)", GUILayout.Height(28f)))
+                if (GUILayout.Button(ModLoc.T("▶ New Game (right after intro cutscene)", "▶ Новая игра (с самого начала после катсцены)"), GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.StartNewGameAfterCutscene();
                 }
-                if (GUILayout.Button("▶ Начать с Долины (вшитый эталон «Darkest»)", GUILayout.Height(28f)))
+                if (GUILayout.Button(ModLoc.T("▶ Start from Valley (embedded 'Darkest' template)", "▶ Начать с Долины (вшитый эталон «Darkest»)"), GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.StartNewGameFromValley();
                 }
@@ -1334,38 +1494,50 @@ namespace Dd2RadminCoop.Plugin.UI
 
                 if (net.IsHost && net.IsPartnerConnected)
                 {
-                    GUILayout.Label("Работает с любого экрана. Перед перезаписью активного профиля делается автобэкап (dev_backups), Гость переподключается автоматически.");
+                    GUILayout.Label(ModLoc.T(
+                        "Works from any screen. Active profile is auto-backed up (dev_backups) before overwrite; Guest reconnects automatically.",
+                        "Работает с любого экрана. Перед перезаписью активного профиля делается автобэкап (dev_backups), Гость переподключается автоматически."));
                 }
                 else
                 {
-                    GUILayout.Label("Кнопки загрузки сейвов работают с любого экрана. Перед перезаписью активного профиля сохраняется автобэкап в dev_backups.");
+                    GUILayout.Label(ModLoc.T(
+                        "Save-loading buttons work from any screen. Active profile is auto-backed up in dev_backups before overwrite.",
+                        "Кнопки загрузки сейвов работают с любого экрана. Перед перезаписью активного профиля сохраняется автобэкап в dev_backups."));
                 }
 
                 GUILayout.Space(8f);
-                GUILayout.Label("Свои защищённые сейвы (Трактир, бои, точки теста)", _headerStyle);
+                GUILayout.Label(ModLoc.T(
+                    "Protected Custom Snapshots (Inn, combat, test checkpoints)",
+                    "Свои защищённые сейвы (Трактир, бои, точки теста)"), _headerStyle);
 
                 GUI.enabled = !busy;
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Название:", GUILayout.Width(72f));
+                GUILayout.Label(ModLoc.T("Name:", "Название:"), GUILayout.Width(72f));
                 _devSaveNameInput = GUILayout.TextField(_devSaveNameInput, 48);
-                if (GUILayout.Button("Сохранить сейв", GUILayout.Width(125f), GUILayout.Height(24f)))
+                if (GUILayout.Button(ModLoc.T("Save Snapshot", "Сохранить сейв"), GUILayout.Width(125f), GUILayout.Height(24f)))
                 {
                     if (DevSaveSnapshotService.TrySaveCurrentProfileAsSnapshot(_devSaveNameInput, CorePlugin.Logger, out string savedName, out string saveErr))
                     {
                         _devSaveNameInput = string.Empty;
                         _nextDevSnapshotsRefresh = 0f;
-                        PushToast($"Сейв «{savedName}» сохранён в dev_saves!");
+                        PushToast(ModLoc.T(
+                            $"Snapshot '{savedName}' saved to dev_saves!",
+                            $"Сейв «{savedName}» сохранён в dev_saves!"));
                     }
                     else
                     {
-                        PushToast($"Ошибка сохранения сейва: {saveErr}");
+                        PushToast(ModLoc.T(
+                            $"Save snapshot error: {saveErr}",
+                            $"Ошибка сохранения сейва: {saveErr}"));
                     }
                 }
                 GUILayout.EndHorizontal();
 
                 if (_cachedDevSnapshots.Count == 0)
                 {
-                    GUILayout.Label("<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>", _hudLabelStyle);
+                    GUILayout.Label(ModLoc.T(
+                        "<color=#aaaaaa>No saved snapshots yet. Enter a name and click 'Save Snapshot' in the Inn or anywhere during a run.</color>",
+                        "<color=#aaaaaa>Пока нет сохранённых снимков. Введите название и нажмите «Сохранить сейв» в Трактире или в любом месте забега.</color>"), _hudLabelStyle);
                 }
                 else
                 {
@@ -1373,10 +1545,14 @@ namespace Dd2RadminCoop.Plugin.UI
                     {
                         GUILayout.BeginHorizontal("box");
                         long kb = Math.Max(1L, snap.SizeBytes / 1024L);
-                        GUILayout.Label($"{snap.Name}  <color=#aaaaaa>({snap.LastWriteTime:dd.MM HH:mm}, {kb} КБ)</color>", _hudLabelStyle);
-                        if (GUILayout.Button("Загрузить", GUILayout.Width(86f)))
+                        GUILayout.Label(ModLoc.T(
+                            $"{snap.Name}  <color=#aaaaaa>({snap.LastWriteTime:dd.MM HH:mm}, {kb} KB)</color>",
+                            $"{snap.Name}  <color=#aaaaaa>({snap.LastWriteTime:dd.MM HH:mm}, {kb} КБ)</color>"), _hudLabelStyle);
+                        if (GUILayout.Button(ModLoc.T("Load", "Загрузить"), GUILayout.Width(86f)))
                         {
-                            CorePlugin.CleanReload.StartHostOrOfflineLoadSnapshotFile(snap.FilePath, $"Загрузка сейва «{snap.Name}»");
+                            CorePlugin.CleanReload.StartHostOrOfflineLoadSnapshotFile(snap.FilePath, ModLoc.T(
+                                $"Loading save '{snap.Name}'",
+                                $"Загрузка сейва «{snap.Name}»"));
                         }
                         if (GUILayout.Button("✕", GUILayout.Width(28f)))
                         {
@@ -1388,16 +1564,18 @@ namespace Dd2RadminCoop.Plugin.UI
                 GUI.enabled = true;
 
                 GUILayout.Space(6f);
-                GUILayout.Label("Запуск событий в пути (синхронно Хосту и Гостю)", _headerStyle);
+                GUILayout.Label(ModLoc.T(
+                    "Trigger Road Events (synchronized for Host & Guest)",
+                    "Запуск событий в пути (синхронно Хосту и Гостю)"), _headerStyle);
 
                 bool canTriggerRoad = CorePlugin.DevScenarios.CanTriggerRoadEventNow(out string roadBlockReason);
                 GUI.enabled = canTriggerRoad;
                 GUILayout.BeginHorizontal();
-                if (GUILayout.Button("⚔ Бой (1-й бой Долины)", GUILayout.Height(28f)))
+                if (GUILayout.Button(ModLoc.T("⚔ Combat (1st Valley fight)", "⚔ Бой (1-й бой Долины)"), GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.TriggerValleyCombat();
                 }
-                if (GUILayout.Button("⚑ Посещение страждущих", GUILayout.Height(28f)))
+                if (GUILayout.Button(ModLoc.T("⚑ Assistance Encounter", "⚑ Посещение страждущих"), GUILayout.Height(28f)))
                 {
                     CorePlugin.DevScenarios.TriggerAssistanceStory();
                 }
@@ -1412,9 +1590,11 @@ namespace Dd2RadminCoop.Plugin.UI
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
-            GUILayout.Label("Диагностика рантайма", _headerStyle);
+            GUILayout.Label(ModLoc.T("Runtime Diagnostics", "Диагностика рантайма"), _headerStyle);
             GUILayout.BeginVertical("box");
-            GUILayout.Label($"Протокол: v{ProtocolConstants.ProtocolVersion}  |  Чекпоинт: #{CorePlugin.Checkpoints.CurrentCheckpointId}  |  Мягких ресинков: {CorePlugin.SoftResync.SoftResyncsApplied}");
+            GUILayout.Label(ModLoc.T(
+                $"Protocol: v{ProtocolConstants.ProtocolVersion}  |  Checkpoint: #{CorePlugin.Checkpoints.CurrentCheckpointId}  |  Soft resyncs: {CorePlugin.SoftResync.SoftResyncsApplied}",
+                $"Протокол: v{ProtocolConstants.ProtocolVersion}  |  Чекпоинт: #{CorePlugin.Checkpoints.CurrentCheckpointId}  |  Мягких ресинков: {CorePlugin.SoftResync.SoftResyncsApplied}"));
             GUILayout.Label($"RunSeed: {DeterministicRngPatch.ReadCurrentRunSeed()}  |  NextActorGuid: {DeterministicRngPatch.GetNextActorGuid()}");
             GUILayout.EndVertical();
 

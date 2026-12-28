@@ -12,6 +12,7 @@ using Assets.Code.Utils;
 using HarmonyLib;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Plugin.Sync.Core;
@@ -101,6 +102,7 @@ namespace Dd2RadminCoop.Plugin.UI
         private string _cachedBadgePartnerName;
         private UiContextIcon _cachedBadgeContext = (UiContextIcon)255;
         private bool _cachedBadgeFocused = true;
+        private ModLanguage _cachedBadgeLang = (ModLanguage)255;
         private string _cachedDisplayText = string.Empty;
         private GUIContent _cachedDisplayContent;
         private float _cachedDisplayWidth = 88f;
@@ -323,24 +325,28 @@ namespace Dd2RadminCoop.Plugin.UI
                 ? _unfocusedBadgeStyle
                 : (_remotePeerId == SessionRules.HostPeerId ? _hostBadgeStyle : _guestBadgeStyle);
 
-            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? "Напарник" : _net.PartnerName;
+            string partnerName = string.IsNullOrWhiteSpace(_net.PartnerName) ? ModLoc.T("Partner", "Напарник") : _net.PartnerName;
+            ModLanguage curLang = ModLoc.Current;
             if (!string.Equals(_cachedBadgePartnerName, partnerName, StringComparison.Ordinal)
                 || _cachedBadgeContext != _remoteContext
                 || _cachedBadgeFocused != _remoteWindowFocused
+                || _cachedBadgeLang != curLang
                 || _cachedDisplayContent == null)
             {
                 _cachedBadgePartnerName = partnerName;
                 _cachedBadgeContext = _remoteContext;
                 _cachedBadgeFocused = _remoteWindowFocused;
+                _cachedBadgeLang = curLang;
 
                 string tabLabel = FormatContextBadge(_remoteContext);
                 string nameCol = _remotePeerId == SessionRules.HostPeerId ? "#f2d694" : "#9adcf7";
+                string unfocusedTag = ModLoc.T("unfocused", "не в окне");
 
                 if (!_remoteWindowFocused)
                 {
                     _cachedDisplayText = string.IsNullOrEmpty(tabLabel)
-                        ? $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[не в окне]</color>"
-                        : $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[не в окне · {tabLabel}]</color>";
+                        ? $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[{unfocusedTag}]</color>"
+                        : $"<color={nameCol}>{partnerName}</color>  <color=#e09168>[{unfocusedTag} · {tabLabel}]</color>";
                 }
                 else
                 {
@@ -486,23 +492,23 @@ namespace Dd2RadminCoop.Plugin.UI
             {
                 UiContextIcon.CoopMenu => "F8",
                 UiContextIcon.PauseMenu => "Esc",
-                UiContextIcon.RoadMap => "Карта",
-                UiContextIcon.CharacterSheet => "Герой",
-                UiContextIcon.Inventory => "Инв.",
-                UiContextIcon.Stagecoach => "Дилижанс",
-                UiContextIcon.AltarClass => "Герои",
-                UiContextIcon.AltarItems => "Предметы",
-                UiContextIcon.AltarGeneral => "Алтарь",
-                UiContextIcon.AltarCosmetic => "Облик",
-                UiContextIcon.AltarMemory => "Память",
-                UiContextIcon.AltarOptions => "Подпруда",
-                UiContextIcon.CrossroadsPath => "Путь",
-                UiContextIcon.CrossroadsLoadout => "Отряды",
-                UiContextIcon.InnStore => "Лавка",
-                UiContextIcon.InnTrainer => "Тренер",
-                UiContextIcon.InnHospital => "Госпиталь",
-                UiContextIcon.InnBiomeMap => "Регион",
-                UiContextIcon.AcademicView => "Осмотр",
+                UiContextIcon.RoadMap => ModLoc.T("Map", "Карта"),
+                UiContextIcon.CharacterSheet => ModLoc.T("Hero", "Герой"),
+                UiContextIcon.Inventory => ModLoc.T("Inv.", "Инв."),
+                UiContextIcon.Stagecoach => ModLoc.T("Coach", "Дилижанс"),
+                UiContextIcon.AltarClass => ModLoc.T("Heroes", "Герои"),
+                UiContextIcon.AltarItems => ModLoc.T("Items", "Предметы"),
+                UiContextIcon.AltarGeneral => ModLoc.T("Altar", "Алтарь"),
+                UiContextIcon.AltarCosmetic => ModLoc.T("Cosmetics", "Облик"),
+                UiContextIcon.AltarMemory => ModLoc.T("Memories", "Память"),
+                UiContextIcon.AltarOptions => ModLoc.T("Options", "Подпруда"),
+                UiContextIcon.CrossroadsPath => ModLoc.T("Path", "Путь"),
+                UiContextIcon.CrossroadsLoadout => ModLoc.T("Parties", "Отряды"),
+                UiContextIcon.InnStore => ModLoc.T("Store", "Лавка"),
+                UiContextIcon.InnTrainer => ModLoc.T("Trainer", "Тренер"),
+                UiContextIcon.InnHospital => ModLoc.T("Hospital", "Госпиталь"),
+                UiContextIcon.InnBiomeMap => ModLoc.T("Region", "Регион"),
+                UiContextIcon.AcademicView => ModLoc.T("Inspect", "Осмотр"),
                 _ => string.Empty
             };
         }

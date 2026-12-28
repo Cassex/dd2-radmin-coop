@@ -12,6 +12,7 @@ using BepInEx.Logging;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
 {
@@ -95,7 +96,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 if (string.IsNullOrEmpty(resName))
                 {
-                    error = "Вшитый эталон Долины (valley_start_template.zip) не найден в сборке.";
+                    error = ModLoc.T(
+                        "Embedded Valley template (valley_start_template.zip) not found in assembly.",
+                        "Вшитый эталон Долины (valley_start_template.zip) не найден в сборке.");
                     return false;
                 }
 
@@ -103,7 +106,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     if (s == null)
                     {
-                        error = "Не удалось открыть поток вшитого эталона Долины.";
+                        error = ModLoc.T(
+                            "Failed to open embedded Valley template stream.",
+                            "Не удалось открыть поток вшитого эталона Долины.");
                         return false;
                     }
                     using (var ms = new MemoryStream())
@@ -128,7 +133,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (SaveSandboxPatch.IsSandboxActive)
             {
-                error = "Создание снимков недоступно в песочнице Гостя.";
+                error = ModLoc.T(
+                    "Creating snapshots is unavailable while Guest save sandbox is active.",
+                    "Создание снимков недоступно в песочнице Гостя.");
                 return false;
             }
 
@@ -136,14 +143,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 if (!ProfileBhv.HasInstance(false) || ProfileBhv.Instance == null)
                 {
-                    error = "Профиль игры ещё не инициализирован.";
+                    error = ModLoc.T(
+                        "Game profile is not initialized yet.",
+                        "Профиль игры ещё не инициализирован.");
                     return false;
                 }
 
                 ProfileInstance activeProfile = ProfileBhv.Instance.GetCurrentProfile();
                 if (activeProfile == null || activeProfile.ProfileGuid == 0)
                 {
-                    error = "Нет активного профиля для сохранения.";
+                    error = ModLoc.T(
+                        "No active profile to save.",
+                        "Нет активного профиля для сохранения.");
                     return false;
                 }
 
@@ -160,21 +171,27 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     }
                     catch (Exception flushEx)
                     {
-                        log?.LogWarning($"[DevSaves] Предупреждение при сбросе текущего состояния на диск: {flushEx.Message}");
+                        log?.LogWarning(ModLoc.T(
+                            $"[DevSaves] Warning flushing current state to disk: {flushEx.Message}",
+                            $"[DevSaves] Предупреждение при сбросе текущего состояния на диск: {flushEx.Message}"));
                     }
                 }
 
                 string profilesRoot = SaveUtils.PROFILES_SAVE_ROOT_PATH;
                 if (string.IsNullOrEmpty(profilesRoot) || !Directory.Exists(profilesRoot))
                 {
-                    error = "Папка профилей DD2 не найдена.";
+                    error = ModLoc.T(
+                        "DD2 profiles folder not found.",
+                        "Папка профилей DD2 не найдена.");
                     return false;
                 }
 
                 string profileFile = Path.Combine(profilesRoot, $"profile_{guid}.json");
                 if (!File.Exists(profileFile))
                 {
-                    error = $"Файл активного профиля profile_{guid}.json не найден на диске.";
+                    error = ModLoc.T(
+                        $"Active profile file profile_{guid}.json not found on disk.",
+                        $"Файл активного профиля profile_{guid}.json не найден на диске.");
                     return false;
                 }
 
@@ -187,13 +204,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 File.Move(tempZip, dstZip);
 
                 long sizeKb = new FileInfo(dstZip).Length / 1024;
-                log?.LogInfo($"[DevSaves] Сохранён снимок '{savedName}' из профиля GUID={guid} ({mode}, {sizeKb} КБ): {dstZip}");
+                log?.LogInfo(ModLoc.T(
+                    $"[DevSaves] Saved snapshot '{savedName}' from profile GUID={guid} ({mode}, {sizeKb} KB): {dstZip}",
+                    $"[DevSaves] Сохранён снимок '{savedName}' из профиля GUID={guid} ({mode}, {sizeKb} КБ): {dstZip}"));
                 return true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
-                log?.LogError($"[DevSaves] Ошибка сохранения снимка: {ex}");
+                log?.LogError(ModLoc.T(
+                    $"[DevSaves] Error saving snapshot: {ex}",
+                    $"[DevSaves] Ошибка сохранения снимка: {ex}"));
                 return false;
             }
         }
@@ -208,12 +229,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 if (!fullTarget.StartsWith(fullSnapDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return false;
 
                 File.Delete(fullTarget);
-                log?.LogInfo($"[DevSaves] Удалён снимок: {Path.GetFileName(fullTarget)}");
+                log?.LogInfo(ModLoc.T(
+                    $"[DevSaves] Deleted snapshot: {Path.GetFileName(fullTarget)}",
+                    $"[DevSaves] Удалён снимок: {Path.GetFileName(fullTarget)}"));
                 return true;
             }
             catch (Exception ex)
             {
-                log?.LogWarning($"[DevSaves] Не удалось удалить снимок: {ex.Message}");
+                log?.LogWarning(ModLoc.T(
+                    $"[DevSaves] Failed to delete snapshot: {ex.Message}",
+                    $"[DevSaves] Не удалось удалить снимок: {ex.Message}"));
                 return false;
             }
         }
@@ -231,13 +256,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (SaveSandboxPatch.IsSandboxActive)
             {
-                error = "Запрещено перезаписывать профиль при активной песочнице Гостя.";
+                error = ModLoc.T(
+                    "Overwriting profile is blocked while Guest save sandbox is active.",
+                    "Запрещено перезаписывать профиль при активной песочнице Гостя.");
                 return false;
             }
 
             if (zipBytes == null || zipBytes.Length == 0)
             {
-                error = "Архив сейва пуст.";
+                error = ModLoc.T("Save archive is empty.", "Архив сейва пуст.");
                 return false;
             }
 
@@ -246,7 +273,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 string profilesRoot = SaveUtils.PROFILES_SAVE_ROOT_PATH;
                 if (string.IsNullOrEmpty(profilesRoot))
                 {
-                    error = "Не удалось определить путь к папке профилей DD2.";
+                    error = ModLoc.T(
+                        "Could not resolve DD2 profiles folder path.",
+                        "Не удалось определить путь к папке профилей DD2.");
                     return false;
                 }
                 Directory.CreateDirectory(profilesRoot);
@@ -297,7 +326,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
                 if (!hasProfileJson)
                 {
-                    error = "В архиве сейва отсутствует корректный profile.json.";
+                    error = ModLoc.T(
+                        "Save archive is missing a valid profile.json.",
+                        "В архиве сейва отсутствует корректный profile.json.");
                     return false;
                 }
 
@@ -309,7 +340,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     PackProfileToCanonicalZip(profilesRoot, guid, bkZip);
                     backupPath = bkZip;
                     PruneOldBackups(MaxBackupsToKeep);
-                    log?.LogInfo($"[DevSaves] Создан автобэкап активного профиля GUID={guid}: {bkZip}");
+                    log?.LogInfo(ModLoc.T(
+                        $"[DevSaves] Created auto-backup of active profile GUID={guid}: {bkZip}",
+                        $"[DevSaves] Создан автобэкап активного профиля GUID={guid}: {bkZip}"));
                 }
 
                 // 2) Clean previous runs directory and companion files for targetProfileGuid
@@ -378,17 +411,23 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
                 if (!wroteProfileJson)
                 {
-                    error = "В архиве сейва отсутствует profile.json.";
+                    error = ModLoc.T(
+                        "Save archive is missing profile.json.",
+                        "В архиве сейва отсутствует profile.json.");
                     return false;
                 }
 
-                log?.LogInfo($"[DevSaves] Снимок успешно развёрнут в активный профиль GUID={guid} ('{effectiveName}').");
+                log?.LogInfo(ModLoc.T(
+                    $"[DevSaves] Snapshot successfully applied to active profile GUID={guid} ('{effectiveName}').",
+                    $"[DevSaves] Снимок успешно развёрнут в активный профиль GUID={guid} ('{effectiveName}')."));
                 return true;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
-                log?.LogError($"[DevSaves] Ошибка развёртывания снимка: {ex}");
+                log?.LogError(ModLoc.T(
+                    $"[DevSaves] Error applying snapshot: {ex}",
+                    $"[DevSaves] Ошибка развёртывания снимка: {ex}"));
                 return false;
             }
         }

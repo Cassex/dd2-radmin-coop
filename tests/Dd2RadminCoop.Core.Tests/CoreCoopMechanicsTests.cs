@@ -4,6 +4,7 @@ using System.Net;
 using System.Threading;
 using Xunit;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -780,6 +781,44 @@ namespace Dd2RadminCoop.Core.Tests
             var reg = new HeroOwnershipRegistry();
             reg.Read(new LiteNetLib.Utils.NetDataReader(w.CopyData()));
             Assert.True(reg.Map.Count <= 32);
+        }
+
+        [Fact]
+        public void ModLoc_DefaultEnglish_SwitchesCleanlyAndParsesCodes()
+        {
+            ModLanguage prev = ModLoc.Current;
+            try
+            {
+                ModLoc.Current = ModLanguage.En;
+                Assert.False(ModLoc.IsRussian);
+                Assert.Equal("Sync", ModLoc.T("Sync", "Синхронизация"));
+                Assert.Equal("EN", ModLoc.ToConfigCode(ModLanguage.En));
+
+                ModLanguage? notified = null;
+                Action<ModLanguage> handler = l => notified = l;
+                ModLoc.LanguageChanged += handler;
+                try
+                {
+                    ModLoc.Current = ModLanguage.Ru;
+                    Assert.True(ModLoc.IsRussian);
+                    Assert.Equal("Синхронизация", ModLoc.T("Sync", "Синхронизация"));
+                    Assert.Equal(ModLanguage.Ru, notified);
+                    Assert.Equal("RU", ModLoc.ToConfigCode(ModLanguage.Ru));
+                }
+                finally
+                {
+                    ModLoc.LanguageChanged -= handler;
+                }
+
+                Assert.Equal(ModLanguage.Ru, ModLoc.ParseOrDefault("ru"));
+                Assert.Equal(ModLanguage.Ru, ModLoc.ParseOrDefault("Russian"));
+                Assert.Equal(ModLanguage.En, ModLoc.ParseOrDefault("EN"));
+                Assert.Equal(ModLanguage.En, ModLoc.ParseOrDefault("unknown", ModLanguage.En));
+            }
+            finally
+            {
+                ModLoc.Current = prev;
+            }
         }
     }
 }

@@ -8,6 +8,7 @@ using Assets.Code.Locale;
 using Assets.Code.Utils;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Plugin.Sync.Core;
 
 namespace Dd2RadminCoop.Plugin.UI
@@ -34,7 +35,7 @@ namespace Dd2RadminCoop.Plugin.UI
                 }
                 if (hasClass) return ClassName;
                 if (hasName) return HeroName;
-                return !string.IsNullOrEmpty(ActorDataId) ? ActorDataId : $"Герой #{ActorGuid}";
+                return !string.IsNullOrEmpty(ActorDataId) ? ActorDataId : ModLoc.T($"Hero #{ActorGuid}", $"Герой #{ActorGuid}");
             }
         }
     }

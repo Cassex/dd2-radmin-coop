@@ -7,6 +7,7 @@ namespace Dd2RadminCoop.Plugin.Config
 {
     public sealed class PluginSettings
     {
+        public ConfigEntry<string> Language { get; }
         public ConfigEntry<string> PlayerName { get; }
         public ConfigEntry<string> LastHostAddress { get; }
         public ConfigEntry<int> GamePort { get; }
@@ -31,47 +32,49 @@ namespace Dd2RadminCoop.Plugin.Config
 
         public PluginSettings(ConfigFile config)
         {
-            PlayerName = config.Bind("Сессия", "ИмяИгрока", "Игрок",
-                "Ваше имя, которое видит напарник в лобби, HUD и у указателя.");
+            Language = config.Bind("Interface", "Language", "EN",
+                "Mod UI language: EN (English, default) or RU (Russian). Can also be switched in-game in the F8 menu.");
+            PlayerName = config.Bind("Сессия", "ИмяИгрока", "Player",
+                "Your display name shown to your partner in the lobby, HUD, and partner cursor.");
             LastHostAddress = config.Bind("Сессия", "АдресХоста", "26.0.0.1",
-                "Последний IP-адрес хоста в Radmin VPN для быстрого ручного подключения.");
+                "Last Host IP address in Radmin VPN for quick manual connect.");
             GamePort = config.Bind("Сессия", "ПортИгры", ProtocolConstants.DefaultGamePort,
-                "Основной UDP-порт кооперативной сессии (по умолчанию 26952).");
+                "Primary UDP port for the co-op session (default 26952).");
             DiscoveryPort = config.Bind("Сессия", "ПортПоискаRadmin", ProtocolConstants.DefaultDiscoveryPort,
-                "UDP-порт автопоиска комнат в локальной сети Radmin VPN (по умолчанию 26953).");
+                "UDP port for automatic room discovery on Radmin VPN / LAN (default 26953).");
 
             MenuHotkey = config.Bind("Управление", "КлавишаМеню", KeyCode.F8,
-                "Клавиша открытия главного окна кооператива.");
+                "Hotkey to open/close the main co-op menu.");
             PassWheelHotkey = config.Bind("Управление", "КлавишаПередачиРуля", KeyCode.F7,
-                "Быстрая клавиша передачи или возврата управления дилижансом.");
+                "Quick hotkey to pass or reclaim stagecoach driving control.");
             ShowHudOverlay = config.Bind("Интерфейс", "ПоказыватьHUD", true,
-                "Отображать компактную панель пинга, режима, водителя и статуса.");
+                "Show the compact HUD panel (ping, mode, driver, and status).");
             HudCollapsed = config.Bind("Интерфейс", "СвернутьHUD", false,
-                "Свернуто ли мини-меню HUD в компактную строку.");
+                "Whether the compact HUD is collapsed into a single bar.");
             HudPosX = config.Bind("Интерфейс", "ПозицияHUD_X", -1f,
-                "Позиция мини-меню HUD по горизонтали (-1 = правый верхний угол по умолчанию).");
+                "Horizontal HUD position (-1 = top-right corner by default).");
             HudPosY = config.Bind("Интерфейс", "ПозицияHUD_Y", 12f,
-                "Позиция мини-меню HUD по вертикали.");
+                "Vertical HUD position.");
             ShowPartnerCursor = config.Bind("Интерфейс", "ПоказыватьУказательНапарника", true,
-                "Отображать курсор напарника и иконку его открытой вкладки на экране.");
+                "Display your partner's cursor and their active tab badge on screen.");
             ShowLogToasts = config.Bind("Интерфейс", "ОтображатьЛоги", false,
-                "Показывать все всплывающие уведомления (траты, покупки, переключения, синхронизация). Ошибки, обрыв связи и важные статусы (подпись главы, AFK, руль, запрос героя) видны всегда.");
+                "Show all popup notifications (spending, purchases, switches, sync). Errors, disconnects, and key statuses (chapter signature, AFK, wheel, hero request) are always shown.");
             LockInputOnDelayOrDesync = config.Bind("Интерфейс", "БлокировкаВводаПриЗадержке", true,
-                "Блокировать ввод обоим игрокам при обнаружении длительной задержки или рассинхрона («Синхронизация с компаньоном»).");
+                "Block input for both players during high latency or desync ('Syncing with partner').");
             DisconnectTimeoutMs = config.Bind("Сеть", "ТаймаутОтключенияМс", 20000,
-                "Время молчания в миллисекундах, после которого соединение считается разорванным.");
+                "Silence timeout in milliseconds before the connection is considered lost.");
 
             DefaultVoteTimeoutSeconds = config.Bind("ПравилаХоста", "ТаймерГолосованияСек", 20,
-                "Сколько секунд длится голосование до броска монетки 50/50 при споре.");
+                "Legacy vote timeout in seconds.");
             DefaultGuestSlots = config.Bind("ПравилаХоста", "СлотыГероевГостя", "3,4",
-                "Устаревший параметр (оставлен для совместимости); распределение героев теперь задаётся по персонажам в F8.");
+                "Legacy slot setting (kept for compatibility); hero assignment is now per-hero in F8.");
             SavedHeroOwnershipHints = config.Bind("ПравилаХоста", "НазначениеГероев", string.Empty,
-                "Последнее распределение героев по ActorGuid (формат guid:owner) для восстановления после перезапуска игры.");
+                "Last hero ownership assignment by ActorGuid (format guid:owner) restored after restart.");
 
             DeveloperMode = config.Bind("Разработчик", "РежимРазработчика", false,
-                "Включает вкладку «3. Разработчик» в окне F8 (hot-reload кода и аккуратная перезагрузка сейва у Хоста).");
+                "Enables the '3. Developer' tab in the F8 window (code hot-reload and clean save reload for Host).");
             AutoHotReloadOnBuild = config.Bind("Разработчик", "АвтоHotReloadПриСборке", true,
-                "При включённом режиме разработчика автоматически перезагружает код после запуска deploy.ps1 -HotReload.");
+                "When Developer Mode is enabled, automatically reloads code after running deploy.ps1 -HotReload.");
         }
 
         public SessionRules CreateInitialRules()

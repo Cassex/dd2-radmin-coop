@@ -8,6 +8,7 @@ using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 
 namespace Dd2RadminCoop.Plugin.Sync.Core
 {
@@ -57,12 +58,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 harmony.Patch(getter, postfix: new HarmonyMethod(typeof(SaveSandboxPatch), nameof(SaveParentDirPostfix)));
                 _patchInstalled = true;
-                _log?.LogInfo($"[Sandbox] Песочница гостя готова: {GuestSandboxRoot}");
+                _log?.LogInfo(ModLoc.T(
+                    $"[Sandbox] Guest sandbox ready: {GuestSandboxRoot}",
+                    $"[Sandbox] Песочница гостя готова: {GuestSandboxRoot}"));
             }
             else
             {
                 _patchInstalled = false;
-                _log?.LogError("[Sandbox] КРИТИЧНО: не найден геттер SaveUtils.SAVE_PARENT_DIR — песочница гостя отключена для защиты личных сейвов!");
+                _log?.LogError(ModLoc.T(
+                    "[Sandbox] CRITICAL: SaveUtils.SAVE_PARENT_DIR getter not found — Guest sandbox disabled to protect personal saves!",
+                    "[Sandbox] КРИТИЧНО: не найден геттер SaveUtils.SAVE_PARENT_DIR — песочница гостя отключена для защиты личных сейвов!"));
             }
 
             _installed = true;
@@ -73,7 +78,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (_sandboxActive) return;
             if (!_patchInstalled)
             {
-                _log?.LogError("[Sandbox] КРИТИЧНО: отказ активации песочницы, т.к. Harmony-патч SaveUtils.SAVE_PARENT_DIR не установлен!");
+                _log?.LogError(ModLoc.T(
+                    "[Sandbox] CRITICAL: refusing to activate sandbox because SaveUtils.SAVE_PARENT_DIR Harmony patch is not installed!",
+                    "[Sandbox] КРИТИЧНО: отказ активации песочницы, т.к. Harmony-патч SaveUtils.SAVE_PARENT_DIR не установлен!"));
                 return;
             }
 
@@ -95,12 +102,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 SetRunSaveLocationPath(RunSaveLocation.BACKUP, GuestSandboxRoot + "/SaveFilesBackup");
 
                 _sandboxActive = true;
-                _log?.LogInfo($"[Sandbox] Включена строгая песочница сохранений гостя: {GuestSandboxRoot}");
+                _log?.LogInfo(ModLoc.T(
+                    $"[Sandbox] Strict Guest save sandbox enabled: {GuestSandboxRoot}",
+                    $"[Sandbox] Включена строгая песочница сохранений гостя: {GuestSandboxRoot}"));
             }
             catch (Exception ex)
             {
                 _sandboxActive = false;
-                _log?.LogError($"[Sandbox] Ошибка активации песочницы: {ex}");
+                _log?.LogError(ModLoc.T(
+                    $"[Sandbox] Error activating sandbox: {ex}",
+                    $"[Sandbox] Ошибка активации песочницы: {ex}"));
             }
         }
 
@@ -121,11 +132,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 }
 
                 ReloadProfileByGuid(_originalPersonalProfileGuid);
-                _log?.LogInfo("[Sandbox] Личные сохранения гостя восстановлены (ни один файл личного профиля не изменён).");
+                _log?.LogInfo(ModLoc.T(
+                    "[Sandbox] Guest personal saves restored (no personal profile files modified).",
+                    "[Sandbox] Личные сохранения гостя восстановлены (ни один файл личного профиля не изменён)."));
             }
             catch (Exception ex)
             {
-                _log?.LogWarning($"[Sandbox] Ошибка восстановления личного профиля: {ex}");
+                _log?.LogWarning(ModLoc.T(
+                    $"[Sandbox] Error restoring personal profile: {ex}",
+                    $"[Sandbox] Ошибка восстановления личного профиля: {ex}"));
             }
         }
 
@@ -152,7 +167,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 if (!_patchInstalled)
                 {
-                    _log?.LogError("[Sandbox] КРИТИЧНО: после hot-reload патч SaveUtils.SAVE_PARENT_DIR не установлен!");
+                    _log?.LogError(ModLoc.T(
+                        "[Sandbox] CRITICAL: SaveUtils.SAVE_PARENT_DIR patch not installed after hot-reload!",
+                        "[Sandbox] КРИТИЧНО: после hot-reload патч SaveUtils.SAVE_PARENT_DIR не установлен!"));
                     return;
                 }
                 if (!string.IsNullOrEmpty(GuestSandboxRoot))
@@ -164,11 +181,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     SetRunSaveLocationPath(RunSaveLocation.BACKUP, GuestSandboxRoot + "/SaveFilesBackup");
                 }
                 _sandboxActive = true;
-                _log?.LogInfo($"[Sandbox] Песочница гостя сохранена после hot-reload (личные сейвы изолированы): {GuestSandboxRoot}");
+                _log?.LogInfo(ModLoc.T(
+                    $"[Sandbox] Guest sandbox preserved after hot-reload (personal saves isolated): {GuestSandboxRoot}",
+                    $"[Sandbox] Песочница гостя сохранена после hot-reload (личные сейвы изолированы): {GuestSandboxRoot}"));
             }
             catch (Exception ex)
             {
-                _log?.LogWarning($"[Sandbox] Ошибка восстановления состояния песочницы после hot-reload: {ex}");
+                _log?.LogWarning(ModLoc.T(
+                    $"[Sandbox] Error restoring sandbox state after hot-reload: {ex}",
+                    $"[Sandbox] Ошибка восстановления состояния песочницы после hot-reload: {ex}"));
             }
         }
 
@@ -203,7 +224,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 SaveUtils.LoadTutorialsForProfile(chosen);
                 SaveUtils.LoadPlayerCollectionForProfile(chosen);
                 SaveUtils.LoadLoadoutsForProfile(chosen.ProfileGuid);
-                _log?.LogInfo($"[Sandbox] Загружен профиль GUID={chosen.ProfileGuid} из {profilesRoot}");
+                _log?.LogInfo(ModLoc.T(
+                    $"[Sandbox] Loaded profile GUID={chosen.ProfileGuid} from {profilesRoot}",
+                    $"[Sandbox] Загружен профиль GUID={chosen.ProfileGuid} из {profilesRoot}"));
             }
         }
 

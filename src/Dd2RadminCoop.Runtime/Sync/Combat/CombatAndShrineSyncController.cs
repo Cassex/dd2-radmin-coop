@@ -16,6 +16,7 @@ using HarmonyLib;
 using Newtonsoft.Json.Linq;
 using UnityEngine;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
@@ -169,7 +170,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             else
             {
-                _log.LogWarning("[CombatSync] Метод EventSkillSelectionChanged.Trigger(bool, uint, string, bool, bool) не найден.");
+                _log.LogWarning(ModLoc.T(
+                    "[CombatSync] Method EventSkillSelectionChanged.Trigger(bool, uint, string, bool, bool) not found.",
+                    "[CombatSync] Метод EventSkillSelectionChanged.Trigger(bool, uint, string, bool, bool) не найден."));
             }
             PatchIfFound(harmony, typeof(EventSkillTargetSelected), "Trigger", prefix: nameof(SkillTargetSelectedPrefix));
             PatchIfFound(harmony, typeof(BattleStateMachine), "HandleEventBattlePass", prefix: nameof(BattlePassPrefix));
@@ -182,7 +185,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             MethodInfo mi = AccessTools.Method(t, method);
             if (mi == null)
             {
-                _log.LogWarning($"[CombatSync] Метод {t.Name}.{method} не найден.");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Method {t.Name}.{method} not found.",
+                    $"[CombatSync] Метод {t.Name}.{method} не найден."));
                 return;
             }
             harmony.Patch(
@@ -378,7 +383,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка принудительного выбора скилла '{skillId}' -> {targetGuid}: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error forcing skill selection '{skillId}' -> {targetGuid}: {ex.Message}",
+                    $"[CombatSync] Ошибка принудительного выбора скилла '{skillId}' -> {targetGuid}: {ex.Message}"));
             }
             finally
             {
@@ -392,8 +399,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (heroActorGuid != 0)
             {
                 ActiveShrineOwnerPeerId = _ownership.GetOwnerOrDefault(heroActorGuid, SessionRules.HostPeerId);
-                string who = ActiveShrineOwnerPeerId == _net.LocalPeerId ? "Вы проходите" : $"{_net.PartnerName} проходит";
-                _pushToast($"Святилище Размышлений: {who} главу своего героя!");
+                string who = ActiveShrineOwnerPeerId == _net.LocalPeerId
+                    ? ModLoc.T("You are playing", "Вы проходите")
+                    : ModLoc.T($"{_net.PartnerName} is playing", $"{_net.PartnerName} проходит");
+                _pushToast(ModLoc.T(
+                    $"Shrine of Reflection: {who} their hero's chapter!",
+                    $"Святилище Размышлений: {who} главу своего героя!"));
             }
         }
 
@@ -431,7 +442,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 if (pkt.PerformerGuid == 0 || !IsHeroTeamActor(CombatBhv.Instance, pkt.PerformerGuid)) return;
                 if (!_ownership.CanControlHero(SessionRules.GuestPeerId, pkt.PerformerGuid, _getRules(), partnerConnected: true))
                 {
-                    _log.LogWarning($"[CombatSync] Отклонена команда Гостя для чужого героя {pkt.PerformerGuid} ({pkt.ActionType}).");
+                    _log.LogWarning(ModLoc.T(
+                        $"[CombatSync] Rejected Guest command for non-owned hero {pkt.PerformerGuid} ({pkt.ActionType}).",
+                        $"[CombatSync] Отклонена команда Гостя для чужого героя {pkt.PerformerGuid} ({pkt.ActionType})."));
                     return;
                 }
                 // Never trust RNG payload sent from Guest
@@ -449,7 +462,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 string jsonText = SaveArchiveBundler.DecompressUtf8(compressedPayload);
                 _pendingHostScenarioBundle = JObject.Parse(jsonText);
-                _log.LogInfo($"[CombatSync] Получен авторитетный сценарий боя Хоста ({compressedPayload.Length} байт).");
+                _log.LogInfo(ModLoc.T(
+                    $"[CombatSync] Received authoritative Host combat scenario ({compressedPayload.Length} bytes).",
+                    $"[CombatSync] Получен авторитетный сценарий боя Хоста ({compressedPayload.Length} байт)."));
                 CoopDiagLog.Write("SCENARIO_IN", $"bytes={compressedPayload.Length}");
 
                 if (_deferredScenarioMgr != null)
@@ -459,7 +474,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка разбора CombatScenarioSync: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error parsing CombatScenarioSync: {ex}",
+                    $"[CombatSync] Ошибка разбора CombatScenarioSync: {ex}"));
             }
         }
 
@@ -481,14 +498,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     _pendingTurnOrderByRound[round] = parsed;
                     _pendingTurnOrderRngByRound[round] = null;
                 }
-                _log.LogInfo($"[CombatSync] Получена очерёдность ходов Хоста (раунд {round}).");
+                _log.LogInfo(ModLoc.T(
+                    $"[CombatSync] Received Host turn order (round {round}).",
+                    $"[CombatSync] Получена очерёдность ходов Хоста (раунд {round})."));
                 CoopDiagLog.Write("TURN_ORDER_IN", $"round={round} bytes={compressedPayload.Length} hasRng={_pendingTurnOrderRngByRound[round] != null} (queued, will apply safely at BEFORE_TURN/START_TURN)");
                 // CRITICAL: Do NOT apply immediately if Guest is still finishing the previous round's animation/END_TURN,
                 // otherwise bto.LoadFromJson resets m_CurrentTurn=0 and END_TURN's IncrementTurn() skips t=0!
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка разбора CombatTurnOrderSync: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error parsing CombatTurnOrderSync: {ex}",
+                    $"[CombatSync] Ошибка разбора CombatTurnOrderSync: {ex}"));
             }
         }
 
@@ -507,7 +528,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка разбора CombatTurnRngSync: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error parsing CombatTurnRngSync: {ex.Message}",
+                    $"[CombatSync] Ошибка разбора CombatTurnRngSync: {ex.Message}"));
             }
         }
 
@@ -594,7 +617,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка принудительной отправки снимка боя: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error force-broadcasting combat snapshot: {ex.Message}",
+                    $"[CombatSync] Ошибка принудительной отправки снимка боя: {ex.Message}"));
             }
         }
 
@@ -619,7 +644,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             // Safety fallback if Guest deferred SetCombatScenario waiting for Host packet > 2.5s
             if (_deferredScenarioMgr != null && Time.unscaledTime - _deferredScenarioSince > 2.5f)
             {
-                _log.LogWarning("[CombatSync] Таймаут ожидания сценария боя Хоста — запускаем локальный резерв.");
+                _log.LogWarning(ModLoc.T(
+                    "[CombatSync] Timeout waiting for Host combat scenario — using local fallback.",
+                    "[CombatSync] Таймаут ожидания сценария боя Хоста — запускаем локальный резерв."));
                 ExecuteDeferredGuestScenario(_pendingHostScenarioBundle);
             }
 
@@ -659,7 +686,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             if (roundDropped || enemiesCompletelyReplaced)
             {
                 _combatWaveIndex++;
-                _log.LogInfo($"[CombatSync] Обнаружена новая волна боя (волна #{_combatWaveIndex}, раунд {_lastObservedRound} -> {round}) — полный сброс буферов раунда и дайджестов.");
+                _log.LogInfo(ModLoc.T(
+                    $"[CombatSync] Detected new combat wave (wave #{_combatWaveIndex}, round {_lastObservedRound} -> {round}) — resetting round buffers and digests.",
+                    $"[CombatSync] Обнаружена новая волна боя (волна #{_combatWaveIndex}, раунд {_lastObservedRound} -> {round}) — полный сброс буферов раунда и дайджестов."));
                 // CRITICAL: Reset _lastAppliedTurnOrderRound so Round 1 of the new wave applies Host's BattleTurnOrder!
                 // Preserve already-arrived pending packets for the new wave on Guest.
                 ResetWaveSyncState(clearPendingIncoming: _net.IsHost);
@@ -706,7 +735,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                             && Time.unscaledTime - rxAt > 0.35f
                             && !string.IsNullOrEmpty(hostPkt.SkillId))
                         {
-                            _log.LogInfo($"[CombatSync] Принудительно применён выбор ИИ Хоста для врага {curActor.ActorGuid}: '{hostPkt.SkillId}' -> {hostPkt.TargetGuid}.");
+                            _log.LogInfo(ModLoc.T(
+                                $"[CombatSync] Forced Host AI selection for enemy {curActor.ActorGuid}: '{hostPkt.SkillId}' -> {hostPkt.TargetGuid}.",
+                                $"[CombatSync] Принудительно применён выбор ИИ Хоста для врага {curActor.ActorGuid}: '{hostPkt.SkillId}' -> {hostPkt.TargetGuid}."));
                             ApplyAuthoritativeActorSelection(curActor, hostPkt.SkillId, hostPkt.TargetGuid);
                         }
                     }
@@ -789,7 +820,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка отложенного запуска SetCombatScenario: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error running deferred SetCombatScenario: {ex}",
+                    $"[CombatSync] Ошибка отложенного запуска SetCombatScenario: {ex}"));
             }
             finally
             {
@@ -824,13 +857,17 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     if (parsed != null)
                     {
                         scenario = parsed;
-                        _log.LogInfo("[CombatSync] Применён точный состав врагов и RNG Хоста перед созданием боя.");
+                        _log.LogInfo(ModLoc.T(
+                            "[CombatSync] Applied exact Host enemy lineup and RNG before combat creation.",
+                            "[CombatSync] Применён точный состав врагов и RNG Хоста перед созданием боя."));
                     }
                 }
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка применения предбоевого состояния Хоста: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error applying Host pre-combat state: {ex}",
+                    $"[CombatSync] Ошибка применения предбоевого состояния Хоста: {ex}"));
             }
         }
 
@@ -887,11 +924,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 {
                     CoopDiagLog.Write("TURN_ORDER_APPLY", $"round={targetRound} turn={bto.GetTurn()} actor={bto.GetCurrentActorActorGuid()} {CoopDiagLog.BuildRngSummary()}");
                 }
-                _log.LogInfo($"[CombatSync] Очерёдность ходов синхронизирована с Хостом (раунд {_lastAppliedTurnOrderRound}).");
+                _log.LogInfo(ModLoc.T(
+                    $"[CombatSync] Turn order synchronized with Host (round {_lastAppliedTurnOrderRound}).",
+                    $"[CombatSync] Очерёдность ходов синхронизирована с Хостом (раунд {_lastAppliedTurnOrderRound})."));
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка применения BattleTurnOrder: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error applying BattleTurnOrder: {ex.Message}",
+                    $"[CombatSync] Ошибка применения BattleTurnOrder: {ex.Message}"));
             }
         }
 
@@ -918,9 +959,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             uint current = CombatBhv.Instance.GetCurrentActorGuid();
             if (current == 0 || !IsHeroTeamActor(CombatBhv.Instance, current))
             {
-                return "Ход врага";
+                return ModLoc.T("Enemy turn", "Ход врага");
             }
-            return CanLocalPlayerActFor(current) ? "Ваш ход" : $"Ход: {_net.PartnerName}";
+            return CanLocalPlayerActFor(current)
+                ? ModLoc.T("Your turn", "Ваш ход")
+                : ModLoc.T($"Turn: {_net.PartnerName}", $"Ход: {_net.PartnerName}");
         }
 
         private void EnsurePartyOwnershipRegistered(CombatBhv combat)
@@ -980,7 +1023,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     }
                     catch (Exception ex)
                     {
-                        _log.LogWarning($"[CombatSync] Ошибка применения pre-skill RNG: {ex.Message}");
+                        _log.LogWarning(ModLoc.T(
+                            $"[CombatSync] Error applying pre-skill RNG: {ex.Message}",
+                            $"[CombatSync] Ошибка применения pre-skill RNG: {ex.Message}"));
                     }
                 }
 
@@ -1008,7 +1053,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка воспроизведения хода {pkt.ActionType}: {ex}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error replaying combat turn {pkt.ActionType}: {ex}",
+                    $"[CombatSync] Ошибка воспроизведения хода {pkt.ActionType}: {ex}"));
             }
             finally
             {
@@ -1033,7 +1080,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
         {
             if (Time.unscaledTime - _lastBlockedToastAt < 2.0f) return;
             _lastBlockedToastAt = Time.unscaledTime;
-            _pushToast($"Сейчас ход героя {_net.PartnerName} (осмотр статов открыт)");
+            _pushToast(ModLoc.T(
+                $"It is {_net.PartnerName}'s hero turn (inspecting stats is allowed)",
+                $"Сейчас ход героя {_net.PartnerName} (осмотр статов открыт)"));
         }
 
         private static bool SetCombatScenarioPrefix(GameTypeMgr __instance, ref CombatScenarioData combatScenarioData, bool isLoad)
@@ -1062,7 +1111,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                     };
                     byte[] compressed = SaveArchiveBundler.CompressUtf8(bundle.ToString(Newtonsoft.Json.Formatting.None));
                     inst._net.SendReliable(PacketType.CombatScenarioSync, w => w.PutBytesWithLength(compressed));
-                    inst._log.LogInfo($"[CombatSync] Отправлен сценарий боя Хоста ({compressed.Length} байт, NextActorGuid={bundle["nextActorGuid"]}).");
+                    inst._log.LogInfo(ModLoc.T(
+                        $"[CombatSync] Sent Host combat scenario ({compressed.Length} bytes, NextActorGuid={bundle["nextActorGuid"]}).",
+                        $"[CombatSync] Отправлен сценарий боя Хоста ({compressed.Length} байт, NextActorGuid={bundle["nextActorGuid"]})."));
                     if (CoopDiagLog.IsEnabled)
                     {
                         CoopDiagLog.Write("SCENARIO_OUT", $"bytes={compressed.Length} {CoopDiagLog.BuildRngSummary()}");
@@ -1070,7 +1121,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 }
                 catch (Exception ex)
                 {
-                    inst._log.LogWarning($"[CombatSync] Ошибка отправки CombatScenarioSync: {ex}");
+                    inst._log.LogWarning(ModLoc.T(
+                        $"[CombatSync] Error sending CombatScenarioSync: {ex}",
+                        $"[CombatSync] Ошибка отправки CombatScenarioSync: {ex}"));
                 }
                 return true;
             }
@@ -1087,7 +1140,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             inst._deferredScenarioFallback = combatScenarioData;
             inst._deferredScenarioIsLoad = isLoad;
             inst._deferredScenarioSince = Time.unscaledTime;
-            inst._log.LogInfo("[CombatSync] Гость ожидает точный состав врагов от Хоста...");
+            inst._log.LogInfo(ModLoc.T(
+                "[CombatSync] Guest waiting for exact enemy lineup from Host...",
+                "[CombatSync] Гость ожидает точный состав врагов от Хоста..."));
             return false;
         }
 
@@ -1111,7 +1166,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 w.Put(round);
                 w.PutBytesWithLength(compressed);
             });
-            _log.LogInfo($"[CombatSync] Отправлена очерёдность ходов и RNG Хоста (раунд {round}, {compressed.Length} байт).");
+            _log.LogInfo(ModLoc.T(
+                $"[CombatSync] Sent Host turn order and RNG (round {round}, {compressed.Length} bytes).",
+                $"[CombatSync] Отправлена очерёдность ходов и RNG Хоста (раунд {round}, {compressed.Length} байт)."));
             if (CoopDiagLog.IsEnabled)
             {
                 CoopDiagLog.Write("TURN_ORDER_OUT", $"round={round} bytes={compressed.Length} hasRng={includeRngBundle} {CoopDiagLog.BuildRngSummary()}");
@@ -1131,7 +1188,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 }
                 catch (Exception ex)
                 {
-                    inst._log.LogWarning($"[CombatSync] Ошибка отправки BattleTurnOrder: {ex.Message}");
+                    inst._log.LogWarning(ModLoc.T(
+                        $"[CombatSync] Error sending BattleTurnOrder: {ex.Message}",
+                        $"[CombatSync] Ошибка отправки BattleTurnOrder: {ex.Message}"));
                 }
             }
             else if (inst._pendingTurnOrderByRound.ContainsKey(__instance.GetRound()))
@@ -1239,7 +1298,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                inst._log.LogWarning($"[CombatSync] Ошибка отправки боевых данных в {enterState}: {ex.Message}");
+                inst._log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error sending combat data in {enterState}: {ex.Message}",
+                    $"[CombatSync] Ошибка отправки боевых данных в {enterState}: {ex.Message}"));
             }
         }
 
@@ -1384,7 +1445,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                                 if (!string.IsNullOrEmpty(pkt.SkillId)
                                     && (!string.Equals(localSkill, pkt.SkillId, StringComparison.Ordinal) || localTarget != pkt.TargetGuid))
                                 {
-                                    inst._log.LogInfo($"[CombatSync] Скорректирован выбор актора {actorGuid} (r={round}, t={turn}): локально '{localSkill}'->{localTarget}, у Хоста '{pkt.SkillId}'->{pkt.TargetGuid}.");
+                                    inst._log.LogInfo(ModLoc.T(
+                                        $"[CombatSync] Adjusted actor {actorGuid} selection (r={round}, t={turn}): local '{localSkill}'->{localTarget}, Host '{pkt.SkillId}'->{pkt.TargetGuid}.",
+                                        $"[CombatSync] Скорректирован выбор актора {actorGuid} (r={round}, t={turn}): локально '{localSkill}'->{localTarget}, у Хоста '{pkt.SkillId}'->{pkt.TargetGuid}."));
                                     inst.ApplyAuthoritativeActorSelection(actor, pkt.SkillId, pkt.TargetGuid);
                                 }
 
@@ -1494,7 +1557,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
                 if (Time.unscaledTime - inst._lastBsmErrorLogAt >= 5.0f)
                 {
                     inst._lastBsmErrorLogAt = Time.unscaledTime;
-                    inst._log.LogWarning($"[CombatSync] Ошибка в BsmUpdatePrefix: {ex.Message}");
+                    inst._log.LogWarning(ModLoc.T(
+                        $"[CombatSync] Error in BsmUpdatePrefix: {ex.Message}",
+                        $"[CombatSync] Ошибка в BsmUpdatePrefix: {ex.Message}"));
                 }
             }
 
@@ -1615,7 +1680,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             }
             catch (Exception ex)
             {
-                _log.LogWarning($"[CombatSync] Ошибка отображения превью навыка: {ex.Message}");
+                _log.LogWarning(ModLoc.T(
+                    $"[CombatSync] Error displaying skill preview: {ex.Message}",
+                    $"[CombatSync] Ошибка отображения превью навыка: {ex.Message}"));
             }
             finally
             {
@@ -1827,7 +1894,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
             {
                 if (!rules.CanTriggerKeyDecision(SessionRules.GuestPeerId))
                 {
-                    inst._pushToast("В этом режиме решение об отступлении принимает Хост!");
+                    inst._pushToast(ModLoc.T(
+                        "Only the Host can decide to retreat in this mode!",
+                        "В этом режиме решение об отступлении принимает Хост!"));
                     return false;
                 }
 
@@ -1861,7 +1930,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Combat
 
             if (inst.ActiveShrineOwnerPeerId.HasValue && !inst.CanLocalPlayerActFor(inst.ActiveShrineHeroGuid))
             {
-                inst._pushToast($"Главу Святилища ведёт {inst._net.PartnerName}");
+                inst._pushToast(ModLoc.T(
+                    $"{inst._net.PartnerName} is playing this Shrine chapter",
+                    $"Главу Святилища ведёт {inst._net.PartnerName}"));
                 return false;
             }
 

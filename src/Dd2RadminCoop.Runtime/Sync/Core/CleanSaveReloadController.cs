@@ -14,6 +14,7 @@ using Assets.Code.Utils.Serialization;
 using BepInEx.Logging;
 using HarmonyLib;
 using UnityEngine;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Network;
 using Dd2RadminCoop.Core.Protocol;
 
@@ -51,7 +52,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         private uint _targetProfileGuid;
         private string _preserveProfileName = string.Empty;
         private byte[] _pendingSnapshotBytes;
-        private string _activeOperationLabel = "Перезагрузка сейва";
+        private string _activeOperationLabel = "Save reload";
 
         private string _guestReconnectIp = string.Empty;
         private int _guestReconnectPort;
@@ -98,11 +99,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 PatchIfFound(harmony, AccessTools.Method(typeof(PlatformMgr), nameof(PlatformMgr.SaveCurrentProfile), new[] { typeof(bool) }), noCbPrefix);
                 PatchIfFound(harmony, AccessTools.Method(typeof(PlatformMgr), nameof(PlatformMgr.SaveRunToFile)), cbPrefix);
 
-                log?.LogInfo("[DevReload] Установлена защита от перезаписи сейва на время аккуратной перезагрузки.");
+                log?.LogInfo(ModLoc.T(
+                    "[DevReload] Installed disk-save protection for clean save reload.",
+                    "[DevReload] Установлена защита от перезаписи сейва на время аккуратной перезагрузки."));
             }
             catch (Exception ex)
             {
-                log?.LogWarning($"[DevReload] Не удалось установить патчи защиты от сохранения: {ex.Message}");
+                log?.LogWarning(ModLoc.T(
+                    $"[DevReload] Failed to install save-protection patches: {ex.Message}",
+                    $"[DevReload] Не удалось установить патчи защиты от сохранения: {ex.Message}"));
             }
         }
 
@@ -115,7 +120,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Перезагрузка сейва доступна только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Save reload is available to Host or Offline mode only.",
+                    "Перезагрузка сейва доступна только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -128,7 +135,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _targetGameType = CaptureCurrentGameType();
             CaptureActiveProfileTarget();
             _pendingSnapshotBytes = null;
-            _activeOperationLabel = "Перезагрузка сейва с диска";
+            _activeOperationLabel = ModLoc.T("Reload save from disk", "Перезагрузка сейва с диска");
             return BeginHostProfileLoadFlow(mode, "host-clean-reload");
         }
 
@@ -136,14 +143,18 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (!DevSaveSnapshotService.TryReadEmbeddedValleyTemplate(out byte[] bytes, out string err))
             {
-                _log.LogWarning($"[DevReload] Не удалось прочитать вшитый эталон Долины: {err}");
-                _runtime.Ui.PushToast($"Ошибка эталона Долины: {err}");
+                _log.LogWarning(ModLoc.T(
+                    $"[DevReload] Failed to read embedded Valley template: {err}",
+                    $"[DevReload] Не удалось прочитать вшитый эталон Долины: {err}"));
+                _runtime.Ui.PushToast(ModLoc.T($"Valley template error: {err}", $"Ошибка эталона Долины: {err}"));
                 return false;
             }
 
             return StartHostOrOfflineLoadSnapshotBytes(
                 bytes,
-                string.IsNullOrWhiteSpace(operationLabel) ? "Начать с Долины (эталон «Darkest»)" : operationLabel,
+                string.IsNullOrWhiteSpace(operationLabel)
+                    ? ModLoc.T("Start from Valley ('Darkest' template)", "Начать с Долины (эталон «Darkest»)")
+                    : operationLabel,
                 GameType.EXPEDITION);
         }
 
@@ -151,7 +162,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (string.IsNullOrWhiteSpace(zipPath) || !File.Exists(zipPath))
             {
-                _runtime.Ui.PushToast("Файл выбранного сейва не найден.");
+                _runtime.Ui.PushToast(ModLoc.T("Selected save file not found.", "Файл выбранного сейва не найден."));
                 return false;
             }
 
@@ -159,14 +170,20 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 byte[] bytes = File.ReadAllBytes(zipPath);
                 string label = string.IsNullOrWhiteSpace(operationLabel)
-                    ? $"Загрузка сейва «{Path.GetFileNameWithoutExtension(zipPath)}»"
+                    ? ModLoc.T(
+                        $"Loading save '{Path.GetFileNameWithoutExtension(zipPath)}'",
+                        $"Загрузка сейва «{Path.GetFileNameWithoutExtension(zipPath)}»")
                     : operationLabel;
                 return StartHostOrOfflineLoadSnapshotBytes(bytes, label, gameType ?? GameType.EXPEDITION);
             }
             catch (Exception ex)
             {
-                _log.LogError($"[DevReload] Ошибка чтения архива сейва '{zipPath}': {ex}");
-                _runtime.Ui.PushToast($"Не удалось прочитать файл сейва: {ex.Message}");
+                _log.LogError(ModLoc.T(
+                    $"[DevReload] Error reading save archive '{zipPath}': {ex}",
+                    $"[DevReload] Ошибка чтения архива сейва '{zipPath}': {ex}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    $"Failed to read save file: {ex.Message}",
+                    $"Не удалось прочитать файл сейва: {ex.Message}"));
                 return false;
             }
         }
@@ -175,7 +192,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Загрузка сейва доступна только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Loading a save is available to Host or Offline mode only.",
+                    "Загрузка сейва доступна только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -186,7 +205,7 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (zipBytes == null || zipBytes.Length == 0)
             {
-                _runtime.Ui.PushToast("Архив сейва пуст.");
+                _runtime.Ui.PushToast(ModLoc.T("Save archive is empty.", "Архив сейва пуст."));
                 return false;
             }
 
@@ -194,7 +213,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _targetGameType = gameType ?? GameType.EXPEDITION;
             CaptureActiveProfileTarget();
             _pendingSnapshotBytes = zipBytes;
-            _activeOperationLabel = string.IsNullOrWhiteSpace(operationLabel) ? "Загрузка сейва" : operationLabel;
+            _activeOperationLabel = string.IsNullOrWhiteSpace(operationLabel)
+                ? ModLoc.T("Load save", "Загрузка сейва")
+                : operationLabel;
             return BeginHostProfileLoadFlow(mode, "dev-load-snapshot");
         }
 
@@ -221,7 +242,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             if (_runtime.Net.IsGuest)
             {
-                _runtime.Ui.PushToast("Загрузка сейва доступна только Хосту или в оффлайне.");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Loading a save is available to Host or Offline mode only.",
+                    "Загрузка сейва доступна только Хосту или в оффлайне."));
                 return false;
             }
 
@@ -245,10 +268,12 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _targetGameType = gameType ?? GameType.EXPEDITION;
             _targetProfileGuid = matched.ProfileGuid;
             _activeOperationLabel = string.IsNullOrWhiteSpace(operationLabel)
-                ? $"Загрузка профиля «{profileName}»"
+                ? ModLoc.T($"Loading profile '{profileName}'", $"Загрузка профиля «{profileName}»")
                 : operationLabel;
 
-            _log.LogInfo($"[DevReload] Найден профиль '{matched.GetName()}' (GUID={matched.ProfileGuid}) — запускаю чистую загрузку.");
+            _log.LogInfo(ModLoc.T(
+                $"[DevReload] Found profile '{matched.GetName()}' (GUID={matched.ProfileGuid}) — starting clean load.",
+                $"[DevReload] Найден профиль '{matched.GetName()}' (GUID={matched.ProfileGuid}) — запускаю чистую загрузку."));
             return BeginHostProfileLoadFlow(mode, "dev-load-valley-profile");
         }
 
@@ -292,24 +317,34 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     Reason = noticeReason ?? "host-clean-reload"
                 }.Write);
 
-                SetPhase(ReloadPhase.HostWaitingNoticeFlush, $"{_activeOperationLabel}: уведомляю Гостя...");
-                _runtime.Ui.PushToast($"{_activeOperationLabel} (Гость отключится и переподключится)...");
+                SetPhase(ReloadPhase.HostWaitingNoticeFlush, ModLoc.T(
+                    $"{_activeOperationLabel}: notifying Guest...",
+                    $"{_activeOperationLabel}: уведомляю Гостя..."));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    $"{_activeOperationLabel} (Guest will disconnect and reconnect)...",
+                    $"{_activeOperationLabel} (Гость отключится и переподключится)..."));
             }
             else if (mode == GameModeType.MAIN_MENU)
             {
                 SuppressDiskSaves = false;
                 _nextContinueAttemptAt = Time.unscaledTime + 0.15f;
-                SetPhase(ReloadPhase.HostReloadingAndContinuing, $"{_activeOperationLabel}: запуск Continue...");
+                SetPhase(ReloadPhase.HostReloadingAndContinuing, ModLoc.T(
+                    $"{_activeOperationLabel}: running Continue...",
+                    $"{_activeOperationLabel}: запуск Continue..."));
                 _runtime.Ui.PushToast($"{_activeOperationLabel}...");
             }
             else
             {
                 SuppressDiskSaves = true;
-                SetPhase(ReloadPhase.HostExitingToMainMenu, $"{_activeOperationLabel}: выход в меню без сохранения...");
+                SetPhase(ReloadPhase.HostExitingToMainMenu, ModLoc.T(
+                    $"{_activeOperationLabel}: exiting to menu without saving...",
+                    $"{_activeOperationLabel}: выход в меню без сохранения..."));
                 _runtime.Ui.PushToast($"{_activeOperationLabel}...");
             }
 
-            _log.LogInfo($"[DevReload] Хост/Соло начинает '{_activeOperationLabel}' (mode={mode}, gameType={_targetGameType}, profileGuid={_targetProfileGuid}).");
+            _log.LogInfo(ModLoc.T(
+                $"[DevReload] Host/Solo starting '{_activeOperationLabel}' (mode={mode}, gameType={_targetGameType}, profileGuid={_targetProfileGuid}).",
+                $"[DevReload] Хост/Соло начинает '{_activeOperationLabel}' (mode={mode}, gameType={_targetGameType}, profileGuid={_targetProfileGuid})."));
             return true;
         }
 
@@ -328,9 +363,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             _runtime.ResetGameplaySyncControllersForReload();
             SuppressDiskSaves = true;
 
-            SetPhase(ReloadPhase.GuestExitingToMainMenu, "Хост перезагружает сейв — выхожу в меню для переподключения...");
-            _runtime.Ui.PushToast("Хост перезагружает сейв: отключаюсь и переподключусь автоматически...");
-            _log.LogInfo($"[DevReload] Гость получил DevCleanReloadNotice (delay={delay:F1}s, target={_guestReconnectIp}:{_guestReconnectPort}).");
+            SetPhase(ReloadPhase.GuestExitingToMainMenu, ModLoc.T(
+                "Host is reloading save — returning to menu to reconnect...",
+                "Хост перезагружает сейв — выхожу в меню для переподключения..."));
+            _runtime.Ui.PushToast(ModLoc.T(
+                "Host is reloading save: disconnecting and reconnecting automatically...",
+                "Хост перезагружает сейв: отключаюсь и переподключусь автоматически..."));
+            _log.LogInfo(ModLoc.T(
+                $"[DevReload] Guest received DevCleanReloadNotice (delay={delay:F1}s, target={_guestReconnectIp}:{_guestReconnectPort}).",
+                $"[DevReload] Гость получил DevCleanReloadNotice (delay={delay:F1}s, target={_guestReconnectIp}:{_guestReconnectPort})."));
         }
 
         public void Abort(string statusMessage = "")
@@ -355,9 +396,13 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             // Safety timeout so disk-save suppression can never get stuck
             if (Time.unscaledTime - _startedAt > 35f)
             {
-                _log.LogWarning($"[DevReload] Таймаут операции на фазе {_phase} -> сброс.");
-                _runtime.Ui.PushToast("Таймаут перезагрузки сейва — состояние сброшено.");
-                Abort("Сброшено по таймауту");
+                _log.LogWarning(ModLoc.T(
+                    $"[DevReload] Operation timeout in phase {_phase} -> aborting.",
+                    $"[DevReload] Таймаут операции на фазе {_phase} -> сброс."));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Save reload timeout — state reset.",
+                    "Таймаут перезагрузки сейва — состояние сброшено."));
+                Abort(ModLoc.T("Reset on timeout", "Сброшено по таймауту"));
                 return;
             }
 
@@ -398,12 +443,16 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                 {
                     SuppressDiskSaves = false;
                     _nextContinueAttemptAt = Time.unscaledTime + 0.25f;
-                    SetPhase(ReloadPhase.HostReloadingAndContinuing, $"{_activeOperationLabel}: загрузка профиля с диска...");
+                    SetPhase(ReloadPhase.HostReloadingAndContinuing, ModLoc.T(
+                        $"{_activeOperationLabel}: loading profile from disk...",
+                        $"{_activeOperationLabel}: загрузка профиля с диска..."));
                 }
                 else
                 {
                     SuppressDiskSaves = true;
-                    SetPhase(ReloadPhase.HostExitingToMainMenu, $"{_activeOperationLabel}: выход в главное меню без сохранения...");
+                    SetPhase(ReloadPhase.HostExitingToMainMenu, ModLoc.T(
+                        $"{_activeOperationLabel}: exiting to main menu without saving...",
+                        $"{_activeOperationLabel}: выход в главное меню без сохранения..."));
                 }
             }
         }
@@ -418,7 +467,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 SuppressDiskSaves = false;
                 _nextContinueAttemptAt = Time.unscaledTime + 0.30f;
-                SetPhase(ReloadPhase.HostReloadingAndContinuing, "Перечитывание профиля с диска и запуск Continue...");
+                SetPhase(ReloadPhase.HostReloadingAndContinuing, ModLoc.T(
+                    "Reloading profile from disk and running Continue...",
+                    "Перечитывание профиля с диска и запуск Continue..."));
                 return;
             }
 
@@ -470,8 +521,10 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                                 out _,
                                 out string snapErr))
                         {
-                            _runtime.Ui.PushToast($"Ошибка применения сейва: {snapErr}");
-                            Abort($"Ошибка: {snapErr}");
+                            _runtime.Ui.PushToast(ModLoc.T(
+                                $"Error applying save: {snapErr}",
+                                $"Ошибка применения сейва: {snapErr}"));
+                            Abort(ModLoc.T($"Error: {snapErr}", $"Ошибка: {snapErr}"));
                             return;
                         }
                     }
@@ -485,23 +538,33 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                     out SaveUtils.SaveValidationAction validation,
                     out SaveUtils.SaveFailureReason failure);
 
-                _log.LogInfo($"[DevReload] OnContinueGameType({_targetGameType}) попытка #{_continueAttempts}: started={started}, validation={validation}, failure={failure}");
+                _log.LogInfo(ModLoc.T(
+                    $"[DevReload] OnContinueGameType({_targetGameType}) attempt #{_continueAttempts}: started={started}, validation={validation}, failure={failure}",
+                    $"[DevReload] OnContinueGameType({_targetGameType}) попытка #{_continueAttempts}: started={started}, validation={validation}, failure={failure}"));
 
                 if (started)
                 {
-                    SetPhase(ReloadPhase.HostWaitingPlayableScene, "Загрузка последнего сохранения с диска...");
+                    SetPhase(ReloadPhase.HostWaitingPlayableScene, ModLoc.T(
+                        "Loading latest save from disk...",
+                        "Загрузка последнего сохранения с диска..."));
                 }
                 else if (_continueAttempts >= 4)
                 {
-                    _runtime.Ui.PushToast($"Не удалось продолжить сейв с диска ({failure}).");
-                    Abort($"Ошибка Continue: {failure}");
+                    _runtime.Ui.PushToast(ModLoc.T(
+                        $"Failed to continue save from disk ({failure}).",
+                        $"Не удалось продолжить сейв с диска ({failure})."));
+                    Abort(ModLoc.T($"Continue error: {failure}", $"Ошибка Continue: {failure}"));
                 }
             }
             catch (Exception ex)
             {
-                _log.LogError($"[DevReload] Ошибка при перезагрузке сейва: {ex}");
-                _runtime.Ui.PushToast("Ошибка при перезагрузке сейва (см. лог BepInEx).");
-                Abort($"Ошибка: {ex.Message}");
+                _log.LogError(ModLoc.T(
+                    $"[DevReload] Error reloading save: {ex}",
+                    $"[DevReload] Ошибка при перезагрузке сейва: {ex}"));
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Error reloading save (see BepInEx log).",
+                    "Ошибка при перезагрузке сейва (см. лог BepInEx)."));
+                Abort(ModLoc.T($"Error: {ex.Message}", $"Ошибка: {ex.Message}"));
             }
         }
 
@@ -521,9 +584,15 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
         {
             SuppressDiskSaves = false;
             _phase = ReloadPhase.Idle;
-            StatusText = $"{_activeOperationLabel} — готово ({loadedMode}) в {DateTime.Now:HH:mm:ss}";
-            _runtime.Ui.PushToast($"{_activeOperationLabel}: готово!");
-            _log.LogInfo($"[DevReload] Хост/Соло завершил '{_activeOperationLabel}' в режим {loadedMode}.");
+            StatusText = ModLoc.T(
+                $"{_activeOperationLabel} — done ({loadedMode}) at {DateTime.Now:HH:mm:ss}",
+                $"{_activeOperationLabel} — готово ({loadedMode}) в {DateTime.Now:HH:mm:ss}");
+            _runtime.Ui.PushToast(ModLoc.T(
+                $"{_activeOperationLabel}: done!",
+                $"{_activeOperationLabel}: готово!"));
+            _log.LogInfo(ModLoc.T(
+                $"[DevReload] Host/Solo completed '{_activeOperationLabel}' into mode {loadedMode}.",
+                $"[DevReload] Хост/Соло завершил '{_activeOperationLabel}' в режим {loadedMode}."));
 
             if (_runtime.Net.IsHost && _runtime.Net.IsPartnerConnected)
             {
@@ -541,9 +610,11 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             {
                 // Safe point: Guest is now in MAIN_MENU, so disabling sandbox and disconnecting cannot touch personal saves!
                 SuppressDiskSaves = false;
-                _runtime.LeaveSessionSilent("Хост перезагружает сейв");
+                _runtime.LeaveSessionSilent(ModLoc.T("Host is reloading save", "Хост перезагружает сейв"));
                 _guestReconnectAt = Math.Max(_guestReconnectAt, Time.unscaledTime + 1.5f);
-                SetPhase(ReloadPhase.GuestWaitingReconnect, "Отключено — ожидание авто-переподключения к Хосту...");
+                SetPhase(ReloadPhase.GuestWaitingReconnect, ModLoc.T(
+                    "Disconnected — waiting for auto-reconnect to Host...",
+                    "Отключено — ожидание авто-переподключения к Хосту..."));
                 return;
             }
 
@@ -561,7 +632,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             if (_runtime.Net.IsPartnerConnected)
             {
                 _phase = ReloadPhase.Idle;
-                StatusText = $"Переподключено к Хосту в {DateTime.Now:HH:mm:ss}";
+                StatusText = ModLoc.T(
+                    $"Reconnected to Host at {DateTime.Now:HH:mm:ss}",
+                    $"Переподключено к Хосту в {DateTime.Now:HH:mm:ss}");
                 return;
             }
 
@@ -575,20 +648,26 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
 
             if (string.IsNullOrWhiteSpace(_guestReconnectIp))
             {
-                Abort("Не указан IP Хоста для переподключения");
+                Abort(ModLoc.T("No Host IP configured for reconnect", "Не указан IP Хоста для переподключения"));
                 return;
             }
 
             _guestReconnectAttempts++;
             if (_guestReconnectAttempts > 12)
             {
-                _runtime.Ui.PushToast("Не удалось автоматически переподключиться к Хосту (подключитесь в F8).");
-                Abort("Переподключение не удалось");
+                _runtime.Ui.PushToast(ModLoc.T(
+                    "Failed to auto-reconnect to Host (please reconnect in F8).",
+                    "Не удалось автоматически переподключиться к Хосту (подключитесь в F8)."));
+                Abort(ModLoc.T("Reconnect failed", "Переподключение не удалось"));
                 return;
             }
 
-            StatusText = $"Переподключение к {_guestReconnectIp}:{_guestReconnectPort} (попытка #{_guestReconnectAttempts})...";
-            _log.LogInfo($"[DevReload] Гость переподключается к {_guestReconnectIp}:{_guestReconnectPort} (попытка #{_guestReconnectAttempts}).");
+            StatusText = ModLoc.T(
+                $"Reconnecting to {_guestReconnectIp}:{_guestReconnectPort} (attempt #{_guestReconnectAttempts})...",
+                $"Переподключение к {_guestReconnectIp}:{_guestReconnectPort} (попытка #{_guestReconnectAttempts})...");
+            _log.LogInfo(ModLoc.T(
+                $"[DevReload] Guest reconnecting to {_guestReconnectIp}:{_guestReconnectPort} (attempt #{_guestReconnectAttempts}).",
+                $"[DevReload] Гость переподключается к {_guestReconnectIp}:{_guestReconnectPort} (попытка #{_guestReconnectAttempts})."));
             _runtime.JoinHostSession(_guestReconnectIp, _guestReconnectPort);
             _guestReconnectAt = Time.unscaledTime + 2.0f;
         }
@@ -639,7 +718,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
                         }
                         catch (Exception clearEx)
                         {
-                            log?.LogWarning($"[DevReload] Предупреждение в ClearGame: {clearEx.Message}");
+                            log?.LogWarning(ModLoc.T(
+                                $"[DevReload] Warning in ClearGame: {clearEx.Message}",
+                                $"[DevReload] Предупреждение в ClearGame: {clearEx.Message}"));
                         }
                     });
 
@@ -654,7 +735,9 @@ namespace Dd2RadminCoop.Plugin.Sync.Core
             }
             catch (Exception ex)
             {
-                log?.LogWarning($"[DevReload] Ошибка при выходе в главное меню без сохранения: {ex.Message}");
+                log?.LogWarning(ModLoc.T(
+                    $"[DevReload] Error exiting to main menu without saving: {ex.Message}",
+                    $"[DevReload] Ошибка при выходе в главное меню без сохранения: {ex.Message}"));
             }
         }
 

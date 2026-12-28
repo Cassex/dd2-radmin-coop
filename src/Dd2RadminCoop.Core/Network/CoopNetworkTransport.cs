@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using Dd2RadminCoop.Core.Domain;
+using Dd2RadminCoop.Core.Localization;
 using Dd2RadminCoop.Core.Protocol;
 using Dd2RadminCoop.Core.Serialization;
 
@@ -87,9 +88,9 @@ namespace Dd2RadminCoop.Core.Network
                 return Math.Max(0.0, (DateTime.UtcNow.Ticks - ticks) / (double)TimeSpan.TicksPerSecond);
             }
         }
-        public string PartnerName { get; private set; } = "Напарник";
+        public string PartnerName { get; private set; } = "Partner";
         public string PartnerGameVersion { get; private set; } = string.Empty;
-        public string LocalPlayerName { get; set; } = "Игрок";
+        public string LocalPlayerName { get; set; } = "Player";
         public string LocalGameVersion { get; set; } = "2.04.85095";
         public int DisconnectTimeoutMs { get; set; } = 20000;
         public int SimulatedLatencyMs { get; set; } = 0;
@@ -114,13 +115,17 @@ namespace Dd2RadminCoop.Core.Network
             _net = CreateNetManager();
             if (!_net.Start(port))
             {
-                _logWarn($"[Net] Не удалось открыть UDP-порт {port}.");
+                _logWarn(ModLoc.T(
+                    $"[Net] Failed to open UDP port {port}.",
+                    $"[Net] Не удалось открыть UDP-порт {port}."));
                 _net = null;
                 return false;
             }
 
             Role = TransportRole.Hosting;
-            _logInfo($"[Net] Хост запущен на UDP-порту {_net.LocalPort}.");
+            _logInfo(ModLoc.T(
+                $"[Net] Host started on UDP port {_net.LocalPort}.",
+                $"[Net] Хост запущен на UDP-порту {_net.LocalPort}."));
             return true;
         }
 
@@ -132,7 +137,9 @@ namespace Dd2RadminCoop.Core.Network
             _net = CreateNetManager();
             if (!_net.Start())
             {
-                _logWarn("[Net] Не удалось инициализировать клиентский сокет LiteNetLib.");
+                _logWarn(ModLoc.T(
+                    "[Net] Failed to initialize LiteNetLib client socket.",
+                    "[Net] Не удалось инициализировать клиентский сокет LiteNetLib."));
                 _net = null;
                 return false;
             }
@@ -141,18 +148,22 @@ namespace Dd2RadminCoop.Core.Network
             var reqWriter = new NetDataWriter();
             reqWriter.Put(ProtocolConstants.ConnectionKey);
             reqWriter.Put(ProtocolConstants.ProtocolVersion);
-            reqWriter.Put(LocalPlayerName ?? "Гость");
+            reqWriter.Put(LocalPlayerName ?? ModLoc.T("Guest", "Гость"));
             reqWriter.Put(LocalGameVersion ?? "2.04.85095");
 
             try
             {
                 _net.Connect(hostAddress.Trim(), port, reqWriter);
-                _logInfo($"[Net] Подключение к хосту {hostAddress}:{port}...");
+                _logInfo(ModLoc.T(
+                    $"[Net] Connecting to host {hostAddress}:{port}...",
+                    $"[Net] Подключение к хосту {hostAddress}:{port}..."));
                 return true;
             }
             catch (Exception ex)
             {
-                _logWarn($"[Net] Ошибка подключения к {hostAddress}:{port}: {ex.Message}");
+                _logWarn(ModLoc.T(
+                    $"[Net] Failed to connect to {hostAddress}:{port}: {ex.Message}",
+                    $"[Net] Ошибка подключения к {hostAddress}:{port}: {ex.Message}"));
                 Stop();
                 return false;
             }
@@ -227,7 +238,9 @@ namespace Dd2RadminCoop.Core.Network
                 }
                 catch (Exception ex)
                 {
-                    _logWarn($"[Net] Ошибка при обработке пакета: {ex}");
+                    _logWarn(ModLoc.T(
+                        $"[Net] Packet processing error: {ex}",
+                        $"[Net] Ошибка при обработке пакета: {ex}"));
                 }
             }
         }
@@ -285,7 +298,9 @@ namespace Dd2RadminCoop.Core.Network
                 });
             }
 
-            _logInfo($"[Net] Отправлен чекпоинт #{meta.CheckpointId} ({compressedArchive.Length} байт в сжатом виде, {chunks.Count} частей).");
+            _logInfo(ModLoc.T(
+                $"[Net] Sent checkpoint #{meta.CheckpointId} ({compressedArchive.Length} bytes compressed, {chunks.Count} chunks).",
+                $"[Net] Отправлен чекпоинт #{meta.CheckpointId} ({compressedArchive.Length} байт в сжатом виде, {chunks.Count} частей)."));
         }
 
         public bool IsEpochAccepted(uint packetEpoch)
@@ -385,12 +400,14 @@ namespace Dd2RadminCoop.Core.Network
                 if (key != ProtocolConstants.ConnectionKey || proto != ProtocolConstants.ProtocolVersion)
                 {
                     var mismatch = new NetDataWriter();
-                    mismatch.Put("Несовместимая версия протокола мода.");
+                    mismatch.Put(ModLoc.T(
+                        "Incompatible mod protocol version.",
+                        "Несовместимая версия протокола мода."));
                     request.Reject(mismatch);
                     return;
                 }
 
-                string normalizedName = SanitizeDisplayName(guestName, "Гость");
+                string normalizedName = SanitizeDisplayName(guestName, ModLoc.T("Guest", "Гость"));
                 string reqIp = request.RemoteEndPoint?.Address?.ToString() ?? string.Empty;
 
                 if (IsPartnerConnected || _pendingAcceptedPeer != null)
@@ -407,13 +424,17 @@ namespace Dd2RadminCoop.Core.Network
                         _hostHandshakeCompleted = false;
                         _partnerIpAddress = string.Empty;
                         IncomingSaveAssembler.Reset();
-                        _logWarn($"[Net] Замещение подвисшего подключения ({stalePeer?.Address}:{stalePeer?.Port}) с того же IP новым подключением '{normalizedName}' ({reqIp}).");
+                        _logWarn(ModLoc.T(
+                            $"[Net] Replacing stale peer ({stalePeer?.Address}:{stalePeer?.Port}) from same IP with new connection '{normalizedName}' ({reqIp}).",
+                            $"[Net] Замещение подвисшего подключения ({stalePeer?.Address}:{stalePeer?.Port}) с того же IP новым подключением '{normalizedName}' ({reqIp})."));
                         if (stalePeer != null)
                         {
                             try
                             {
                                 var replaced = new NetDataWriter();
-                                replaced.Put("Подключение замещено переподключением.");
+                                replaced.Put(ModLoc.T(
+                                    "Connection replaced by reconnect.",
+                                    "Подключение замещено переподключением."));
                                 stalePeer.Disconnect(replaced);
                             }
                             catch
@@ -424,7 +445,9 @@ namespace Dd2RadminCoop.Core.Network
                     else
                     {
                         var busy = new NetDataWriter();
-                        busy.Put("Комната уже занята (максимум 2 игрока).");
+                        busy.Put(ModLoc.T(
+                            "Room is already full (max 2 players).",
+                            "Комната уже занята (максимум 2 игрока)."));
                         request.Reject(busy);
                         return;
                     }
@@ -475,13 +498,15 @@ namespace Dd2RadminCoop.Core.Network
 
                     SendReliable(PacketType.HelloHandshake, w =>
                     {
-                        w.Put(LocalPlayerName ?? "Игрок");
+                        w.Put(LocalPlayerName ?? ModLoc.T("Player", "Игрок"));
                         w.Put(LocalGameVersion ?? "2.04.85095");
                         w.Put(ProtocolConstants.ProtocolVersion);
                         w.Put(_sessionEpoch);
                     });
 
-                    _logInfo($"[Net] Подключён напарник ({peer.Address}:{peer.Port}), epoch={_sessionEpoch}.");
+                    _logInfo(ModLoc.T(
+                        $"[Net] Partner connected ({peer.Address}:{peer.Port}), epoch={_sessionEpoch}.",
+                        $"[Net] Подключён напарник ({peer.Address}:{peer.Port}), epoch={_sessionEpoch}."));
                     PartnerConnected?.Invoke();
                 }
                 else if (Role == TransportRole.Connecting)
@@ -491,13 +516,15 @@ namespace Dd2RadminCoop.Core.Network
 
                     SendReliable(PacketType.HelloHandshake, w =>
                     {
-                        w.Put(LocalPlayerName ?? "Игрок");
+                        w.Put(LocalPlayerName ?? ModLoc.T("Player", "Игрок"));
                         w.Put(LocalGameVersion ?? "2.04.85095");
                         w.Put(ProtocolConstants.ProtocolVersion);
                         w.Put(0u);
                     });
 
-                    _logInfo($"[Net] Транспорт подключён к хосту ({peer.Address}:{peer.Port}), ожидаю SessionEpoch...");
+                    _logInfo(ModLoc.T(
+                        $"[Net] Transport connected to host ({peer.Address}:{peer.Port}), awaiting SessionEpoch...",
+                        $"[Net] Транспорт подключён к хосту ({peer.Address}:{peer.Port}), ожидаю SessionEpoch..."));
                 }
             }));
         }
@@ -539,12 +566,16 @@ namespace Dd2RadminCoop.Core.Network
                     {
                         Role = TransportRole.Offline;
                     }
-                    _logWarn($"[Net] Соединение с напарником разорвано ({reason}).");
+                    _logWarn(ModLoc.T(
+                        $"[Net] Partner disconnected ({reason}).",
+                        $"[Net] Соединение с напарником разорвано ({reason})."));
                     PartnerDisconnected?.Invoke(reason);
                 }
                 else
                 {
-                    _logInfo($"[Net] Игнорирую отключение уже замещённого пира ({peer?.Address}:{peer?.Port}): {reason}.");
+                    _logInfo(ModLoc.T(
+                        $"[Net] Ignoring disconnect of already replaced peer ({peer?.Address}:{peer?.Port}): {reason}.",
+                        $"[Net] Игнорирую отключение уже замещённого пира ({peer?.Address}:{peer?.Port}): {reason}."));
                 }
             }));
         }
@@ -603,12 +634,14 @@ namespace Dd2RadminCoop.Core.Network
 
                 if (proto != ProtocolConstants.ProtocolVersion)
                 {
-                    _logWarn($"[Net] Несовместимая версия протокола в рукопожатии: v{proto} != v{ProtocolConstants.ProtocolVersion}.");
+                    _logWarn(ModLoc.T(
+                        $"[Net] Incompatible protocol version in handshake: v{proto} != v{ProtocolConstants.ProtocolVersion}.",
+                        $"[Net] Несовместимая версия протокола в рукопожатии: v{proto} != v{ProtocolConstants.ProtocolVersion}."));
                     try { peer?.Disconnect(); } catch { }
                     return;
                 }
 
-                PartnerName = SanitizeDisplayName(incomingName, "Напарник");
+                PartnerName = SanitizeDisplayName(incomingName, ModLoc.T("Partner", "Напарник"));
                 PartnerGameVersion = SanitizeDisplayName(incomingVer, string.Empty);
 
                 bool shouldFireGuestConnected = false;
@@ -621,7 +654,9 @@ namespace Dd2RadminCoop.Core.Network
                     shouldFireGuestConnected = _sessionEpoch == 0;
                     _sessionEpoch = remoteEpoch;
                 }
-                _logInfo($"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}, epoch={_sessionEpoch}");
+                _logInfo(ModLoc.T(
+                    $"[Net] Handshake: partner='{PartnerName}', game='{PartnerGameVersion}', protocol=v{proto}, epoch={_sessionEpoch}",
+                    $"[Net] Рукопожатие: напарник='{PartnerName}', игра='{PartnerGameVersion}', протокол=v{proto}, epoch={_sessionEpoch}"));
                 if (shouldFireGuestConnected)
                 {
                     PartnerConnected?.Invoke();
@@ -639,14 +674,18 @@ namespace Dd2RadminCoop.Core.Network
             if (!IsEpochAccepted(pktEpoch))
             {
                 System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
-                _logWarn($"[Net] Отброшен устаревший пакет {pktType}: pktEpoch={pktEpoch}, currentEpoch={_sessionEpoch}.");
+                _logWarn(ModLoc.T(
+                    $"[Net] Dropped stale packet {pktType}: pktEpoch={pktEpoch}, currentEpoch={_sessionEpoch}.",
+                    $"[Net] Отброшен устаревший пакет {pktType}: pktEpoch={pktEpoch}, currentEpoch={_sessionEpoch}."));
                 return;
             }
 
             if (IsHost && IsHostOnlyPacket(pktType))
             {
                 System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
-                _logWarn($"[Net] Отброшен Host-only пакет {pktType} от Гостя.");
+                _logWarn(ModLoc.T(
+                    $"[Net] Dropped Host-only packet {pktType} from Guest.",
+                    $"[Net] Отброшен Host-only пакет {pktType} от Гостя."));
                 return;
             }
 
@@ -683,7 +722,9 @@ namespace Dd2RadminCoop.Core.Network
 
         public void OnNetworkError(IPEndPoint endPoint, SocketError socketError)
         {
-            _mainThreadQueue.Enqueue(new IncomingEvent(() => _logWarn($"[Net] Ошибка сокета ({endPoint}): {socketError}")));
+            _mainThreadQueue.Enqueue(new IncomingEvent(() => _logWarn(ModLoc.T(
+                $"[Net] Socket error ({endPoint}): {socketError}",
+                $"[Net] Ошибка сокета ({endPoint}): {socketError}"))));
         }
 
         public void OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
