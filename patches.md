@@ -6,6 +6,15 @@ Target game version: **Darkest Dungeon II `v2.04.85095`** (Windows x64, Unity Mo
 
 ## Released Versions & Changes
 
+### `v1.3.2` (protocol `v16`, EN/RU runtime localization with English default)
+- **Runtime localization system (`ModLoc`):** added lightweight `EN / RU` localization in `Dd2RadminCoop.Core/Localization/ModLoc.cs` (zero Unity dependencies) with **English (`EN`) as the default language**.
+- **In-game toggle & config:** added `[Interface] Language = EN` in `com.dd2radmincoop.mod.cfg` and an instant **`[EN] [RU]`** switcher in the `F8` window (top tab bar and tab 2 settings) that updates the HUD, menu, partner cursor badge, and toasts live.
+- **Full coverage:** localized all UI strings, overlays, toasts, and logs across `Core`, `Plugin` (standalone bootstrapper), and `Runtime` while preserving full backwards compatibility with existing config keys and the `v16` network protocol (EN and RU players can play together).
+- **Toast filter & tests:** updated `ShouldAlwaysShowToast` to match errors and critical statuses in both languages, and added unit test `ModLoc_DefaultEnglish_SwitchesCleanlyAndParsesCodes`.
+- **Verification:** `0` warnings, `0` errors, **21 / 21** core tests passing.
+
+---
+
 ### `v1.3.1` (protocol `v16`, full security, netcode & stability audit)
 - **Save sandbox & archive hardening:** deferred Guest sandbox deactivation strictly to `MAIN_MENU` under `SuppressDiskSaves`, preserved protection on game exit (`OnApplicationQuit`), atomic `.staging` unpacking with size/chunk/DOS-name limits and `IsSandboxActive` guard.
 - **Host trust boundary & netcode:** random non-zero `SessionEpoch`, strict `peer == _partnerPeer` and `IsEpochAccepted` checks, rejection of unauthorized packets with `IsRequestToHost == false` and Host-only packets, authoritative hero ownership checks (Combat, Hospital, Trainer, Crossroads, Loadouts), Host-side Path change cost deduction, unified Altar arbiter keys, `SIO_UDP_CONNRESET` handling, and limits in `RadminLanDiscovery`.

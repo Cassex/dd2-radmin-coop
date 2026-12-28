@@ -2,7 +2,7 @@
 
 A **2-player (2 + 2 heroes)** cooperative mod for **Darkest Dungeon II (`v2.04.85095`)** built on **BepInEx 5**, **HarmonyX**, and **LiteNetLib (UDP)**. Designed for playing **Confessions (Expeditions)** together over **Radmin VPN (`26.x.x.x`)** or a regular LAN.
 
-- **Current mod version:** `v1.3.1` (protocol `v16`)
+- **Current mod version:** `v1.3.2` (protocol `v16`)
 - **Supported game version:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
 - **Repository & releases:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
 - **Russian documentation:** [README_ru.md](README_ru.md)
@@ -200,7 +200,7 @@ Both players perform the installation.
 2. A **`DD2 Radmin Co-op`** badge should appear at the top of the screen, and pressing **`F8`** should open the mod window.
 3. In `BepInEx\LogOutput.log`, you should see:
    ```text
-   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Загружен DD2 Radmin Co-op v1.3.1 (поколение #1). Нажмите F8 в игре для открытия меню Radmin Co-op.
+   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Loaded DD2 Radmin Co-op v1.3.2 (generation #1). Press F8 in-game to open the Radmin Co-op menu.
    ```
 4. When hosting a room for the first time, Windows Firewall will prompt for `Darkest Dungeon II.exe` — check **Private networks and Public networks** and click **Allow access**.
 
