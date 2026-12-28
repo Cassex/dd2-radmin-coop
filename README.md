@@ -2,7 +2,7 @@
 
 A **2-player (2 + 2 heroes)** cooperative mod for **Darkest Dungeon II (`v2.04.85095`)** built on **BepInEx 5**, **HarmonyX**, and **LiteNetLib (UDP)**. Designed for playing **Confessions (Expeditions)** together over **Radmin VPN (`26.x.x.x`)** or a regular LAN.
 
-- **Current mod version:** `v1.3.2` (protocol `v16`)
+- **Current mod version:** `v1.3.3` (protocol `v17`)
 - **Supported game version:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
 - **Repository & releases:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
 - **Russian documentation:** [README_ru.md](README_ru.md)
@@ -30,7 +30,7 @@ A **2-player (2 + 2 heroes)** cooperative mod for **Darkest Dungeon II (`v2.04.8
 - **Radmin VPN room auto-discovery (`26.x.x.x`):** The Guest opens the menu with **`F8`**, sees the Host's room in the discovered rooms list, and joins in one click (manual IP connection is also available).
 - **Isolated Guest save sandbox:** All Guest co-op data is redirected to `%USERPROFILE%\AppData\LocalLow\RedHook\Darkest Dungeon II\Dd2RadminCoop\guest`. The Guest's personal single-player profile is **never modified** and is safely restored on disconnect (including protection on game exit). All campaign progress (Candles of Hope, Altar, unlocked Shrine chapters) is stored on the Host.
 - **Shared Altar of Hope & Crossroads start:** Shared spending of Candles of Hope at the Altar, dual-signature Confession selection (with a Cancel button), synchronized exit from the Altar, and **2 + 2** party slot assignment at the Crossroads (each player picks their 2 heroes, Paths, and 5 starting combat skills).
-- **Synchronized stagecoach driving & wheel handoff (`F7`):** Stagecoach physics and road debris collection are simulated by the active driver and streamed to the passenger (`20 Hz`), while timer-based banter/stress drift is suppressed on the passenger. You can hand off or reclaim the wheel on the fly using **`F7`** or the button in the mini-HUD.
+- **Synchronized stagecoach driving & wheel handoff (`F7`):** Stagecoach physics and road debris collection are simulated by the active driver and streamed to the passenger (`25 Hz` in `FixedUpdate` with adaptive snapshot interpolation and jitter buffer), while timer-based banter/stress drift is suppressed on the passenger. You can hand off or reclaim the wheel on the fly using **`F7`** or the button in the mini-HUD.
 - **Combat `2 + 2`, Shrines of Reflection & `AFK` mode:**
   - Strict hero ownership binding by `ActorGuid` (preserved across any rank swaps).
   - Authoritative synchronization of combat scenarios (`CombatScenarioData`), turn order (`BattleTurnOrder`), and RNG from Host to Guest.
@@ -57,9 +57,9 @@ A **2-player (2 + 2 heroes)** cooperative mod for **Darkest Dungeon II (`v2.04.8
 | **Engine & Target Game Build** | Unity (Mono, Windows x64), `Darkest Dungeon II` (`IronCrown.dll`, `UnityEngine.*`, `Unity.InputSystem`, `Unity.TextMeshPro`) |
 | **Modding Framework** | [BepInEx 5](https://github.com/BepInEx/BepInEx) (`5.4.23.x`, win_x64), [HarmonyX](https://github.com/BepInEx/HarmonyX) (`0Harmony.dll`) |
 | **Network Transport** | [LiteNetLib](https://github.com/RevenantX/LiteNetLib) `v1.0.1-1` (UDP, 4 delivery channels; vendored in `third_party/LiteNetLib`) + UDP LAN/Radmin broadcast discovery |
-| **Serialization & Sync** | `Newtonsoft.Json` (soft `JObject` patches), binary protocol `v16` (`NetDataWriter`/`NetDataReader`), chunked save archive transfer, FNV-1a state hashing |
+| **Serialization & Sync** | `Newtonsoft.Json` (soft `JObject` patches), binary protocol `v17` (`NetDataWriter`/`NetDataReader`), chunked save archive transfer, FNV-1a state hashing |
 | **UI & Input** | Unity `IMGUI` (`F8` window, mini-HUD, partner cursor, toasts, delay lock overlay) + `Unity.InputSystem` |
-| **Testing & Deploy** | `xUnit`, `Microsoft.NET.Test.Sdk` (`20` core tests), PowerShell (`tools/deploy.ps1`, `-HotReload` support) |
+| **Testing & Deploy** | `xUnit`, `Microsoft.NET.Test.Sdk` (`28` core tests), PowerShell (`tools/deploy.ps1`, `-HotReload` support) |
 
 ---
 
@@ -82,7 +82,7 @@ flowchart TD
         end
         subgraph Core["Dd2RadminCoop.Core (.NET Standard 2.1)"]
             Domain["Domain\nSessionRules • FirstWinsArbiter • TransitionCoordinator\nHeroOwnershipRegistry • DomainStateDigest"]
-            Proto["Protocol & Serialization\nPacketProtocol v16 • SaveArchiveBundler • StateHasher"]
+            Proto["Protocol & Serialization\nPacketProtocol v17 • SaveArchiveBundler • StateHasher"]
             Net["Network\nCoopNetworkTransport (LiteNetLib UDP: 26952)\nRadminLanDiscovery (UDP: 26953)"]
         end
     end
@@ -102,9 +102,9 @@ flowchart TD
 ### Networking & Synchronization Model
 
 - **Host-Authoritative:** The Host owns the canonical campaign save, `SessionRules`, `FirstWinsArbiter`, combat scenarios (`CombatScenarioData`), and turn order (`BattleTurnOrder`).
-- **4-channel UDP transport (`LiteNetLib`, port `26952`, protocol `v16` with `SessionEpoch`):**
+- **4-channel UDP transport (`LiteNetLib`, port `26952`, protocol `v17` with `SessionEpoch`):**
   - Channel `0` (`ReliableOrdered`): combat, campaign, and Inn commands, scene transitions, domain hashes, rules, and JSON patches.
-  - Channel `1` (`Sequenced`): high-frequency stagecoach position/rotation stream (`CoachTransformStream`, `20 Hz`).
+  - Channel `1` (`Sequenced`): high-frequency stagecoach position/rotation/velocity stream (`CoachTransformStream`, `25 Hz` moving / `5 Hz` parked, dedicated `FixedUpdate` queue).
   - Channel `2` (`BulkAndPings`): profile checkpoint archive chunks and `CombatSkillPreview` / service messages.
   - Channel `3` (`CursorSequenced`): live partner cursor telemetry (`CursorTelemetry`, `~18 Hz`).
 - **Radmin VPN auto-discovery (port `26953`):** The Host broadcasts beacons every `1.5 s` prioritizing the `26.x.x.x` subnet interface; the Guest sends a probe when opening `F8` or clicking **Search ("Искать")**.
@@ -123,7 +123,7 @@ dd2-radmin-coop/
 │   ├── Dd2RadminCoop.Core/            # Pure networking and domain core (no Unity dependencies)
 │   │   ├── Domain/                    # SessionRules, FirstWinsArbiter, TransitionCoordinator, HeroOwnershipRegistry, DomainStateDigest
 │   │   ├── Network/                   # CoopNetworkTransport (LiteNetLib), RadminLanDiscovery
-│   │   ├── Protocol/                  # PacketProtocol v16 (packet types and binary serialization)
+│   │   ├── Protocol/                  # PacketProtocol v17 (packet types and binary serialization)
 │   │   └── Serialization/             # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   ├── Dd2RadminCoop.Plugin/          # Thin BepInEx 5 Bootstrapper and HotReloadLoader (Mono.Cecil)
 │   └── Dd2RadminCoop.Runtime/         # Reloadable runtime and HarmonyX patches for IronCrown.dll
@@ -200,7 +200,7 @@ Both players perform the installation.
 2. A **`DD2 Radmin Co-op`** badge should appear at the top of the screen, and pressing **`F8`** should open the mod window.
 3. In `BepInEx\LogOutput.log`, you should see:
    ```text
-   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Loaded DD2 Radmin Co-op v1.3.2 (generation #1). Press F8 in-game to open the Radmin Co-op menu.
+   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Loaded DD2 Radmin Co-op v1.3.3 (generation #1). Press F8 in-game to open the Radmin Co-op menu.
    ```
 4. When hosting a room for the first time, Windows Firewall will prompt for `Darkest Dungeon II.exe` — check **Private networks and Public networks** and click **Allow access**.
 

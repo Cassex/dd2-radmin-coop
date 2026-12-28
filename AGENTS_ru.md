@@ -16,7 +16,7 @@ dd2-radmin-coop/
 │   │   ├── Domain/                            # SessionRules (v2 инварианты), FirstWinsArbiter, TransitionCoordinator,
 │   │   │                                      # DomainStateDigest, HeroOwnershipRegistry, ReadyBarrier
 │   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 канала, SessionEpoch), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v16, PacketType, DTO)
+│   │   ├── Protocol/                          # PacketProtocol.cs (бинарный протокол v17, PacketType, DTO)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   │   └── Voting/                            # VoteCoordinator (исторический/DTO VoteResolution для развилок)
 │   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — тонкий статический Bootstrapper BepInEx 5
@@ -106,11 +106,11 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
   - Гость отправляет `SaveTransferLoadedAck` только **после** фактической загрузки в игровую сцену (`IsInPlayableCampaignMode(mode)`), а не в момент вызова `OnContinueGameType`.
   - В `ProfileCheckpointCoordinator` вызов `ReturnToMainMenuCleanly()` обязан быть затроттлен (`>= 3 с`) и должен закрывать активный `StoryBhv.EndStory()` (класс `Assets.Code.Story.StoryBhv` — `internal`, обращайтесь через `AccessTools.TypeByName` + `Traverse`).
 
-### Архитектура v2 (действует в `main`, протокол `v16`) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
+### Архитектура v2 (действует в `main`, протокол `v17`) — ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА
 - **Вкладки и UI-окна всегда асинхронны:** `WindowTabSyncController`, `TabSyncCoordinator`, `SpendApprovalQueue`, `PingOverlayManager` и чекбокс `FullSyncMode` **удалены**. `SessionRules.Normalize()` принудительно закрепляет асинхронный режим. Синхронизируются только **значения** через `Intent → Host validates (FirstWinsArbiter) → StateSlice / RunValues`.
 - **Пинги удалены:** роль живого указателя выполняет **постоянно отображаемый курсор напарника** (`PartnerCursorOverlay`).
 - **Визуально в реальном времени синхронизируются:**
-  1. Поездка на дилижансе (поток `20 Гц`, кинематический `m_body`) и сбитый дорожный мусор.
+  1. Поездка на дилижансе (поток `25 Гц` из `FixedUpdate` + адаптивный джиттер-буфер `CoachMotionSmoother`, кинематический `m_body`) и сбитый дорожный мусор.
   2. Переходы сцен и дорожные остановки (`SceneTransitionController` / `TransitionCoordinator`); глобальные переходы (`Embark`, выбор главы, выход из Алтаря/Перекрёстка) может запускать **любой игрок** («первый успел»). Если Хост уже внутри остановки (лут/диалог), Гость после реконнекта автоматически входит в узел (`TryTriggerEnterNodeInteractNow()`).
   3. Бой (`2+2` по `ActorGuid` + `AFK`-делегация): все анимации, статусы, токены, порядок ходов; **выбранный навык** персонажа владельца отображается у обоих (`CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`). Не-владелец не может выбирать навыки чужого героя; при включённом `AFK` превью работает для обоих игроков.
 - **Свободные траты и выборы:**
@@ -151,10 +151,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX-патчи и рекурсия:**
    - Всегда используйте флаги-гарды (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` в `try / finally`) и `AccessTools.FieldRefAccess<T, F>` для частых полей. Никогда не угадывайте имена в `IronCrown.dll` — проверяйте их через `Mono.Cecil`.
 
-### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 16`)
+### Сетевой протокол (`PacketProtocol.cs`, `ProtocolVersion = 17`)
 - Каналы LiteNetLib (`ProtocolConstants.TotalChannels = 4`):
   - `0` (`ChannelReliableOrdered`) — геймплейные команды, `SessionRules`, `SceneTransition*`, `DomainDigestReport` / `DomainResyncRequest`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, мягкий JSON-ресинк, `ForceSyncRequest`, `SyncDelayLockState`, `DevCleanReloadNotice`, `DevTriggerEvent`.
-  - `1` (`ChannelCoachSequenced`) — координаты дилижанса (`CoachTransformStream`, `20 Гц`).
+  - `1` (`ChannelCoachSequenced`) — координаты и скорость дилижанса (`CoachTransformStream`, `25 Гц` в движении / `5 Гц` на стоянке, дренируется в `FixedUpdate` через `DrainCoachPackets`).
   - `2` (`ChannelBulkAndPings`) — чанки архивов чекпоинтов профиля и `CombatSkillPreview` (визуал выбранного навыка в бою).
   - `3` (`ChannelCursorSequenced`) — телеметрия указателя напарника (`CursorTelemetry`, `~18 Гц`, отдельный `Sequenced`-канал, чтобы не сбрасывать пакеты дилижанса).
 - Все пакеты (кроме `HelloHandshake`) автоматически несут `SessionEpoch` в `CoopNetworkTransport.SendInternal`.

@@ -9,7 +9,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public static class ProtocolConstants
     {
         public const string ConnectionKey = "DD2_RADMIN_COOP_V1";
-        public const int ProtocolVersion = 16;
+        public const int ProtocolVersion = 17;
         public const int DefaultGamePort = 26952;
         public const int DefaultDiscoveryPort = 26953;
 
@@ -255,6 +255,7 @@ namespace Dd2RadminCoop.Core.Protocol
     public struct CoachTransformPacket
     {
         public uint Sequence;
+        public double SenderTime;
         public float PosX;
         public float PosY;
         public float PosZ;
@@ -262,22 +263,17 @@ namespace Dd2RadminCoop.Core.Protocol
         public float RotY;
         public float RotZ;
         public float RotW;
-        public float WagonPosX;
-        public float WagonPosY;
-        public float WagonPosZ;
-        public float WagonRotX;
-        public float WagonRotY;
-        public float WagonRotZ;
-        public float WagonRotW;
         public float VelX;
         public float VelY;
         public float VelZ;
-        public bool HasWagon;
+        public float SpeedRatio;
+        public float TurnRatio;
         public bool IsMovingForward;
 
         public void Write(NetDataWriter w)
         {
             w.Put(Sequence);
+            w.Put(SenderTime);
             w.Put(PosX);
             w.Put(PosY);
             w.Put(PosZ);
@@ -285,17 +281,11 @@ namespace Dd2RadminCoop.Core.Protocol
             w.Put(RotY);
             w.Put(RotZ);
             w.Put(RotW);
-            w.Put(WagonPosX);
-            w.Put(WagonPosY);
-            w.Put(WagonPosZ);
-            w.Put(WagonRotX);
-            w.Put(WagonRotY);
-            w.Put(WagonRotZ);
-            w.Put(WagonRotW);
             w.Put(VelX);
             w.Put(VelY);
             w.Put(VelZ);
-            w.Put(HasWagon);
+            w.Put(SpeedRatio);
+            w.Put(TurnRatio);
             w.Put(IsMovingForward);
         }
 
@@ -304,6 +294,7 @@ namespace Dd2RadminCoop.Core.Protocol
             return new CoachTransformPacket
             {
                 Sequence = r.GetUInt(),
+                SenderTime = r.GetDouble(),
                 PosX = r.GetFloat(),
                 PosY = r.GetFloat(),
                 PosZ = r.GetFloat(),
@@ -311,17 +302,11 @@ namespace Dd2RadminCoop.Core.Protocol
                 RotY = r.GetFloat(),
                 RotZ = r.GetFloat(),
                 RotW = r.GetFloat(),
-                WagonPosX = r.GetFloat(),
-                WagonPosY = r.GetFloat(),
-                WagonPosZ = r.GetFloat(),
-                WagonRotX = r.GetFloat(),
-                WagonRotY = r.GetFloat(),
-                WagonRotZ = r.GetFloat(),
-                WagonRotW = r.GetFloat(),
                 VelX = r.GetFloat(),
                 VelY = r.GetFloat(),
                 VelZ = r.GetFloat(),
-                HasWagon = r.GetBool(),
+                SpeedRatio = r.GetFloat(),
+                TurnRatio = r.GetFloat(),
                 IsMovingForward = r.GetBool()
             };
         }

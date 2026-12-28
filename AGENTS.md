@@ -16,7 +16,7 @@ dd2-radmin-coop/
 │   │   ├── Domain/                            # SessionRules (v2 invariants), FirstWinsArbiter, TransitionCoordinator,
 │   │   │                                      # DomainStateDigest, HeroOwnershipRegistry, ReadyBarrier
 │   │   ├── Network/                           # CoopNetworkTransport (LiteNetLib, 4 channels, SessionEpoch), RadminLanDiscovery
-│   │   ├── Protocol/                          # PacketProtocol.cs (binary protocol v16, PacketType, DTOs)
+│   │   ├── Protocol/                          # PacketProtocol.cs (binary protocol v17, PacketType, DTOs)
 │   │   ├── Serialization/                     # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   │   └── Voting/                            # VoteCoordinator (historical/DTO VoteResolution for intersections)
 │   ├── Dd2RadminCoop.Plugin/                  # .NET Standard 2.1 — thin static BepInEx 5 Bootstrapper
@@ -106,11 +106,11 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
   - The Guest sends `SaveTransferLoadedAck` only **after** actually loading into a playable scene (`IsInPlayableCampaignMode(mode)`), not when `OnContinueGameType` is invoked.
   - In `ProfileCheckpointCoordinator`, `ReturnToMainMenuCleanly()` must be throttled (`>= 3 s`) and must close any active `StoryBhv.EndStory()` (class `Assets.Code.Story.StoryBhv` is `internal`; access via `AccessTools.TypeByName` + `Traverse`).
 
-### v2 Architecture (active in `main`, protocol `v16`) — MANDATORY RULES
+### v2 Architecture (active in `main`, protocol `v17`) — MANDATORY RULES
 - **Tabs and UI windows are always asynchronous:** `WindowTabSyncController`, `TabSyncCoordinator`, `SpendApprovalQueue`, `PingOverlayManager`, and the `FullSyncMode` checkbox have been **removed**. `SessionRules.Normalize()` enforces async mode. Only **values** are synchronized via `Intent → Host validates (FirstWinsArbiter) → StateSlice / RunValues`.
 - **Pings are removed:** the role of live pointer is fulfilled by the **always-on partner cursor** (`PartnerCursorOverlay`).
 - **Visually synchronized in real time:**
-  1. Stagecoach driving (`20 Hz` stream, kinematic `m_body`) and hit road debris.
+  1. Stagecoach driving (`25 Hz` `FixedUpdate` stream + `CoachMotionSmoother` adaptive jitter buffer, kinematic `m_body`) and hit road debris.
   2. Scene transitions and road stops (`SceneTransitionController` / `TransitionCoordinator`); global transitions (`Embark`, chapter selection, leaving Altar/Crossroads) can be triggered by **either player** ("first wins"). If the Host is already inside a stop (loot/dialog), the Guest automatically enters the node on reconnect (`TryTriggerEnterNodeInteractNow()`).
   3. Combat (`2+2` by `ActorGuid` + `AFK` delegation): all animations, statuses, tokens, turn order; the owner's **selected skill** is displayed to both players (`CombatSkillPreview` + `EventSkillSelectionChanged.Trigger(..., false, false)`). A non-owner cannot select skills on the partner's hero; with `AFK` enabled, previews work for both players.
 - **Free spending and choices:**
@@ -151,10 +151,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\launch_local_test.ps1 -RestoreS
 6. **HarmonyX Patches & Recursion:**
    - Always use guard flags (`_applyingRemote`, `_applyingForkDecision`, `_applyingPartyOrder`, `_forcingRoadEvent`, `_bypassScenarioPrefix` in `try / finally`) and `AccessTools.FieldRefAccess<T, F>` for hot fields. Never guess names in `IronCrown.dll` — verify them with `Mono.Cecil`.
 
-### Network Protocol (`PacketProtocol.cs`, `ProtocolVersion = 16`)
+### Network Protocol (`PacketProtocol.cs`, `ProtocolVersion = 17`)
 - LiteNetLib channels (`ProtocolConstants.TotalChannels = 4`):
   - `0` (`ChannelReliableOrdered`) — gameplay commands, `SessionRules`, `SceneTransition*`, `DomainDigestReport` / `DomainResyncRequest`, `StoryChoicesSync`, `PartyOrderSync`, `HospitalServiceCommand`, `Combat*`, soft JSON resync, `ForceSyncRequest`, `SyncDelayLockState`, `DevCleanReloadNotice`, `DevTriggerEvent`.
-  - `1` (`ChannelCoachSequenced`) — stagecoach coordinates (`CoachTransformStream`, `20 Hz`).
+  - `1` (`ChannelCoachSequenced`) — stagecoach coordinates/velocity (`CoachTransformStream`, `25 Hz` moving / `5 Hz` parked, drained in `FixedUpdate` via `DrainCoachPackets`).
   - `2` (`ChannelBulkAndPings`) — profile checkpoint archive chunks and `CombatSkillPreview` (visual of the selected combat skill).
   - `3` (`ChannelCursorSequenced`) — partner pointer telemetry (`CursorTelemetry`, `~18 Hz`, separate `Sequenced` channel so it does not drop stagecoach packets).
 - All packets (except `HelloHandshake`) automatically carry `SessionEpoch` in `CoopNetworkTransport.SendInternal`.

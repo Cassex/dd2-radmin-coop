@@ -2,7 +2,7 @@
 
 Кооперативный мод на **2 игроков (2 + 2 героя)** для **Darkest Dungeon II (`v2.04.85095`)** на базе **BepInEx 5**, **HarmonyX** и **LiteNetLib (UDP)**. Предназначен для совместного прохождения режима **Экспедиций (Confessions)** через виртуальную локальную сеть **Radmin VPN (`26.x.x.x`)** или обычную LAN.
 
-- **Актуальная версия мода:** `v1.3.2` (протокол `v16`)
+- **Актуальная версия мода:** `v1.3.3` (протокол `v17`)
 - **Поддерживаемая версия игры:** `Darkest Dungeon II v2.04.85095` (Windows, x64, Mono)
 - **Репозиторий и релизы:** [github.com/Cassex/dd2-radmin-coop](https://github.com/Cassex/dd2-radmin-coop)
 
@@ -29,7 +29,7 @@
 - **Автопоиск комнат в Radmin VPN (`26.x.x.x`):** Гость открывает меню по **`F8`**, видит комнату Хоста в списке найденных комнат и подключается в один клик (также доступно ручное подключение по IP-адресу).
 - **Изолированная песочница сохранений Гостя:** все кооп-данные Гостя перенаправляются в `%USERPROFILE%\AppData\LocalLow\RedHook\Darkest Dungeon II\Dd2RadminCoop\guest`. Личный одиночный профиль Гостя **не изменяется** и безопасно восстанавливается при выходе из сессии (включая защиту при закрытии игры). Весь прогресс кампании (Свечи Надежды, Алтарь, открытые главы Святилищ) хранится у Хоста.
 - **Совместный старт с Алтаря Надежды и Перекрёстка:** общая трата Свечей Надежды на Алтаре, выбор Исповеди с двойной подписью (с кнопкой «Отмена»), синхронный выход с Алтаря и распределение 4 слотов отряда **2 + 2** на Перекрёстке (каждый выбирает своих 2 героев, их Пути и 5 стартовых боевых навыков).
-- **Синхронное вождение дилижанса и передача руля (`F7`):** физику дилижанса и сбор дорожного мусора рассчитывает активный водитель с трансляцией координат пассажиру (`20 Гц`), при этом у пассажира подавлен таймерный дрейф реплик/стресса. Передавать и возвращать руль можно на лету клавишей **`F7`** или кнопкой в мини-HUD.
+- **Синхронное вождение дилижанса и передача руля (`F7`):** физику дилижанса и сбор дорожного мусора рассчитывает активный водитель с трансляцией координат и скорости пассажиру (`25 Гц` в `FixedUpdate` с адаптивным буфером интерполяции), при этом у пассажира подавлен таймерный дрейф реплик/стресса. Передавать и возвращать руль можно на лету клавишей **`F7`** или кнопкой в мини-HUD.
 - **Бой `2 + 2`, Святилища Размышлений и режим `AFK`:**
   - Строгая привязка героев к владельцам по `ActorGuid` (сохраняется при любых перестановках рядов).
   - Авторитетная синхронизация сценария боя (`CombatScenarioData`), порядка ходов (`BattleTurnOrder`) и RNG от Хоста к Гостю.
@@ -56,9 +56,9 @@
 | **Движок и целевая сборка игры** | Unity (Mono, Windows x64), `Darkest Dungeon II` (`IronCrown.dll`, `UnityEngine.*`, `Unity.InputSystem`, `Unity.TextMeshPro`) |
 | **Фреймворк моддинга** | [BepInEx 5](https://github.com/BepInEx/BepInEx) (`5.4.23.x`, win_x64), [HarmonyX](https://github.com/BepInEx/HarmonyX) (`0Harmony.dll`) |
 | **Сетевой транспорт** | [LiteNetLib](https://github.com/RevenantX/LiteNetLib) `v1.0.1-1` (UDP, 4 канала доставки; встроен из исходников в `third_party/LiteNetLib`) + UDP LAN/Radmin broadcast discovery |
-| **Сериализация и синхронизация** | `Newtonsoft.Json` (мягкие `JObject`-патчи), бинарный протокол `v16` (`NetDataWriter`/`NetDataReader`), чанковая пересылка архивов сейвов, FNV-1a хэширование состояния |
+| **Сериализация и синхронизация** | `Newtonsoft.Json` (мягкие `JObject`-патчи), бинарный протокол `v17` (`NetDataWriter`/`NetDataReader`), чанковая пересылка архивов сейвов, FNV-1a хэширование состояния |
 | **Интерфейс и ввод** | Unity `IMGUI` (окно `F8`, мини-HUD, указатель напарника, тосты, оверлей блокировки при задержке) + `Unity.InputSystem` |
-| **Тестирование и деплой** | `xUnit`, `Microsoft.NET.Test.Sdk` (`20` тестов ядра), PowerShell (`tools/deploy.ps1`, поддержка `-HotReload`) |
+| **Тестирование и деплой** | `xUnit`, `Microsoft.NET.Test.Sdk` (`28` тестов ядра), PowerShell (`tools/deploy.ps1`, поддержка `-HotReload`) |
 
 ---
 
@@ -81,7 +81,7 @@ flowchart TD
         end
         subgraph Core["Dd2RadminCoop.Core (.NET Standard 2.1)"]
             Domain["Domain\nSessionRules • FirstWinsArbiter • TransitionCoordinator\nHeroOwnershipRegistry • DomainStateDigest"]
-            Proto["Protocol & Serialization\nPacketProtocol v16 • SaveArchiveBundler • StateHasher"]
+            Proto["Protocol & Serialization\nPacketProtocol v17 • SaveArchiveBundler • StateHasher"]
             Net["Network\nCoopNetworkTransport (LiteNetLib UDP: 26952)\nRadminLanDiscovery (UDP: 26953)"]
         end
     end
@@ -101,9 +101,9 @@ flowchart TD
 ### Сетевая и синхронизационная модель
 
 - **Авторитетный Хост (Host-Authoritative):** Хост владеет эталонным сохранением кампании, правилами сессии (`SessionRules`), арбитром `FirstWinsArbiter`, сценариями боя (`CombatScenarioData`) и порядком ходов (`BattleTurnOrder`).
-- **4-канальный UDP-транспорт (`LiteNetLib`, порт `26952`, протокол `v16` с `SessionEpoch`):**
+- **4-канальный UDP-транспорт (`LiteNetLib`, порт `26952`, протокол `v17` с `SessionEpoch`):**
   - Канал `0` (`ReliableOrdered`): команды боя, кампании, Трактира, переходы сцен, доменные хеши, правила и JSON-патчи.
-  - Канал `1` (`Sequenced`): высокочастотный стрим положения/поворота дилижанса (`CoachTransformStream`, `20 Гц`).
+  - Канал `1` (`Sequenced`): высокочастотный стрим положения/поворота/скорости дилижанса (`CoachTransformStream`, `25 Гц` в движении / `5 Гц` на стоянке, выделенная очередь `FixedUpdate`).
   - Канал `2` (`BulkAndPings`): чанки архивов чекпоинтов профиля и пинги/служебные сообщения.
   - Канал `3` (`CursorSequenced`): телеметрия живого указателя напарника (`CursorTelemetry`, `~18 Гц`).
 - **Автопоиск Radmin VPN (порт `26953`):** Хост рассылает маячки раз в `1.5 с` с приоритетом интерфейса подсети `26.x.x.x`; Гость отправляет probe-запрос при открытии меню `F8` или по кнопке **«Искать»**.
@@ -122,7 +122,7 @@ dd2-radmin-coop/
 │   ├── Dd2RadminCoop.Core/            # Чистое сетевое и доменное ядро (без зависимостей от Unity)
 │   │   ├── Domain/                    # SessionRules, FirstWinsArbiter, TransitionCoordinator, HeroOwnershipRegistry, DomainStateDigest
 │   │   ├── Network/                   # CoopNetworkTransport (LiteNetLib), RadminLanDiscovery
-│   │   ├── Protocol/                  # PacketProtocol v16 (типы пакетов и бинарная сериализация)
+│   │   ├── Protocol/                  # PacketProtocol v17 (типы пакетов и бинарная сериализация)
 │   │   └── Serialization/             # SaveArchiveBundler, SaveChunkAssembler, StateHasher (FNV-1a)
 │   ├── Dd2RadminCoop.Plugin/          # Тонкий Bootstrapper BepInEx 5 и HotReloadLoader (Mono.Cecil)
 │   └── Dd2RadminCoop.Runtime/         # Перезагружаемый рантайм и HarmonyX-патчи для IronCrown.dll
@@ -199,7 +199,7 @@ dd2-radmin-coop/
 2. В верхней части экрана должна появиться плашка **`DD2 Radmin Co-op`**, а по нажатию **`F8`** должно открываться окно мода.
 3. В файле `BepInEx\LogOutput.log` должна появиться строка:
    ```text
-   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Loaded DD2 Radmin Co-op v1.3.2 (generation #1). Press F8 in-game to open the Radmin Co-op menu.
+   [Info   :DD2 Radmin Co-op] [Dd2RadminCoop] Loaded DD2 Radmin Co-op v1.3.3 (generation #1). Press F8 in-game to open the Radmin Co-op menu.
    ```
 4. При первом создании комнаты Windows запросит разрешение Брандмауэра для `Darkest Dungeon II.exe` — отметьте **«Частные сети» и «Публичные сети»** и нажмите **«Разрешить доступ»**.
 

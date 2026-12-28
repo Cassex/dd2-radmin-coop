@@ -255,9 +255,44 @@ namespace Dd2RadminCoop.Core.Tests
         }
 
         [Fact]
-        public void ProtocolV16_StoryCombatRngActionAndDevPackets_RoundTrip()
+        public void ProtocolV17_StoryCombatRngActionCoachAndDevPackets_RoundTrip()
         {
-            Assert.Equal(16, ProtocolConstants.ProtocolVersion);
+            Assert.Equal(17, ProtocolConstants.ProtocolVersion);
+
+            var coach = new CoachTransformPacket
+            {
+                Sequence = 42,
+                SenderTime = 123.456,
+                PosX = 10.5f,
+                PosY = 2.25f,
+                PosZ = -44.75f,
+                RotX = 0f,
+                RotY = 0.70710677f,
+                RotZ = 0f,
+                RotW = 0.70710677f,
+                VelX = 8.5f,
+                VelY = 0.1f,
+                VelZ = -3.2f,
+                SpeedRatio = 0.85f,
+                TurnRatio = -0.35f,
+                IsMovingForward = true
+            };
+            var coachWriter = new LiteNetLib.Utils.NetDataWriter();
+            coach.Write(coachWriter);
+            var decodedCoach = CoachTransformPacket.Read(new LiteNetLib.Utils.NetDataReader(coachWriter.CopyData()));
+            Assert.Equal(42u, decodedCoach.Sequence);
+            Assert.Equal(123.456, decodedCoach.SenderTime, 6);
+            Assert.Equal(10.5f, decodedCoach.PosX, 4);
+            Assert.Equal(2.25f, decodedCoach.PosY, 4);
+            Assert.Equal(-44.75f, decodedCoach.PosZ, 4);
+            Assert.Equal(0.70710677f, decodedCoach.RotY, 4);
+            Assert.Equal(0.70710677f, decodedCoach.RotW, 4);
+            Assert.Equal(8.5f, decodedCoach.VelX, 4);
+            Assert.Equal(0.1f, decodedCoach.VelY, 4);
+            Assert.Equal(-3.2f, decodedCoach.VelZ, 4);
+            Assert.Equal(0.85f, decodedCoach.SpeedRatio, 4);
+            Assert.Equal(-0.35f, decodedCoach.TurnRatio, 4);
+            Assert.True(decodedCoach.IsMovingForward);
 
             var barkSync = new RoadBarkSyncPacket
             {

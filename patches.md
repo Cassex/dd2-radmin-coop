@@ -6,6 +6,15 @@ Target game version: **Darkest Dungeon II `v2.04.85095`** (Windows x64, Unity Mo
 
 ## Released Versions & Changes
 
+### `v1.3.3` (protocol `v17`, smooth passenger stagecoach physics & jitter/low-FPS resilience)
+- **Adaptive snapshot interpolation (`CoachMotionSmoother`):** added a pure-C# 32-snapshot ring buffer in `Dd2RadminCoop.Core/Domain/CoachMotionSmoother.cs` with an adaptive jitter buffer (`80–280 ms`), cubic Hermite spline position interpolation, shortest-arc quaternion `Slerp`, bounded damped extrapolation (`300 ms`), and an acceleration limiter (`30 m/s²` cruise/catch-up, `45 m/s²` active braking) so the dynamic wagon's `ConfigurableJoint` never receives sawtooth velocity spikes.
+- **Compact `CoachTransformPacket` (protocol `v17`):** removed 28 unused `WagonPos`/`WagonRot` bytes per packet and added `SenderTime`, 3D `Velocity`, `SpeedRatio`, and `TurnRatio` (requires both players to update).
+- **Low-latency & low-FPS safe transport (`CoopNetworkTransport`):** lowered `UpdateTime` from `15 ms` to `5 ms`, added immediate `_net.TriggerUpdate()` on coach sends, and routed incoming `CoachTransformStream` packets into a zero-allocation `DrainCoachPackets(...)` queue timestamped via `Stopwatch` so `FixedUpdate` catch-up bursts at low FPS keep moving smoothly.
+- **Fixed `StagecoachAndRoadSyncController` execution order & wagon teleport:** moved driver telemetry into `FixedUpdate` (`25 Hz` moving / `5 Hz` parked), moved passenger teleport snaps before horse ground raycasts and camera updates, blended `m_body` height with horse terrain elevation on slopes, replaced vanilla `ResetWagon()` (`rb.MovePosition` impulse) with direct impulse-free `TeleportWagonSafely` (teleport threshold `> 18 m`, emergency detached-wagon recovery `> 7.5 m` with `1.5 s` cooldown), and added smooth clock resync after `DelaySyncLock`.
+- **Verification:** `0` warnings, `0` errors, **28 / 28** core tests passing (including 7 new `CoachMotionSmootherTests` covering jitter, packet loss, low-FPS `FixedUpdate` bursts, hard stops, quaternion sign flips, teleports, and loopback `DrainCoachPackets`).
+
+---
+
 ### `v1.3.2` (protocol `v16`, EN/RU runtime localization with English default)
 - **Runtime localization system (`ModLoc`):** added lightweight `EN / RU` localization in `Dd2RadminCoop.Core/Localization/ModLoc.cs` (zero Unity dependencies) with **English (`EN`) as the default language**.
 - **In-game toggle & config:** added `[Interface] Language = EN` in `com.dd2radmincoop.mod.cfg` and an instant **`[EN] [RU]`** switcher in the `F8` window (top tab bar and tab 2 settings) that updates the HUD, menu, partner cursor badge, and toasts live.

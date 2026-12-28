@@ -52,7 +52,20 @@ namespace Dd2RadminCoop.Core.Network
             }
         }
 
+        private readonly struct IncomingCoachPacket
+        {
+            public readonly CoachTransformPacket Packet;
+            public readonly double ReceiveTimeSec;
+
+            public IncomingCoachPacket(CoachTransformPacket packet, double receiveTimeSec)
+            {
+                Packet = packet;
+                ReceiveTimeSec = receiveTimeSec;
+            }
+        }
+
         private readonly ConcurrentQueue<IncomingEvent> _mainThreadQueue = new ConcurrentQueue<IncomingEvent>();
+        private readonly ConcurrentQueue<IncomingCoachPacket> _coachPacketQueue = new ConcurrentQueue<IncomingCoachPacket>();
         private readonly object _sendLock = new object();
         private readonly NetDataWriter _sendWriter = new NetDataWriter(true, 256);
         private readonly NetDataReader _recvReader = new NetDataReader();
@@ -210,6 +223,7 @@ namespace Dd2RadminCoop.Core.Network
             Role = TransportRole.Offline;
             IncomingSaveAssembler.Reset();
             while (_mainThreadQueue.TryDequeue(out _)) { }
+            while (_coachPacketQueue.TryDequeue(out _)) { }
         }
 
         public void Poll()
@@ -253,6 +267,35 @@ namespace Dd2RadminCoop.Core.Network
         public void SendSequencedCoach(CoachTransformPacket packet)
         {
             SendInternal(PacketType.CoachTransformStream, ProtocolConstants.ChannelCoachSequenced, DeliveryMethod.Sequenced, packet.Write);
+            _net?.TriggerUpdate();
+        }
+
+        /// <summary>
+        /// Polls LiteNetLib socket events (without dispatching unrelated gameplay/UI packets)
+        /// and drains all incoming stagecoach telemetry packets with their exact monotonic receive timestamps.
+        /// Safe to call directly from Unity FixedUpdate so low render FPS never starves stagecoach smoothing.
+        /// </summary>
+        public void DrainCoachPackets(Action<CoachTransformPacket, double> onPacket)
+        {
+            if (_net != null)
+            {
+                if (_appliedSimLatency != SimulatedLatencyMs || _appliedSimLoss != SimulatedPacketLossPercent)
+                {
+                    ApplySimulationSettings();
+                }
+                _net.PollEvents();
+            }
+
+            if (onPacket == null)
+            {
+                while (_coachPacketQueue.TryDequeue(out _)) { }
+                return;
+            }
+
+            while (_coachPacketQueue.TryDequeue(out var item))
+            {
+                onPacket(item.Packet, item.ReceiveTimeSec);
+            }
         }
 
         public void SendSequencedCursor(CursorTelemetryPacket packet)
@@ -358,7 +401,7 @@ namespace Dd2RadminCoop.Core.Network
                 AutoRecycle = false,
                 ChannelsCount = ProtocolConstants.TotalChannels,
                 DisconnectTimeout = DisconnectTimeoutMs,
-                UpdateTime = 15,
+                UpdateTime = 5,
                 IPv6Enabled = false
             };
             ApplySimulationSettings(mgr);
@@ -484,6 +527,7 @@ namespace Dd2RadminCoop.Core.Network
                 _partnerIpAddress = peer.Address != null ? peer.Address.ToString() : string.Empty;
                 _hostHandshakeCompleted = false;
                 IncomingSaveAssembler.Reset();
+                while (_coachPacketQueue.TryDequeue(out _)) { }
 
                 if (Role == TransportRole.Hosting)
                 {
@@ -562,6 +606,7 @@ namespace Dd2RadminCoop.Core.Network
                     _sessionEpoch = 0;
                     _hostHandshakeCompleted = false;
                     IncomingSaveAssembler.Reset();
+                    while (_coachPacketQueue.TryDequeue(out _)) { }
                     if (Role == TransportRole.Connecting || Role == TransportRole.ConnectedGuest)
                     {
                         Role = TransportRole.Offline;
@@ -591,6 +636,36 @@ namespace Dd2RadminCoop.Core.Network
             int len = reader.AvailableBytes;
             if (len <= 0)
             {
+                reader.Recycle();
+                return;
+            }
+
+            // Fast-path stagecoach telemetry directly into the dedicated FixedUpdate queue (zero byte[] allocation)
+            if (channelNumber == ProtocolConstants.ChannelCoachSequenced
+                && _partnerPeer != null
+                && ReferenceEquals(peer, _partnerPeer)
+                && len >= 66
+                && reader.RawData != null
+                && reader.Position < reader.RawDataSize
+                && reader.RawData[reader.Position] == (byte)PacketType.CoachTransformStream)
+            {
+                try
+                {
+                    reader.GetByte(); // PacketType.CoachTransformStream
+                    uint pktEpoch = reader.GetUInt();
+                    if (IsEpochAccepted(pktEpoch))
+                    {
+                        var coachPkt = CoachTransformPacket.Read(reader);
+                        _coachPacketQueue.Enqueue(new IncomingCoachPacket(coachPkt, CoachMotionSmoother.GetMonotonicSeconds()));
+                    }
+                    else
+                    {
+                        System.Threading.Interlocked.Increment(ref _stalePacketsDropped);
+                    }
+                }
+                catch
+                {
+                }
                 reader.Recycle();
                 return;
             }

@@ -29,7 +29,7 @@ namespace Dd2RadminCoop.Plugin
     {
         public const string PluginGuid = "com.dd2radmincoop.mod";
         public const string PluginName = "DD2 Radmin Co-op";
-        public const string PluginVersion = "1.3.2";
+        public const string PluginVersion = "1.3.3";
 
         public static Dd2RadminCoopRuntime Instance { get; private set; }
 
@@ -1259,6 +1259,7 @@ namespace Dd2RadminCoop.Plugin
                 {
                     Time.timeScale = _preSyncLockTimeScale > 0f ? _preSyncLockTimeScale : 1f;
                     _syncLockFrozenTime = false;
+                    RoadSync?.OnGameTimeResumed();
                 }
 
                 if (locked)
